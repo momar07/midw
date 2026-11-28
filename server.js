@@ -2214,6 +2214,7 @@ async function handleWhatsAppMedia(entry, msg) {
         filename: String(msg.filename || 'file').slice(0, 200),
         mime: String(msg.mime || 'application/octet-stream').slice(0, 120),
         caption: String(msg.caption || '').slice(0, 1000),
+        ptt: !!msg.ptt,
         data_base64: String(msg.data_base64),
     }), 60000);
     if (r.ok && r.json && r.json.ok) return answer(true, null);
