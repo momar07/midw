@@ -355,9 +355,14 @@ function memberCallState(m) {
     return null;
 }
 
-function agentDisplayStatus(session, callState) {
+function agentDisplayStatus(session, callState, memberStatus) {
     if (callState === 'ringing') return 'RINGING';
     if (callState === 'in-call') return 'TALKING';
+    // Asterisk member states 4 (INVALID) and 5 (UNAVAILABLE): the
+    // endpoint has no live contact, so queue calls cannot reach this
+    // agent even though his session says Available — the dashboard
+    // must say UNAVAILABLE (the owner's 2026-11-29 ask), not READY.
+    if (memberStatus === '4' || memberStatus === '5') return 'UNAVAILABLE';
     if (session.status === 'pause') return 'PAUSE';
     return 'READY';
 }
@@ -503,7 +508,7 @@ function liveAgents() {
             entry.session.talkingCaller = m.caller;
         }
         const callState = entry.session.callState || memberCall || null;
-        const display = agentDisplayStatus(entry.session, callState);
+        const display = agentDisplayStatus(entry.session, callState, m.status != null ? String(m.status) : '');
         const talkingCaller = (display === 'TALKING' || display === 'RINGING') ? (entry.session.talkingCaller || m.caller || '') : '';
         const since = (callState && entry.session.callSince) ? entry.session.callSince : entry.session.statusSince;
         const abuse = abuseStatsByExt.get(entry.session.extension) || { abuse_timeout: 0, abuse_declined: 0, abuse_total: 0, abuse_recent: [] };
@@ -515,6 +520,7 @@ function liveAgents() {
             since: since,
             queues: entry.session.queues || [],
             display_status: display,
+            member_state: (String(m.status) === '4' || String(m.status) === '5') ? 'unavailable' : null,
             call_state: callState,
             caller_id: talkingCaller,
             talking_caller: talkingCaller,
@@ -2242,6 +2248,26 @@ async function handleWhatsAppMedia(entry, msg) {
 // with their badge codes) and the transfer itself. The service runs
 // the web transfer rules — one target, closed tickets refused, queue
 // transfers re-offered under the queue's own routing strategy.
+// Chat-window internal note (v5.39): stored by the WhatsApp service
+// as a thread row only — it never reaches a provider or the customer.
+async function handleWhatsAppNote(entry, msg) {
+    const session = entry.session;
+    const ws = entry.ws;
+    const ticketId = parseInt(msg.ticket_id, 10);
+    const answer = (ok, error) => {
+        try { ws.send(JSON.stringify({ event: 'whatsapp_note_result', ticket_id: Number.isFinite(ticketId) ? ticketId : 0, ok: !!ok, error: error || null })); } catch (e) { /* socket gone */ }
+    };
+    const content = String(msg.content || '').trim();
+    if (!Number.isFinite(ticketId) || !content) return answer(false, 'invalid note');
+    const identity = await waIdentityFor(session);
+    const r = await waInternalPost('/internal/phonebar/notes', Object.assign({}, identity, {
+        ticket_id: ticketId,
+        content: content.slice(0, 4096),
+    }), 15000);
+    if (r.ok && r.json && r.json.ok) return answer(true, null);
+    return answer(false, (r.json && (r.json.message || r.json.error)) || r.error || 'note failed');
+}
+
 async function handleWhatsAppTransferOptions(entry, msg) {
     const session = entry.session;
     const ws = entry.ws;
@@ -2592,6 +2618,12 @@ wss.on('connection', (ws, req, payload) => {
             // chat window media send (Phase 3); identity from this
             // session, never from the payload
             handleWhatsAppMedia(entry, msg).catch((e) => console.error('whatsapp bridge: media failed: ' + e.message));
+            return;
+        }
+        if (msg.event === 'whatsapp_note') {
+            // chat window internal note (v5.39); identity from this
+            // session, never from the payload
+            handleWhatsAppNote(entry, msg).catch((e) => console.error('whatsapp bridge: note failed: ' + e.message));
             return;
         }
         if (msg.event === 'whatsapp_transfer_options') {
@@ -2963,13 +2995,21 @@ function onAmiEvent(name, fields) {
             entry.session.statusSince = now();
             changed = true;
         }
+        // The member's device truth (v5.39): Asterisk states 4/5 mean
+        // the endpoint cannot be reached — the agent's own phonebar
+        // lamp must grey out, so a change is pushed even when the
+        // agent-chosen status did not move.
+        const memberState = (st === '4' || st === '5') ? 'unavailable' : null;
+        const memberChanged = (entry.session.memberState || null) !== memberState;
+        if (memberChanged) entry.session.memberState = memberState;
         broadcastSupervisor();
-        if (changed && entry.ws && entry.ws.readyState === 1) {
+        if ((changed || memberChanged) && entry.ws && entry.ws.readyState === 1) {
             entry.ws.send(JSON.stringify({
                 event: 'state_update',
                 extension: ext,
                 status: status,
                 reason: reason,
+                member_state: memberState,
                 assigned_queues: entry.session.queues,
                 timestamp: now(),
             }));

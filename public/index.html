@@ -66,6 +66,7 @@
   .monitor-panel .nav-tabs .nav-link { color:#5e3a87; font-weight:600; }
   .monitor-panel .nav-tabs .nav-link.active { color:#5e3a87; border-top:3px solid #5e3a87; }
   .badge-ready { background:#27ae60; color:#fff; }
+  .badge-unavailable { background:#6c757d; color:#fff; }
   .badge-task { background:#d35400; color:#fff; }
   .badge-pause { background:#f39c12; color:#222; }
   .badge-talking { background:#c0392b; color:#fff; }
@@ -250,7 +251,7 @@
             <div class="col-auto">
               <label class="form-label">Search Status</label>
               <select id="a-status" class="form-select form-select-sm" style="width:150px">
-                <option value="">Select</option><option>READY</option><option>PAUSE</option><option>TASK</option><option>TALKING</option><option>RINGING</option>
+                <option value="">Select</option><option>READY</option><option>PAUSE</option><option>TASK</option><option>TALKING</option><option>RINGING</option><option>UNAVAILABLE</option>
               </select>
             </div>
             <div class="col-md-3">
@@ -858,6 +859,7 @@ function statusBadge(a) {
     const st = displayStatus(a);
     const t = agentTime(a);
     if (st === 'READY') return '<span class="badge badge-ready">READY</span>';
+    if (st === 'UNAVAILABLE') return '<span class="badge badge-unavailable">UNAVAILABLE</span>';
     if (st === 'TASK') return '<span class="badge badge-task">TASK ' + t + '</span>';
     if (st === 'PAUSE') {
         const reason = (a.reason && String(a.reason).trim()) ? String(a.reason).trim() : 'Pause';
