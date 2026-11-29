@@ -2112,6 +2112,23 @@ async function pushWhatsAppOffline(session) {
         }, 10000);
     } catch (e) { /* the 120 s fail-open covers a lost goodbye */ }
 }
+// Logout release (v5.38): dropSession reports EVERY departure as
+// offline (a crash looks the same as a goodbye), but an explicit
+// agent logout is a decision — the WhatsApp module returns his
+// open chats to their queues at once. Called only from the
+// status_change 'offline' branch below, never from dropSession.
+async function pushWhatsAppLogout(session) {
+    if (!session || !session.agentId) return;
+    try {
+        const identity = await waIdentityFor(session);
+        const res = await waInternalPost('/internal/presence/logout', {
+            username: identity.issabel_username,
+        }, 10000);
+        if (res && res.ok && res.json && res.json.released) {
+            console.log('whatsapp logout release: ' + res.json.released + ' chat(s) returned for ' + identity.issabel_username);
+        }
+    } catch (e) { /* the WA 30 min stale sweep is the net for a lost logout */ }
+}
 let waPresenceTimer = null;
 function startWhatsAppPresenceHeartbeat() {
     if (waPresenceTimer) return;
@@ -2605,8 +2622,10 @@ wss.on('connection', (ws, req, payload) => {
             return;
         }
         if (msg.status === 'offline') {
-            // the agent logs out
+            // the agent logs out — a deliberate goodbye, so his open
+            // WhatsApp chats go back to their queues right away (v5.38)
             dropSession(entry, 'offline event');
+            pushWhatsAppLogout(session).catch(() => {});
             return;
         }
         // the vocabulary of the client is available / pause
