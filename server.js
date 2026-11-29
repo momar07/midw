@@ -2268,6 +2268,56 @@ async function handleWhatsAppNote(entry, msg) {
     return answer(false, (r.json && (r.json.message || r.json.error)) || r.error || 'note failed');
 }
 
+// Chat-window Add Contact (v5.40): the WhatsApp service saves the
+// name/email/notes on the chat's contact (its contactUpdateCore —
+// the web editor's rules); the middleware then find-or-creates the
+// CRM customer by the contact's WhatsApp number, so one action
+// registers the customer in both places. An existing CRM customer is
+// reported, never overwritten. The CRM step is best-effort: the
+// contact save stands even if it fails, and the result says so.
+async function handleWhatsAppContact(entry, msg) {
+    const session = entry.session;
+    const ws = entry.ws;
+    const ticketId = parseInt(msg.ticket_id, 10);
+    const answer = (ok, crm, error) => {
+        try { ws.send(JSON.stringify({ event: 'whatsapp_contact_result', ticket_id: Number.isFinite(ticketId) ? ticketId : 0, ok: !!ok, crm: crm || null, error: error || null })); } catch (e) { /* socket gone */ }
+    };
+    if (!Number.isFinite(ticketId)) return answer(false, null, 'invalid ticket');
+    const name = String(msg.name || '').trim().slice(0, 120);
+    const email = String(msg.email || '').trim().slice(0, 160);
+    const notes = String(msg.notes || '').slice(0, 2000);
+    const identity = await waIdentityFor(session);
+    const r = await waInternalPost('/internal/phonebar/contact', Object.assign({}, identity, {
+        ticket_id: ticketId,
+        name: name || null,
+        email: email || null,
+        notes: notes || null,
+    }), 15000);
+    if (!(r.ok && r.json && r.json.ok)) {
+        return answer(false, null, (r.json && (r.json.message || r.json.error)) || r.error || 'contact save failed');
+    }
+    let crm = null;
+    try {
+        const number = String((r.json.contact && r.json.contact.number) || '').trim();
+        const normalized = normalizePhone(number);
+        if (number && normalized) {
+            const [cust] = await db.pool.execute('SELECT id FROM crm_customers WHERE phone_normalized = ? LIMIT 1', [normalized]);
+            if (cust.length) {
+                crm = 'exists';
+            } else {
+                await db.pool.execute(
+                    'INSERT INTO crm_customers (full_name, primary_phone, phone_normalized, secondary_phone, company, email, tag, address, custom_fields, assigned_agent_id, category_code) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                    [name || number, number, normalized, null, null, email || null, 'NORMAL', null, null, null, 'NORMAL']);
+                crm = 'created';
+            }
+        }
+    } catch (e) {
+        console.error('whatsapp bridge: CRM find-or-create failed: ' + e.message);
+        crm = 'failed';
+    }
+    return answer(true, crm, null);
+}
+
 async function handleWhatsAppTransferOptions(entry, msg) {
     const session = entry.session;
     const ws = entry.ws;
@@ -2624,6 +2674,13 @@ wss.on('connection', (ws, req, payload) => {
             // chat window internal note (v5.39); identity from this
             // session, never from the payload
             handleWhatsAppNote(entry, msg).catch((e) => console.error('whatsapp bridge: note failed: ' + e.message));
+            return;
+        }
+        if (msg.event === 'whatsapp_add_contact') {
+            // chat window Add Contact (v5.40): WA contact save + CRM
+            // find-or-create; identity from this session, never from
+            // the payload
+            handleWhatsAppContact(entry, msg).catch((e) => console.error('whatsapp bridge: contact failed: ' + e.message));
             return;
         }
         if (msg.event === 'whatsapp_transfer_options') {
