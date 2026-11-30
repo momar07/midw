@@ -35,6 +35,10 @@ module.exports = {
         serverPort: num('SIP_SERVER_PORT', 5060),
     },
 
+    // where asterisk keeps the call recordings (the monitor spool); the
+    // recordings page lists from the CDR and streams the files from here
+    recordingsDir: str('RECORDINGS_DIR', '/var/spool/asterisk/monitor'),
+
     // the token of the sessions and of the admin hook
     tokenSecret: str('TOKEN_SECRET', 'change-me-please'),
     adminToken: str('ADMIN_TOKEN', ''),

@@ -1071,6 +1071,162 @@ async function hubCreatedAgents() {
     return map;
 }
 
+//---------------------------------------------------------------------------
+// call recordings: the list comes from the asterisk CDR (rows that carry a
+// recordingfile), the QA star ratings live in our own cc_call_ratings table
+// keyed by the recording file name (unique per recorded call).
+//---------------------------------------------------------------------------
+
+async function ensureCallRatingsTable() {
+    await pool.execute(
+        'CREATE TABLE IF NOT EXISTS cc_call_ratings ('
+        + 'recording_file VARCHAR(255) NOT NULL PRIMARY KEY, '
+        + 'stars TINYINT NOT NULL, '
+        + 'rated_by VARCHAR(64) NOT NULL DEFAULT \'\', '
+        + 'rated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, '
+        + 'call_date DATETIME NULL, '
+        + 'agent_ext VARCHAR(16) NULL'
+        + ')');
+}
+
+// the agent extension inside a channel name: PJSIP/2000-00000042 -> 2000
+function extFromChannel(channel) {
+    const m = String(channel || '').match(/(?:PJSIP|SIP|IAX2|DAHDI)\/(\d+)-/i);
+    return m ? m[1] : '';
+}
+
+async function listRecordings(opts) {
+    const o = opts || {};
+    const from = reportDate(o.from) || reportDate(new Date().toISOString().slice(0, 10));
+    const to = reportDate(o.to) || from;
+    const where = ['c.recordingfile IS NOT NULL', "c.recordingfile <> ''",
+        'DATE(c.calldate) BETWEEN ? AND ?'];
+    const vals = [from, to];
+    if (o.caller) {
+        where.push('(c.src LIKE ? OR c.cnum LIKE ? OR c.dst LIKE ?)');
+        const like = '%' + String(o.caller).replace(/[%_]/g, '') + '%';
+        vals.push(like, like, like);
+    }
+    let raw;
+    try {
+        const [rows] = await pool.execute(
+            'SELECT c.calldate, c.src, c.cnum, c.dst, c.channel, c.dstchannel, c.dcontext, '
+            + 'c.billsec, c.duration, c.disposition, c.recordingfile '
+            + 'FROM asteriskcdrdb.cdr c WHERE ' + where.join(' AND ')
+            + ' ORDER BY c.calldate DESC LIMIT 5000', vals);
+        raw = rows;
+    } catch (e) {
+        if (/recordingfile/i.test(String(e && e.message))) {
+            const err = new Error('this PBX does not store recordingfile in the CDR');
+            err.code = 'NO_RECORDFILE';
+            throw err;
+        }
+        throw e;
+    }
+    // one CDR row per recorded call: the file name is the key; if a call
+    // produced several rows keep the one with the longest talk time
+    const byFile = new Map();
+    for (const r of raw) {
+        const key = String(r.recordingfile);
+        const prev = byFile.get(key);
+        if (!prev || Number(r.billsec || 0) > Number(prev.billsec || 0)) byFile.set(key, r);
+    }
+    const [agents] = await pool.execute(
+        'SELECT sip_extension, username, agent_name FROM cc_agents');
+    const nameByExt = new Map();
+    for (const a of agents) {
+        nameByExt.set(String(a.sip_extension),
+            String(a.agent_name || '').trim() || String(a.username || ''));
+    }
+    const qNames = await queueNames().catch(() => ({}));
+    const files = Array.from(byFile.keys());
+    const ratingByFile = new Map();
+    if (files.length) {
+        const [rrows] = await pool.query(
+            'SELECT recording_file, stars, rated_by, rated_at FROM cc_call_ratings '
+            + 'WHERE recording_file IN (?)', [files]);
+        for (const r of rrows) ratingByFile.set(String(r.recording_file), r);
+    }
+    const queueNums = new Set(Object.keys(qNames));
+    const all = [];
+    for (const [file, r] of byFile) {
+        const agentExt = extFromChannel(r.dstchannel) || extFromChannel(r.channel);
+        const isQueue = String(r.dcontext || '') === 'ext-queues' || queueNums.has(String(r.dst));
+        const queue = isQueue ? String(r.dst) : '';
+        const agentIsCaller = agentExt && String(r.cnum || r.src) === agentExt;
+        const direction = isQueue ? 'IN' : (agentIsCaller ? 'OUT' : 'IN');
+        const caller = direction === 'OUT'
+            ? String(r.dst || '')
+            : String(r.cnum || r.src || '');
+        const rating = ratingByFile.get(file) || null;
+        all.push({
+            file,
+            datetime: r.calldate,
+            agent_ext: agentExt,
+            agent_name: nameByExt.get(agentExt) || (agentExt ? 'ext ' + agentExt : '—'),
+            queue,
+            queue_name: queue ? (qNames[queue] || queue) : '',
+            caller,
+            direction,
+            wait_s: Math.max(0, Number(r.duration || 0) - Number(r.billsec || 0)),
+            talk_s: Number(r.billsec || 0),
+            disposition: String(r.disposition || ''),
+            stars: rating ? Number(rating.stars) : 0,
+            rated_by: rating ? String(rating.rated_by || '') : '',
+            rated_at: rating ? rating.rated_at : null,
+        });
+    }
+    // facets over the whole date range (before the agent/queue/rating filters)
+    const agentFacet = new Map(), queueFacet = new Map();
+    for (const r of all) {
+        if (r.agent_ext) agentFacet.set(r.agent_ext, r.agent_name);
+        if (r.queue) queueFacet.set(r.queue, r.queue_name);
+    }
+    let filtered = all;
+    if (o.agentExt) filtered = filtered.filter((r) => r.agent_ext === String(o.agentExt));
+    if (o.queue) filtered = filtered.filter((r) => r.queue === String(o.queue));
+    if (o.rating === 'unrated') filtered = filtered.filter((r) => !r.stars);
+    else if (o.rating === 'min3') filtered = filtered.filter((r) => r.stars >= 3);
+    else if (o.rating === 'min4') filtered = filtered.filter((r) => r.stars >= 4);
+    else if (o.rating === 'five') filtered = filtered.filter((r) => r.stars === 5);
+    const rated = filtered.filter((r) => r.stars > 0);
+    const summary = {
+        count: filtered.length,
+        rated: rated.length,
+        unrated: filtered.length - rated.length,
+        avg_rating: rated.length
+            ? Math.round((rated.reduce((s, r) => s + r.stars, 0) / rated.length) * 10) / 10 : 0,
+        avg_talk_s: filtered.length
+            ? Math.round(filtered.reduce((s, r) => s + r.talk_s, 0) / filtered.length) : 0,
+    };
+    const limit = Math.min(100, Math.max(1, parseInt(o.limit, 10) || 20));
+    const offset = Math.max(0, parseInt(o.offset, 10) || 0);
+    return {
+        total: filtered.length,
+        rows: filtered.slice(offset, offset + limit),
+        summary,
+        agents: Array.from(agentFacet, ([ext, name]) => ({ ext, name }))
+            .sort((a, b) => a.name.localeCompare(b.name)),
+        queues: Array.from(queueFacet, ([num, name]) => ({ num, name }))
+            .sort((a, b) => a.num.localeCompare(b.num)),
+    };
+}
+
+async function findRecordingRow(file) {
+    const [rows] = await pool.execute(
+        'SELECT calldate, recordingfile FROM asteriskcdrdb.cdr '
+        + 'WHERE recordingfile = ? ORDER BY billsec DESC LIMIT 1', [String(file)]);
+    return rows.length ? rows[0] : null;
+}
+
+async function setRecordingRating(file, stars, ratedBy, callDate, agentExt) {
+    await pool.execute(
+        'INSERT INTO cc_call_ratings (recording_file, stars, rated_by, call_date, agent_ext) '
+        + 'VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE stars = VALUES(stars), '
+        + 'rated_by = VALUES(rated_by), call_date = VALUES(call_date), agent_ext = VALUES(agent_ext)',
+        [String(file), stars, String(ratedBy || ''), callDate || null, agentExt || null]);
+}
+
 module.exports = {
     pool,
     findAgent,
@@ -1090,6 +1246,10 @@ module.exports = {
     listExtensions,
     listQueues,
     queueNames,
+    ensureCallRatingsTable,
+    listRecordings,
+    findRecordingRow,
+    setRecordingRating,
     allAgentQueues,
     allAgents,
     createAgent,

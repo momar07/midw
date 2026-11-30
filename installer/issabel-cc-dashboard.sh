@@ -113,6 +113,7 @@ create_module cc_pauses pauses
 create_module cc_reports reports
 create_module cc_crm crm
 create_module cc_report_builder report-builder
+create_module cc_recordings recordings
 
 #-----------------------------------------------------------------------------
 # the loader race of the theme
@@ -192,7 +193,7 @@ done
 echo "== the menu"
 sqlite3 "$MENU_DB" <<SQL
 BEGIN;
-DELETE FROM menu WHERE id IN ('cc_parent', 'cc_monitor', 'cc_agents_mgr', 'cc_pauses', 'cc_reports', 'cc_crm', 'cc_report_builder');
+DELETE FROM menu WHERE id IN ('cc_parent', 'cc_monitor', 'cc_agents_mgr', 'cc_pauses', 'cc_reports', 'cc_crm', 'cc_report_builder', 'cc_recordings');
 -- The order matters: Issabel removes a menu entry whose parent is not in the
 -- list yet and only adds it back when a child points to it, so the category
 -- has to come before its modules (like every other category of Issabel).
@@ -203,7 +204,8 @@ INSERT INTO menu (id, IdParent, Link, Name, Type, order_no) VALUES
     ('cc_pauses',     'cc_parent',    '', 'Pause Reasons', 'module', 16),
     ('cc_reports',    'cc_parent',    '', 'Reports',       'module', 17),
     ('cc_crm',        'cc_parent',    '', 'CRM',           'module', 18),
-    ('cc_report_builder', 'cc_parent', '', 'Report Builder', 'module', 19);
+    ('cc_report_builder', 'cc_parent', '', 'Report Builder', 'module', 19),
+    ('cc_recordings', 'cc_parent',    '', 'Call Recordings', 'module', 20);
 COMMIT;
 SQL
 
@@ -225,6 +227,7 @@ RESOURCE_PAUSES=$((RESOURCE_BASE + 4))
 RESOURCE_REPORTS=$((RESOURCE_BASE + 5))
 RESOURCE_CRM=$((RESOURCE_BASE + 6))
 RESOURCE_RB=$((RESOURCE_BASE + 7))
+RESOURCE_REC=$((RESOURCE_BASE + 8))
 PERMISSION_PARENT=$((PERMISSION_BASE + 1))
 PERMISSION_MONITOR=$((PERMISSION_BASE + 2))
 PERMISSION_AGENTS=$((PERMISSION_BASE + 3))
@@ -232,12 +235,13 @@ PERMISSION_PAUSES=$((PERMISSION_BASE + 4))
 PERMISSION_REPORTS=$((PERMISSION_BASE + 5))
 PERMISSION_CRM=$((PERMISSION_BASE + 6))
 PERMISSION_RB=$((PERMISSION_BASE + 7))
+PERMISSION_REC=$((PERMISSION_BASE + 8))
 
 sqlite3 "$ACL_DB" <<SQL
 BEGIN;
-DELETE FROM acl_resource WHERE name IN ('cc_parent', 'cc_monitor', 'cc_agents_mgr', 'cc_pauses', 'cc_reports', 'cc_crm', 'cc_report_builder');
+DELETE FROM acl_resource WHERE name IN ('cc_parent', 'cc_monitor', 'cc_agents_mgr', 'cc_pauses', 'cc_reports', 'cc_crm', 'cc_report_builder', 'cc_recordings');
 DELETE FROM acl_group_permission WHERE id_resource IN (
-    SELECT id FROM acl_resource WHERE name IN ('cc_parent', 'cc_monitor', 'cc_agents_mgr', 'cc_pauses', 'cc_reports', 'cc_crm', 'cc_report_builder'));
+    SELECT id FROM acl_resource WHERE name IN ('cc_parent', 'cc_monitor', 'cc_agents_mgr', 'cc_pauses', 'cc_reports', 'cc_crm', 'cc_report_builder', 'cc_recordings'));
 INSERT INTO acl_resource (id, name, description) VALUES
     ($RESOURCE_PARENT, 'cc_parent',      'Call Center'),
     ($RESOURCE_MONITOR, 'cc_monitor',     'Live Monitor'),
@@ -245,7 +249,8 @@ INSERT INTO acl_resource (id, name, description) VALUES
     ($RESOURCE_PAUSES, 'cc_pauses',     'Pause Reasons'),
     ($RESOURCE_REPORTS, 'cc_reports',    'Reports'),
     ($RESOURCE_CRM, 'cc_crm',            'CRM'),
-    ($RESOURCE_RB, 'cc_report_builder',  'Report Builder');
+    ($RESOURCE_RB, 'cc_report_builder',  'Report Builder'),
+    ($RESOURCE_REC, 'cc_recordings',     'Call Recordings');
 INSERT INTO acl_group_permission (id, id_action, id_group, id_resource) VALUES
     ($PERMISSION_PARENT, 1, 1, $RESOURCE_PARENT),
     ($PERMISSION_MONITOR, 1, 1, $RESOURCE_MONITOR),
@@ -253,7 +258,8 @@ INSERT INTO acl_group_permission (id, id_action, id_group, id_resource) VALUES
     ($PERMISSION_PAUSES, 1, 1, $RESOURCE_PAUSES),
     ($PERMISSION_REPORTS, 1, 1, $RESOURCE_REPORTS),
     ($PERMISSION_CRM, 1, 1, $RESOURCE_CRM),
-    ($PERMISSION_RB, 1, 1, $RESOURCE_RB);
+    ($PERMISSION_RB, 1, 1, $RESOURCE_RB),
+    ($PERMISSION_REC, 1, 1, $RESOURCE_REC);
 COMMIT;
 SQL
 
@@ -263,7 +269,7 @@ SQL
 echo
 echo "== the menu"
 sqlite3 -header -column "$MENU_DB" \
-    "SELECT id, IdParent, Name, Type, order_no FROM menu WHERE id IN ('cc_parent','cc_monitor','cc_agents_mgr','cc_pauses','cc_reports','cc_crm','cc_report_builder') ORDER BY IdParent, order_no;"
+    "SELECT id, IdParent, Name, Type, order_no FROM menu WHERE id IN ('cc_parent','cc_monitor','cc_agents_mgr','cc_pauses','cc_reports','cc_crm','cc_report_builder','cc_recordings') ORDER BY IdParent, order_no;"
 echo
 echo "== the permissions"
 sqlite3 -header -column "$ACL_DB" \
@@ -271,11 +277,12 @@ sqlite3 -header -column "$ACL_DB" \
      JOIN acl_resource r ON r.id = gp.id_resource
      JOIN acl_action a ON a.id = gp.id_action
      JOIN acl_group g ON g.id = gp.id_group
-     WHERE r.name IN ('cc_parent','cc_monitor','cc_agents_mgr','cc_pauses','cc_reports','cc_crm','cc_report_builder');"
+     WHERE r.name IN ('cc_parent','cc_monitor','cc_agents_mgr','cc_pauses','cc_reports','cc_crm','cc_report_builder','cc_recordings');"
 echo
 echo "== the modules"
 ls -l "$MODULES_DIR/cc_monitor/index.php" "$MODULES_DIR/cc_agents_mgr/index.php" \
       "$MODULES_DIR/cc_pauses/index.php" "$MODULES_DIR/cc_reports/index.php" \
-      "$MODULES_DIR/cc_crm/index.php" "$MODULES_DIR/cc_report_builder/index.php"
+      "$MODULES_DIR/cc_crm/index.php" "$MODULES_DIR/cc_report_builder/index.php" \
+      "$MODULES_DIR/cc_recordings/index.php"
 echo
 echo "== done, the sidebar of Issabel has the category Call Center now"

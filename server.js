@@ -2007,6 +2007,117 @@ app.get('/api/admin/reports/requeue_abuse', async (req, res) => {
     } catch (e) { console.error('requeue abuse report failed: '+e.message); res.status(500).json({error:e.message}); }
 });
 
+//---------------------------------------------------------------------------
+// call recordings page: list + summary from the CDR, supervisor star
+// ratings, and the audio files streamed from the asterisk monitor spool
+//---------------------------------------------------------------------------
+
+// Resolve a recording to its file on disk. Asterisk stores the files under
+// <monitor>/<YYYY>/<MM>/<DD>/<file>; some builds keep them flat, and a few
+// store a relative path inside recordingfile itself. The resolved path must
+// stay inside the spool, whatever the CDR row claims.
+function recordingPathFor(calldate, file) {
+    const base = path.resolve(config.recordingsDir);
+    const name = path.basename(String(file || ''));
+    if (!name) return null;
+    const d = new Date(calldate);
+    const candidates = [];
+    if (String(file).includes('/')) candidates.push(path.join(base, String(file)));
+    if (!isNaN(d.getTime())) {
+        const y = String(d.getFullYear());
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const da = String(d.getDate()).padStart(2, '0');
+        candidates.push(path.join(base, y, m, da, name));
+    }
+    candidates.push(path.join(base, name));
+    for (const c of candidates) {
+        const resolved = path.resolve(c);
+        if (!resolved.startsWith(base + path.sep)) continue;
+        try { if (fs.statSync(resolved).isFile()) return resolved; } catch (_) { /* next */ }
+    }
+    return null;
+}
+
+app.get('/api/admin/recordings', async (req, res) => {
+    try {
+        const q = req.query || {};
+        const out = await db.listRecordings({
+            from: q.from, to: q.to, agentExt: q.agent, queue: q.queue,
+            caller: q.caller, rating: q.rating,
+            limit: q.limit, offset: q.offset,
+        });
+        for (const row of out.rows) row.exists = !!recordingPathFor(row.datetime, row.file);
+        res.json(out);
+    } catch (e) {
+        if (e && e.code === 'NO_RECORDFILE') {
+            return res.status(501).json({ error: e.message, code: 'NO_RECORDFILE' });
+        }
+        console.error('recordings list failed: ' + e.message);
+        res.status(500).json({ error: 'recordings list failed: ' + e.message });
+    }
+});
+
+app.post('/api/admin/recordings/rate', async (req, res) => {
+    try {
+        const b = req.body || {};
+        const file = String(b.file || '');
+        const stars = parseInt(b.stars, 10);
+        if (!file || !(stars >= 1 && stars <= 5)) {
+            return res.status(400).json({ error: 'a recording file and 1-5 stars are required' });
+        }
+        const row = await db.findRecordingRow(file);
+        if (!row) return res.status(404).json({ error: 'recording not found in the CDR' });
+        const ratedBy = (req.issabelSupervisor && req.issabelSupervisor.issabel_user) || 'admin';
+        await db.setRecordingRating(file, stars, ratedBy, row.calldate,
+            b.agent_ext ? String(b.agent_ext) : null);
+        res.json({ ok: true, file, stars, rated_by: ratedBy });
+    } catch (e) {
+        console.error('recording rate failed: ' + e.message);
+        res.status(500).json({ error: 'rating failed: ' + e.message });
+    }
+});
+
+app.get('/api/admin/recordings/file', async (req, res) => {
+    try {
+        const file = String((req.query || {}).file || '');
+        if (!file) return res.status(400).json({ error: 'file is required' });
+        const row = await db.findRecordingRow(file);
+        if (!row) return res.status(404).json({ error: 'recording not found in the CDR' });
+        const full = recordingPathFor(row.calldate, row.recordingfile);
+        if (!full) return res.status(404).json({ error: 'the recording file is not on disk' });
+        const stat = fs.statSync(full);
+        const ext = path.extname(full).toLowerCase();
+        const type = ext === '.mp3' ? 'audio/mpeg'
+            : ext === '.ogg' ? 'audio/ogg'
+            : ext === '.gsm' ? 'audio/gsm' : 'audio/wav';
+        if (String((req.query || {}).download || '') === '1') {
+            res.setHeader('Content-Disposition',
+                'attachment; filename="' + path.basename(full).replace(/"/g, '') + '"');
+        }
+        res.setHeader('Content-Type', type);
+        res.setHeader('Accept-Ranges', 'bytes');
+        const range = String(req.headers.range || '');
+        const m = range.match(/bytes=(\d*)-(\d*)/);
+        if (m && (m[1] || m[2])) {
+            const start = m[1] ? parseInt(m[1], 10) : 0;
+            const end = m[2] ? Math.min(parseInt(m[2], 10), stat.size - 1) : stat.size - 1;
+            if (start > end || start >= stat.size) {
+                res.setHeader('Content-Range', 'bytes */' + stat.size);
+                return res.status(416).end();
+            }
+            res.status(206);
+            res.setHeader('Content-Range', 'bytes ' + start + '-' + end + '/' + stat.size);
+            res.setHeader('Content-Length', String(end - start + 1));
+            return fs.createReadStream(full, { start, end }).pipe(res);
+        }
+        res.setHeader('Content-Length', String(stat.size));
+        fs.createReadStream(full).pipe(res);
+    } catch (e) {
+        console.error('recording file failed: ' + e.message);
+        if (!res.headersSent) res.status(500).json({ error: 'file failed: ' + e.message });
+    }
+});
+
 app.get('/api/admin/reports/queue_summary_sla', async (req, res) => {
     try {
         const rows = db.reportQueueSummarySla({ from:req.query.from, to:req.query.to, queue:req.query.queue||'' }).rows || [];
@@ -3911,6 +4022,7 @@ if (db.ensureAgentNameColumn) db.ensureAgentNameColumn().catch((e) => console.er
 ensureCrmTables().catch((e) => console.error('crm tables init failed: ' + e.message));
 db.ensureProvisioningTables().catch((e) => console.error('provisioning tables init failed: ' + e.message));
 if (db.ensureDailyKpiSlColumns) db.ensureDailyKpiSlColumns().catch((e) => console.error('daily kpi sl init failed: ' + e.message));
+db.ensureCallRatingsTable().catch((e) => console.error('call ratings init failed: ' + e.message));
 
 if (config.ami.user) {
     ami = new Ami({

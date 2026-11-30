@@ -91,6 +91,17 @@
   .monitor-table-wrap thead th { position: sticky; top: 0; background:#fff; z-index:10; box-shadow: inset 0 -1px 0 #dee2e6; }
   .filter-bar .form-label { font-size:.8rem; margin-bottom:.2rem; color:#666; }
   .small-muted { font-size:.8rem; color:#777; }
+  .rec-kpi { background:#fff; border:1px solid #e2e8f0; border-radius:.6rem; padding:.6rem .8rem; height:100%; }
+  .rec-kpi .v { font-size:1.3rem; font-weight:800; line-height:1.15; }
+  .rec-kpi .l { font-size:.75rem; color:#64748b; }
+  .rec-play { width:30px; height:30px; flex:0 0 auto; border-radius:50%; border:0; background:#5e3a87; color:#fff; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; font-size:12px; }
+  .rec-play:disabled { background:#cbd5e1; cursor:default; }
+  .rec-track { flex:1; height:6px; border-radius:99px; background:#e2e8f0; overflow:hidden; cursor:pointer; }
+  .rec-fill { height:100%; background:#5e3a87; border-radius:99px; width:0%; }
+  .rec-star { background:none; border:0; padding:0 1px; font-size:17px; line-height:1; color:#cbd5e1; cursor:pointer; }
+  .rec-star.on { color:#f59e0b; }
+  .rec-q { display:inline-block; background:#0ea5e9; color:#fff; font-weight:700; font-size:.78rem; border-radius:.4rem; padding:.14rem .55rem; }
+  .rec-q.alt { background:#8b5cf6; }
   .report-scroll { max-height:540px; overflow-y:auto; overflow-x:auto; }
   .report-scroll thead th { position:sticky; top:0; background:#fff; z-index:2; box-shadow: inset 0 -1px 0 #dee2e6; }
   .report-tabs .nav-link { font-weight:600; }
@@ -163,6 +174,7 @@
       <li class="nav-item admin-only"><a class="nav-link active" href="#monitor" data-view="monitor" onclick="event.preventDefault();showView('monitor')">Monitor</a></li>
       <li class="nav-item admin-only"><a class="nav-link" href="#reports" data-view="reports" onclick="event.preventDefault();showView('reports')">Reports</a></li>
       <li class="nav-item admin-only"><a class="nav-link" href="#report-builder" data-view="report-builder" onclick="event.preventDefault();showView('report-builder')">Report Builder</a></li>
+      <li class="nav-item admin-only"><a class="nav-link" href="#recordings" data-view="recordings" onclick="event.preventDefault();showView('recordings')">Recordings</a></li>
       <li class="nav-item"><a class="nav-link" href="#crm" data-view="crm" onclick="event.preventDefault();showView('crm')">CRM</a></li>
       <li class="nav-item agent-only"><a class="nav-link" href="#crm-tickets" data-view="crm-tickets" onclick="event.preventDefault();showView('crm-tickets')">Tickets Queue</a></li>
       <li class="nav-item admin-only"><a class="nav-link" href="#agents" data-view="agents" onclick="event.preventDefault();showView('agents')">Agents</a></li>
@@ -379,6 +391,54 @@
         </div>
         <span class="text-muted small" id="report-count"></span>
         <div class="btn-group"><button class="btn btn-sm btn-outline-secondary" id="report-prev" onclick="moveReports(-1)">Previous</button><button class="btn btn-sm btn-outline-secondary" id="report-next" onclick="moveReports(1)">Next</button></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- call recordings: CDR list, inline playback, supervisor QA stars -->
+  <div class="view" id="view-recordings">
+    <div class="d-flex align-items-center gap-2 mb-2">
+      <div>
+        <h5 class="mb-0">Call Recordings</h5>
+        <div class="text-muted small">Queue recordings &amp; QA ratings</div>
+      </div>
+      <span class="badge rounded-pill ms-auto" style="background:#ede9fe;color:#5e3a87;border:1px solid #c4b5fd">★ Rating: Supervisors only</span>
+      <button class="btn btn-sm btn-outline-secondary" onclick="loadRecordings(true)">Refresh</button>
+    </div>
+    <div class="row g-2 mb-2">
+      <div class="col-6 col-md-3"><div class="rec-kpi"><div class="v" id="rec-kpi-count">–</div><div class="l">Recordings in range</div></div></div>
+      <div class="col-6 col-md-3"><div class="rec-kpi"><div class="v"><span id="rec-kpi-avg">–</span> <span style="color:#f59e0b">★</span></div><div class="l">Average rating</div></div></div>
+      <div class="col-6 col-md-3"><div class="rec-kpi"><div class="v" id="rec-kpi-unrated">–</div><div class="l">Waiting for QA review</div></div></div>
+      <div class="col-6 col-md-3"><div class="rec-kpi"><div class="v" id="rec-kpi-talk">–</div><div class="l">Avg talk time</div></div></div>
+    </div>
+    <div class="card">
+      <div class="card-body">
+        <div class="row g-2 align-items-end">
+          <div class="col-md-2"><label class="form-label" for="rec-from">From</label><input type="date" class="form-control" id="rec-from"></div>
+          <div class="col-md-2"><label class="form-label" for="rec-to">To</label><input type="date" class="form-control" id="rec-to"></div>
+          <div class="col-md-2"><label class="form-label" for="rec-agent">Agent</label><select class="form-select" id="rec-agent"><option value="">All agents</option></select></div>
+          <div class="col-md-2"><label class="form-label" for="rec-queue">Queue</label><select class="form-select" id="rec-queue"><option value="">All queues</option></select></div>
+          <div class="col-md-2"><label class="form-label" for="rec-caller">Caller</label><input type="text" class="form-control" id="rec-caller" placeholder="Search number…"></div>
+          <div class="col-md-2"><label class="form-label" for="rec-rating">Rating</label><select class="form-select" id="rec-rating"><option value="">All ratings</option><option value="unrated">Unrated only</option><option value="min3">★★★ &amp; up</option><option value="min4">★★★★ &amp; up</option><option value="five">★★★★★</option></select></div>
+        </div>
+        <div class="mt-3 d-flex flex-wrap gap-2">
+          <button class="btn btn-primary" onclick="recApply()">Apply</button>
+          <button class="btn btn-outline-secondary" onclick="recReset()">Reset</button>
+        </div>
+      </div>
+      <div class="card-body p-0">
+        <div class="report-scroll">
+          <table class="table table-hover align-middle mb-0">
+            <thead class="table-light"><tr>
+              <th>Date / Time</th><th>Agent</th><th>Queue</th><th>Caller</th><th>Dir</th><th>Wait</th><th>Talk</th><th style="min-width:190px">Playback</th><th>QA Rating</th><th></th>
+            </tr></thead>
+            <tbody id="rec-rows"><tr><td colspan="10" class="text-center text-muted py-4">Loading…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card-footer d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <span class="text-muted small" id="rec-count"></span>
+        <div class="btn-group"><button class="btn btn-sm btn-outline-secondary" id="rec-prev" onclick="moveRecordings(-1)">Previous</button><button class="btn btn-sm btn-outline-secondary" id="rec-next" onclick="moveRecordings(1)">Next</button></div>
       </div>
     </div>
   </div>
@@ -835,7 +895,7 @@ function applyCrmDeepLinkLayout() {
 function showView(name) {
     const raw = name;
     name = normalizeViewName(name);
-    if (authMode === 'agent' && ['monitor','reports','report-builder','agents','pauses'].indexOf(name) !== -1) name = 'crm';
+    if (authMode === 'agent' && ['monitor','reports','report-builder','agents','pauses','recordings'].indexOf(name) !== -1) name = 'crm';
     const targetHash = '#' + (raw || name);
     if (location.hash !== targetHash) { location.hash = targetHash; return; }
     for (const view of document.querySelectorAll('.view')) {
@@ -848,9 +908,233 @@ function showView(name) {
     if (name === 'pauses' && authMode !== 'agent') loadReasons();
     if (name === 'reports' && authMode !== 'agent') { initReportsUI(); loadReportFilters(); loadReports(true); }
     if (name === 'report-builder' && authMode !== 'agent') { initReportBuilderView(); loadCustomReportsList(); }
+    if (name === 'recordings' && authMode !== 'agent') { initRecordingsView(); }
     if (name === 'crm') { initCrmView(); applyCrmDeepLinkLayout(); }
     if (name === 'crm-tickets') { initCrmTicketsQueueView(); applyCrmDeepLinkLayout(); }
     if (name === 'crm-sales' || name === 'crm-reports') { applyCrmDeepLinkLayout(); }
+}
+
+// ----- recordings -----
+const recState = { page: 0, perPage: 15, total: 0, rows: [], loadedAt: 0, audio: null, playingFile: null, urlCache: new Map() };
+function recFmtMS(sec) {
+  sec = Math.max(0, Math.round(Number(sec) || 0));
+  return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+}
+function recFmtDT(value) {
+  const d = new Date(value);
+  if (isNaN(d.getTime())) return escapeHtml(String(value || ''));
+  const day = d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+  const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  return day + ' · ' + hm;
+}
+function initRecordingsView() {
+  const from = document.getElementById('rec-from'), to = document.getElementById('rec-to');
+  if (from && !from.value) from.value = todayStr();
+  if (to && !to.value) to.value = todayStr();
+  if (!recState.loadedAt || Date.now() - recState.loadedAt > 60000) loadRecordings(true);
+}
+function recFilters() {
+  return {
+    from: (document.getElementById('rec-from') || {}).value || todayStr(),
+    to: (document.getElementById('rec-to') || {}).value || todayStr(),
+    agent: (document.getElementById('rec-agent') || {}).value || '',
+    queue: (document.getElementById('rec-queue') || {}).value || '',
+    caller: ((document.getElementById('rec-caller') || {}).value || '').trim(),
+    rating: (document.getElementById('rec-rating') || {}).value || '',
+  };
+}
+function recApply() { recState.page = 0; loadRecordings(true); }
+function recReset() {
+  for (const id of ['rec-agent', 'rec-queue', 'rec-rating']) { const el = document.getElementById(id); if (el) el.value = ''; }
+  const c = document.getElementById('rec-caller'); if (c) c.value = '';
+  const f = document.getElementById('rec-from'), t = document.getElementById('rec-to');
+  if (f) f.value = todayStr(); if (t) t.value = todayStr();
+  recState.page = 0; loadRecordings(true);
+}
+function moveRecordings(dir) {
+  const pages = Math.max(1, Math.ceil(recState.total / recState.perPage));
+  const next = Math.min(pages - 1, Math.max(0, recState.page + dir));
+  if (next !== recState.page) { recState.page = next; loadRecordings(true); }
+}
+async function loadRecordings(keepPage) {
+  if (!keepPage) recState.page = 0;
+  const f = recFilters();
+  const qs = new URLSearchParams({
+    from: f.from, to: f.to, limit: String(recState.perPage),
+    offset: String(recState.page * recState.perPage),
+  });
+  if (f.agent) qs.set('agent', f.agent);
+  if (f.queue) qs.set('queue', f.queue);
+  if (f.caller) qs.set('caller', f.caller);
+  if (f.rating) qs.set('rating', f.rating);
+  const tbody = document.getElementById('rec-rows');
+  try {
+    const data = await apiJson('api/admin/recordings?' + qs.toString());
+    recState.total = data.total || 0;
+    recState.rows = data.rows || [];
+    recState.loadedAt = Date.now();
+    // facet selects, keeping the current choice
+    const aSel = document.getElementById('rec-agent');
+    if (aSel) {
+      const cur = aSel.value;
+      aSel.innerHTML = '<option value="">All agents</option>' + (data.agents || []).map(a =>
+        '<option value="' + escapeHtml(a.ext) + '">' + escapeHtml(a.name) + ' (' + escapeHtml(a.ext) + ')</option>').join('');
+      aSel.value = cur;
+    }
+    const qSel = document.getElementById('rec-queue');
+    if (qSel) {
+      const cur = qSel.value;
+      qSel.innerHTML = '<option value="">All queues</option>' + (data.queues || []).map(q =>
+        '<option value="' + escapeHtml(q.num) + '">' + escapeHtml(q.name) + '</option>').join('');
+      qSel.value = cur;
+    }
+    const s = data.summary || {};
+    document.getElementById('rec-kpi-count').textContent = s.count != null ? s.count : '–';
+    document.getElementById('rec-kpi-avg').textContent = s.avg_rating ? s.avg_rating : '–';
+    document.getElementById('rec-kpi-unrated').textContent = s.unrated != null ? s.unrated : '–';
+    document.getElementById('rec-kpi-talk').textContent = s.avg_talk_s != null ? recFmtMS(s.avg_talk_s) : '–';
+    renderRecordingRows();
+  } catch (e) {
+    if (tbody) tbody.innerHTML = '<tr><td colspan="10" class="text-center text-danger py-4">'
+      + escapeHtml((e && e.message) || 'failed to load recordings') + '</td></tr>';
+  }
+}
+function recStarsHtml(r) {
+  let h = '<div class="text-nowrap">';
+  for (let i = 1; i <= 5; i++) {
+    h += '<button class="rec-star' + (i <= r.stars ? ' on' : '') + '" title="' + i + ' stars" '
+      + 'onclick="rateRecording(\'' + escapeHtml(r.file) + '\',' + i + ')">★</button>';
+  }
+  h += '</div>';
+  h += r.stars
+    ? '<div class="small text-muted">by ' + escapeHtml(r.rated_by || 'admin') + '</div>'
+    : '<div class="small text-muted">not rated yet</div>';
+  return h;
+}
+function renderRecordingRows() {
+  const tbody = document.getElementById('rec-rows');
+  if (!tbody) return;
+  if (!recState.rows.length) {
+    tbody.innerHTML = '<tr><td colspan="10" class="text-center text-muted py-4">No recordings in this range</td></tr>';
+  } else {
+    tbody.innerHTML = recState.rows.map((r, idx) => {
+      const playing = recState.playingFile === r.file;
+      const dirBadge = r.direction === 'OUT'
+        ? '<span class="fw-bold small" style="color:#d97706">▲ OUT</span>'
+        : '<span class="fw-bold small" style="color:#16a34a">▼ IN</span>';
+      const queueCell = r.queue
+        ? '<span class="rec-q' + (idx % 2 ? ' alt' : '') + '">' + escapeHtml(r.queue_name || r.queue) + '</span>'
+        : '<span class="text-muted">—</span>';
+      const player = r.exists
+        ? '<div class="d-flex align-items-center gap-2">'
+          + '<button class="rec-play" data-rec-play="' + escapeHtml(r.file) + '" onclick="toggleRecording(this)">' + (playing ? '❚❚' : '▶') + '</button>'
+          + '<div class="rec-track" data-rec-track="' + escapeHtml(r.file) + '" onclick="seekRecording(this, event)"><div class="rec-fill" data-rec-fill="' + escapeHtml(r.file) + '"></div></div>'
+          + '<span class="small text-muted text-nowrap" data-rec-time="' + escapeHtml(r.file) + '">' + recFmtMS(r.talk_s) + '</span></div>'
+        : '<span class="small text-muted">file not on disk</span>';
+      return '<tr' + (playing ? ' class="table-active"' : '') + '>'
+        + '<td class="text-nowrap">' + recFmtDT(r.datetime) + '</td>'
+        + '<td><div class="fw-bold">' + escapeHtml(r.agent_name) + '</div><div class="small text-muted">ext ' + escapeHtml(r.agent_ext || '—') + '</div></td>'
+        + '<td>' + queueCell + '</td>'
+        + '<td class="text-nowrap">' + escapeHtml(r.caller || '—') + '</td>'
+        + '<td>' + dirBadge + '</td>'
+        + '<td>' + recFmtMS(r.wait_s) + '</td>'
+        + '<td>' + recFmtMS(r.talk_s) + '</td>'
+        + '<td>' + player + '</td>'
+        + '<td>' + recStarsHtml(r) + '</td>'
+        + '<td>' + (r.exists ? '<button class="btn btn-sm btn-outline-secondary" title="Download" onclick="downloadRecording(\'' + escapeHtml(r.file) + '\')">⬇</button>' : '') + '</td>'
+        + '</tr>';
+    }).join('');
+  }
+  const from = recState.total ? recState.page * recState.perPage + 1 : 0;
+  const to = Math.min(recState.total, recState.page * recState.perPage + recState.rows.length);
+  const cnt = document.getElementById('rec-count');
+  if (cnt) cnt.textContent = 'Showing ' + from + '–' + to + ' of ' + recState.total + ' recordings';
+  const prev = document.getElementById('rec-prev'), next = document.getElementById('rec-next');
+  if (prev) prev.disabled = recState.page <= 0;
+  if (next) next.disabled = to >= recState.total;
+}
+function recAudio() {
+  if (!recState.audio) {
+    const a = new Audio();
+    a.addEventListener('timeupdate', () => {
+      const file = recState.playingFile;
+      if (!file || !isFinite(a.duration) || !a.duration) return;
+      const fill = document.querySelector('[data-rec-fill="' + CSS.escape(file) + '"]');
+      if (fill) fill.style.width = (a.currentTime / a.duration * 100) + '%';
+      const t = document.querySelector('[data-rec-time="' + CSS.escape(file) + '"]');
+      if (t) t.textContent = recFmtMS(a.currentTime) + ' / ' + recFmtMS(a.duration);
+    });
+    a.addEventListener('ended', () => {
+      recState.playingFile = null;
+      renderRecordingRows();
+    });
+    recState.audio = a;
+  }
+  return recState.audio;
+}
+async function recFileUrl(file) {
+  if (recState.urlCache.has(file)) return recState.urlCache.get(file);
+  let url = apiUrl('api/admin/recordings/file?file=' + encodeURIComponent(file));
+  const headers = {};
+  if (issabelSso) url += '&issabel_sso=' + encodeURIComponent(issabelSso);
+  else if (token()) headers['Authorization'] = 'Bearer ' + token();
+  const r = await fetch(url, { headers });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const obj = URL.createObjectURL(await r.blob());
+  if (recState.urlCache.size > 12) {
+    const first = recState.urlCache.keys().next().value;
+    URL.revokeObjectURL(recState.urlCache.get(first));
+    recState.urlCache.delete(first);
+  }
+  recState.urlCache.set(file, obj);
+  return obj;
+}
+async function toggleRecording(btn) {
+  const file = btn.getAttribute('data-rec-play');
+  const a = recAudio();
+  if (recState.playingFile === file) {
+    if (a.paused) { a.play().catch(() => {}); btn.textContent = '❚❚'; }
+    else { a.pause(); btn.textContent = '▶'; }
+    return;
+  }
+  try {
+    btn.textContent = '…';
+    a.src = await recFileUrl(file);
+    recState.playingFile = file;
+    await a.play();
+    renderRecordingRows();
+  } catch (e) {
+    btn.textContent = '▶';
+    alert('Could not play this recording: ' + ((e && e.message) || e));
+  }
+}
+function seekRecording(track, event) {
+  const file = track.getAttribute('data-rec-track');
+  const a = recState.audio;
+  if (!a || recState.playingFile !== file || !isFinite(a.duration) || !a.duration) return;
+  const rect = track.getBoundingClientRect();
+  const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+  a.currentTime = ratio * a.duration;
+}
+async function downloadRecording(file) {
+  try {
+    const obj = await recFileUrl(file);
+    const a = document.createElement('a');
+    a.href = obj; a.download = file.split('/').pop();
+    document.body.appendChild(a); a.click(); a.remove();
+  } catch (e) { alert('Download failed: ' + ((e && e.message) || e)); }
+}
+async function rateRecording(file, stars) {
+  const row = recState.rows.find(r => r.file === file);
+  try {
+    const out = await apiJson('api/admin/recordings/rate', {
+      method: 'POST',
+      body: JSON.stringify({ file, stars, agent_ext: row ? row.agent_ext : '' }),
+    });
+    if (row) { row.stars = stars; row.rated_by = out.rated_by || 'admin'; }
+    renderRecordingRows();
+    loadRecordings(true);
+  } catch (e) { alert('Rating failed: ' + ((e && e.message) || e)); }
 }
 
 // ----- monitor -----
