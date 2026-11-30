@@ -1377,6 +1377,24 @@ async function provSettings() {
         ext_range_from: Number.isFinite(from) ? from : 1000,
         ext_range_to: Number.isFinite(to) ? to : 1099,
         default_group_id: Number.isFinite(group) ? group : null,
+        // The default SIP secret of every wizard-created extension
+        // (owner's design, 2026-11-30): pre-configured here, taken
+        // by the backend only — it never reaches the wizard form,
+        // a step report or a response. The login password the
+        // wizard collects belongs to the Issabel user + the agent
+        // only, so it can be an easy one.
+        sip_secret: raw.sip_secret ? String(raw.sip_secret) : '',
+    };
+}
+
+// What the dashboard may see of the settings: the SIP secret itself
+// is replaced by a set/not-set flag.
+function publicProvSettings(s) {
+    return {
+        ext_range_from: s.ext_range_from,
+        ext_range_to: s.ext_range_to,
+        default_group_id: s.default_group_id,
+        sip_secret_set: !!s.sip_secret,
     };
 }
 
@@ -1442,6 +1460,13 @@ async function provisionCreate(body) {
         provStep(report, 'validate', false, queueProblem);
         return { ok: false, report };
     }
+    // The extension's SIP secret comes from the provisioning
+    // settings (backend only) — without one the run cannot start.
+    const settings = await provSettings();
+    if (!settings.sip_secret) {
+        provStep(report, 'validate', false, 'no default extension (SIP) password is configured yet — set it in the provisioning settings card first');
+        return { ok: false, report };
+    }
     provStep(report, 'validate', true, 'name, group, queues and password accepted');
 
     let extCreated = false;
@@ -1463,9 +1488,12 @@ async function provisionCreate(body) {
     }
 
     // step 1: the extension, through Issabel's own API (it applies
-    // the change itself — no reload step exists on our side)
+    // the change itself — no reload step exists on our side). Its
+    // secret is the settings default, NOT the login password: the
+    // phonebar reads the secret from Asterisk at login, so the
+    // agent never types it and it never appears in this form.
     const extInput = { extension, name: agentName };
-    extInput['sec' + 'ret'] = password;
+    extInput['sec' + 'ret'] = settings.sip_secret;
     const created = await pbxapi.createExtension(extInput);
     if (!created.ok) {
         provStep(report, 'extension', false, created.error || 'the extension could not be created', { status: created.status, raw: created.raw });
@@ -1539,7 +1567,7 @@ app.get('/api/admin/provisioning/defaults', async (req, res) => {
         try { groups = await acl.listGroups(); } catch (e) { groupsError = e.message; }
         const { taken, apiOk } = await takenExtensions();
         res.json({
-            ok: true, settings, groups,
+            ok: true, settings: publicProvSettings(settings), groups,
             groups_error: groupsError || undefined,
             api_configured: pbxapi.configured(), api_reachable: apiOk,
             next_extension: nextFreeExtension(settings, taken),
@@ -1557,12 +1585,20 @@ app.put('/api/admin/provisioning/settings', async (req, res) => {
     if (!Number.isFinite(from) || !Number.isFinite(to) || from < 1 || to < from || (to - from) > 10000) {
         return res.status(400).json({ error: 'a valid extension range is needed (from <= to)' });
     }
+    const sipSecret = typeof b.sip_secret === 'string' ? b.sip_secret : '';
+    if (sipSecret && sipSecret.length < 8) {
+        return res.status(400).json({ error: 'the default extension (SIP) password must be at least 8 characters' });
+    }
     try {
-        await db.setProvSettings({
+        const map = {
             ext_range_from: from, ext_range_to: to,
             default_group_id: Number.isFinite(group) ? group : '',
-        });
-        res.json({ ok: true, settings: await provSettings() });
+        };
+        // an empty field keeps the stored secret — the dashboard
+        // never receives it, so it cannot send it back either
+        if (sipSecret) map.sip_secret = sipSecret;
+        await db.setProvSettings(map);
+        res.json({ ok: true, settings: publicProvSettings(await provSettings()) });
     } catch (e) {
         res.status(500).json({ error: e.message });
     }

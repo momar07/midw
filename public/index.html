@@ -332,6 +332,7 @@
           <div class="col-auto"><label class="form-label" for="prov-set-from">Extensions from</label><input type="number" class="form-control" id="prov-set-from" style="width:110px"></div>
           <div class="col-auto"><label class="form-label" for="prov-set-to">to</label><input type="number" class="form-control" id="prov-set-to" style="width:110px"></div>
           <div class="col-auto"><label class="form-label" for="prov-set-group">Default Issabel group</label><select class="form-select" id="prov-set-group" style="width:200px"></select></div>
+          <div class="col-auto"><label class="form-label" for="prov-set-sip">Default extension (SIP) password</label><input type="password" class="form-control" id="prov-set-sip" style="width:220px" placeholder="leave empty to keep the current one" autocomplete="new-password"><div class="form-text" id="prov-sip-status"></div></div>
           <div class="col-auto"><button class="btn btn-primary" onclick="saveProvSettings()">Save settings</button></div>
           <div class="col-auto"><span class="small" id="prov-set-status"></span></div>
         </div>
@@ -699,7 +700,7 @@
 <div class="modal fade" id="prov-modal" tabindex="-1"><div class="modal-dialog modal-lg"><div class="modal-content">
   <div class="modal-header"><h5 class="modal-title">Create Agent — full setup</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
   <div class="modal-body">
-    <div class="form-text mb-3">One form creates everything: the PJSIP extension (through Issabel's own API, which applies it), the Issabel login user in the picked permission group, and the call-center agent with its WhatsApp profile. One generated password serves all of them and is shown once at the end.</div>
+    <div class="form-text mb-3">One form creates everything: the PJSIP extension (through Issabel's own API, which applies it), the Issabel login user in the picked permission group, and the call-center agent with its WhatsApp profile. The password below is the agent's LOGIN password (Issabel + phonebar) — the extension silently takes the default SIP password from the provisioning settings.</div>
     <div class="mb-3"><label class="form-label" for="prov-name">Agent name</label><input type="text" class="form-control" id="prov-name" placeholder="the name people see, e.g. Wael Samy" autocomplete="off"></div>
     <div class="row">
       <div class="col-md-6 mb-3"><label class="form-label" for="prov-username">Issabel user name</label><input type="text" class="form-control" id="prov-username" placeholder="e.g. wael" autocomplete="off"><div class="form-text">the new login user — it must not exist yet</div></div>
@@ -707,7 +708,7 @@
     </div>
     <div class="row">
       <div class="col-md-6 mb-3"><label class="form-label" for="prov-extension">Extension</label><input type="number" class="form-control" id="prov-extension"><div class="form-text" id="prov-extension-hint">the first free number in the provisioning range</div></div>
-      <div class="col-md-6 mb-3"><label class="form-label" for="prov-password">Password (one for everything)</label><div class="input-group"><input type="text" class="form-control" id="prov-password" autocomplete="off"><button type="button" class="btn btn-outline-secondary" id="prov-password-generate">Generate</button></div><div class="form-text">Issabel login, phonebar login and the SIP secret — give it to the agent</div></div>
+      <div class="col-md-6 mb-3"><label class="form-label" for="prov-password">Login password (agent + Issabel user)</label><div class="input-group"><input type="text" class="form-control" id="prov-password" autocomplete="off"><button type="button" class="btn btn-outline-secondary" id="prov-password-generate">Generate</button></div><div class="form-text">what the agent types to log in to Issabel and the phonebar — an easy one is fine; it is NOT the extension's SIP secret</div></div>
     </div>
     <div class="mb-3"><label class="form-label">Channels</label>
       <div class="form-check"><input type="checkbox" class="form-check-input" id="prov-ch-voice" checked><label class="form-check-label" for="prov-ch-voice">Voice — Asterisk queues</label></div>
@@ -1506,8 +1507,8 @@ function renderProvReport(container, data) {
         html += '<div class="alert alert-success mt-3"><div class="fw-bold mb-1">Agent created — copy the password now, it is shown only here:</div>'
             + '<div>User name: <code>' + escapeHtml(c.username) + '</code></div>'
             + '<div>Extension: <code>' + escapeHtml(c.extension) + '</code></div>'
-            + '<div>Password: <code>' + escapeHtml(c.password) + '</code> <button type="button" class="btn btn-sm btn-outline-secondary py-0" onclick="navigator.clipboard && navigator.clipboard.writeText(\'' + escapeHtml(c.password) + '\')">Copy</button></div>'
-            + '<div class="form-text">one password for the Issabel login, the phonebar login and the SIP registration</div></div>';
+            + '<div>Login password: <code>' + escapeHtml(c.password) + '</code> <button type="button" class="btn btn-sm btn-outline-secondary py-0" onclick="navigator.clipboard && navigator.clipboard.writeText(\'' + escapeHtml(c.password) + '\')">Copy</button></div>'
+            + '<div class="form-text">the agent logs in to Issabel and the phonebar with it; the extension uses the default SIP password from the provisioning settings</div></div>';
     } else if (data.ok === false) {
         html = '<div class="alert alert-danger mt-3 fw-bold">The run failed — the step report below says exactly where and why.' + (report.rollback && report.rollback.length ? ' Everything it had created was rolled back (see below).' : '') + '</div>' + html;
         if (data.error) html += '<div class="text-danger">' + escapeHtml(data.error) + '</div>';
@@ -1529,7 +1530,8 @@ function openProv() {
         provDefaults = data;
         provFillGroups(el('prov-group'), data.groups, data.settings.default_group_id);
         if (data.next_extension) { el('prov-extension').value = data.next_extension; el('prov-extension-hint').textContent = 'the first free number in ' + data.settings.ext_range_from + '–' + data.settings.ext_range_to; }
-        if (!data.api_configured) el('prov-result').innerHTML = '<div class="alert alert-warning">The pbxapi credential is not configured on the middleware yet (PBXAPI_USER / PBXAPI_PASSWORD) — the extension step will fail until it is set.</div>';
+        if (!data.settings.sip_secret_set) el('prov-result').innerHTML = '<div class="alert alert-warning">No default extension (SIP) password is set yet — set it in the provisioning settings card below first; the run will stop at validation until then.</div>';
+        else if (!data.api_configured) el('prov-result').innerHTML = '<div class="alert alert-warning">The pbxapi credential is not configured on the middleware yet (PBXAPI_USER / PBXAPI_PASSWORD) — the extension step will fail until it is set.</div>';
         else if (!data.api_reachable) el('prov-result').innerHTML = '<div class="alert alert-warning">The pbxapi did not answer the extension list — the run will show the exact error at the extension step.</div>';
     });
     bootstrap.Modal.getOrCreateInstance(document.getElementById('prov-modal')).show();
@@ -1563,6 +1565,9 @@ function loadProvPanel() {
             el('prov-set-from').value = data.settings.ext_range_from;
             el('prov-set-to').value = data.settings.ext_range_to;
             provFillGroups(el('prov-set-group'), data.groups, data.settings.default_group_id);
+            el('prov-sip-status').innerHTML = data.settings.sip_secret_set
+                ? '<span class="text-success">set ✓ — used for every new extension, never shown</span>'
+                : '<span class="text-danger">not set — the wizard cannot create extensions yet</span>';
             el('prov-api-status').innerHTML = data.api_configured
                 ? (data.api_reachable ? '<span class="text-success">● pbxapi connected — extensions can be created and deleted</span>' : '<span class="text-warning">● pbxapi configured but the extension list did not answer</span>')
                 : '<span class="text-danger">● pbxapi credential not configured on the middleware (PBXAPI_USER / PBXAPI_PASSWORD) — full setup is off until then</span>';
@@ -1581,10 +1586,12 @@ function saveProvSettings() {
         ext_range_from: parseInt(el('prov-set-from').value, 10),
         ext_range_to: parseInt(el('prov-set-to').value, 10),
         default_group_id: parseInt(el('prov-set-group').value, 10),
+        sip_secret: el('prov-set-sip').value,
     };
     provXhr('PUT', 'api/admin/provisioning/settings', body, function (status, data) {
         el('prov-set-status').textContent = status === 200 && data.ok ? 'saved ✓' : ('could not save: ' + (data.error || status));
         el('prov-set-status').className = 'small ' + (status === 200 && data.ok ? 'text-success' : 'text-danger');
+        if (status === 200 && data.ok) { el('prov-set-sip').value = ''; loadProvPanel(); }
     });
 }
 let provDelId = null;
