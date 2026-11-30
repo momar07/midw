@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Call Center Supervisor Dashboard</title>
+<title>NELO DASHBOARD</title>
 <link rel="stylesheet" href="vendor/bootstrap.min.css">
 <style>
   html, body { min-height: 100%; }
@@ -106,12 +106,7 @@
   .crm-nav { gap:.25rem; }
   .crm-nav .nav-link { color: rgba(255,255,255,.8); font-weight:600; padding:.35rem .7rem; border-radius:4px; }
   .crm-nav .nav-link.active, .crm-nav .nav-link:hover { color:#fff; background: rgba(255,255,255,.12); }
-  #crm-screen-pop-banner { position: fixed; top: 56px; left: 50%; transform: translateX(-50%) translateY(-140%); width: min(1100px, calc(100% - 24px)); z-index: 3000; transition: transform .25s ease; border-left: 5px solid #f59e0b; }
-  #crm-screen-pop-banner.show { transform: translateX(-50%) translateY(0); }
-  #crm-screen-pop-banner .crm-pop-main { font-size: 1rem; }
-  #crm-screen-pop-banner .crm-pop-label { font-weight: 700; color: #334155; }
-  .crm-ring { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; border-radius:50%; background:#fff7ed; color:#c2410c; font-size:16px; animation: crm-pulse 1.2s infinite; flex:0 0 auto; }
-  @keyframes crm-pulse { 0%{ box-shadow:0 0 0 0 rgba(245,158,11,.45);} 70%{ box-shadow:0 0 0 10px rgba(245,158,11,0);} 100%{ box-shadow:0 0 0 0 rgba(245,158,11,0);} }
+
   .crm-badge-vip { background:#fef3c7; color:#92400e; }
   .crm-badge-blacklist { background:#fee2e2; color:#991b1b; }
   .crm-badge-normal { background:#f1f5f9; color:#475569; }
@@ -163,7 +158,7 @@
 
 <nav class="navbar navbar-dark mb-3">
   <div class="container-fluid">
-    <span class="navbar-brand" id="app-brand">Call Center Supervisor Dashboard</span>
+    <span class="navbar-brand" id="app-brand">NELO DASHBOARD</span>
     <ul class="nav crm-nav ms-3 me-auto" id="main-nav">
       <li class="nav-item admin-only"><a class="nav-link active" href="#monitor" data-view="monitor" onclick="event.preventDefault();showView('monitor')">Monitor</a></li>
       <li class="nav-item admin-only"><a class="nav-link" href="#reports" data-view="reports" onclick="event.preventDefault();showView('reports')">Reports</a></li>
@@ -181,27 +176,6 @@
 </nav>
 
 <div id="crm-toast" class="alert alert-info shadow border"><div class="d-flex justify-content-between align-items-start gap-2"><div><strong id="crm-toast-title">Ticket</strong><div class="small" id="crm-toast-body"></div></div><button type="button" class="btn-close" id="crm-toast-close"></button></div></div>
-
-<div id="crm-screen-pop-banner" class="alert alert-warning shadow border-0 mb-0 d-none" role="alert">
-  <div class="d-flex justify-content-between align-items-start gap-3">
-    <div class="d-flex align-items-start gap-2 flex-grow-1">
-      <span class="crm-ring" aria-hidden="true">📞</span>
-      <div class="flex-grow-1 crm-pop-main">
-        <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
-          <strong id="crm-pop-title" style="font-size:1.05rem;color:#0f172a">Incoming Call</strong>
-          <span id="crm-pop-tag" class="badge crm-badge-normal">New Caller</span>
-          <span class="small"><span class="crm-pop-label">Caller:</span> <span id="crm-pop-caller" class="mono fw-semibold"></span></span>
-          <span class="small"><span class="crm-pop-label">Agent:</span> <span id="crm-pop-agent" class="mono"></span></span>
-        </div>
-        <div class="small" style="color:#334155" id="crm-pop-last">No previous interaction.</div>
-      </div>
-    </div>
-    <div class="d-flex gap-2">
-      <button class="btn btn-sm btn-primary" id="crm-pop-open">Open in CRM</button>
-      <button type="button" class="btn-close" aria-label="Close" id="crm-pop-dismiss"></button>
-    </div>
-  </div>
-</div>
 
 <div class="container-fluid main-wrap">
 
@@ -2120,7 +2094,6 @@ function openSocket() {
     socket.onmessage = function (event) {
       let msg={}; try{msg=JSON.parse(event.data);}catch(e){return;}
       if (msg.event === 'supervisor_update') { if (authMode !== 'agent') applyState(msg.agents||[], msg.queues, msg.kpis); }
-      else if (msg.type === 'crm_screen_pop') handleCrmScreenPop(msg);
       else if (msg.type === 'crm_ticket_assigned') handleCrmTicketAssigned(msg);
     };
     socket.onclose = function () { wsConnected = false; socket = null; if (!token() && !issabelSso) { setStatus('unauthorized','text-danger'); return; } scheduleReconnect(); };
@@ -2184,7 +2157,16 @@ function updateIdentityBadge() {
 function applyAuthMode() {
   const agent = authMode === 'agent';
   document.body.classList.toggle('agent-mode', agent);
-  if (el('app-brand')) el('app-brand').textContent = agent ? 'Agent Workspace' : 'Call Center Supervisor Dashboard';
+  if (el('app-brand')) el('app-brand').textContent = agent ? 'Agent Workspace' : 'NELO DASHBOARD';
+  // Inside Issabel the sidebar already navigates between the views
+  // (Live Monitor / Manage Agents / Pauses / Reports / CRM / Report
+  // Builder are separate modules), so the dark bar keeps only the
+  // NELO DASHBOARD brand there. Opened directly (the agent
+  // workspace), the tabs stay — nothing else navigates there.
+  if (window.self !== window.top) {
+    const nav = el('main-nav');
+    if (nav) nav.style.display = 'none';
+  }
   updateIdentityBadge();
   if (agent) {
     if (el('crm-q-owner')) el('crm-q-owner').value = 'mine';
@@ -2601,7 +2583,6 @@ let crmPage = 1;
 let crmLimit = 20;
 let crmTotal = 0;
 let crmSearchTimer = null;
-let crmPendingPop = null;
 let crmDispositions = [];
 let crmCategories = [];
 let crmAgentsList = [];
@@ -2626,11 +2607,6 @@ function crmCategoryLabel(code) {
 
 async function initCrmView() {
   try { await Promise.all([loadCrmDispositions(), loadCrmCategories(), loadCrmAgentsForSelects()]); } catch(e) {}
-  if (crmPendingPop) {
-    const pop = crmPendingPop; crmPendingPop = null;
-    await openCrmFromPop(pop);
-    return;
-  }
   if (!crmCustomers.length) loadCrmCustomers();
 }
 
@@ -3009,58 +2985,6 @@ async function crmClickToDial(phone) {
   if (el('crm-profile-msg')) el('crm-profile-msg').textContent = 'Dialing ' + phone + '...';
 }
 
-function handleCrmScreenPop(msg) {
-  crmPendingPop = msg || null;
-  showCrmScreenPopBanner(msg || {});
-}
-
-function showCrmScreenPopBanner(msg) {
-  const banner = el('crm-screen-pop-banner');
-  if (!banner) return;
-  const customer = msg.customer || null;
-  const isNew = !!msg.is_new || !customer;
-  el('crm-pop-caller').textContent = msg.caller_id || '';
-  el('crm-pop-agent').textContent = msg.agent_ext || '';
-  if (isNew) {
-    el('crm-pop-title').textContent = 'New Caller';
-    const tag = el('crm-pop-tag'); tag.textContent = 'New Caller'; tag.className = 'badge crm-badge-normal';
-  } else {
-    el('crm-pop-title').textContent = customer.full_name || 'Known Customer';
-    const cat = customer.tag || 'Normal';
-    const tag = el('crm-pop-tag'); tag.textContent = cat; tag.className = 'badge ' + crmTagClass(cat);
-  }
-  const last = msg.last_interaction;
-  if (last) {
-    const snippet = String(last.notes || '').slice(0, 80);
-    el('crm-pop-last').textContent = (last.disposition_code ? ('Last: ' + last.disposition_code + ' — ') : 'Last interaction: ') + (snippet || '(no notes)');
-  } else {
-    el('crm-pop-last').textContent = isNew ? 'No previous customer record.' : 'No previous interaction.';
-  }
-  banner.classList.remove('d-none');
-  requestAnimationFrame(function(){ banner.classList.add('show'); });
-}
-
-function hideCrmScreenPopBanner() {
-  const banner = el('crm-screen-pop-banner');
-  if (!banner) return;
-  banner.classList.remove('show');
-  setTimeout(function(){ banner.classList.add('d-none'); }, 250);
-}
-
-async function openCrmFromPop(msg) {
-  msg = msg || crmPendingPop || {};
-  crmPendingPop = null;
-  hideCrmScreenPopBanner();
-  await Promise.all([loadCrmDispositions(), loadCrmCategories(), loadCrmAgentsForSelects()]);
-  setCrmLogContext(msg.agent_ext || (currentAgent && currentAgent.extension) || '', msg.uniqueid || '');
-  if (msg.customer && msg.customer.id) {
-    await selectCrmCustomer(msg.customer.id);
-  } else {
-    clearCrmProfile(msg.caller_id || '');
-    if (el('crm-log-direction')) el('crm-log-direction').value = 'inbound';
-  }
-}
-
 async function simulateCrmPop() {
   const phone = (el('crm-primary-phone') && el('crm-primary-phone').value || '').trim();
   if (!phone) { if (el('crm-profile-msg')) el('crm-profile-msg').textContent = 'Enter a primary phone to simulate.'; return; }
@@ -3098,8 +3022,6 @@ function initCrmUiHandlers() {
   if (el('crm-save-customer-btn')) el('crm-save-customer-btn').addEventListener('click', saveCrmCustomer);
   if (el('crm-save-interaction-btn')) el('crm-save-interaction-btn').addEventListener('click', saveCrmInteraction);
   if (el('crm-simulate-btn')) el('crm-simulate-btn').addEventListener('click', simulateCrmPop);
-  if (el('crm-pop-open')) el('crm-pop-open').addEventListener('click', function(){ showView('crm'); openCrmFromPop(crmPendingPop || {}); });
-  if (el('crm-pop-dismiss')) el('crm-pop-dismiss').addEventListener('click', hideCrmScreenPopBanner);
   if (el('crm-owner-all')) el('crm-owner-all').addEventListener('click', function(){ setCrmOwnerFilter('all'); });
   if (el('crm-owner-mine')) el('crm-owner-mine').addEventListener('click', function(){ setCrmOwnerFilter('mine'); });
   if (el('crm-category-filter')) el('crm-category-filter').addEventListener('change', function(){ crmCategoryFilter = el('crm-category-filter').value || ''; crmPage = 1; loadCrmCustomers(); });

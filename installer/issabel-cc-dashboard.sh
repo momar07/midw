@@ -3,7 +3,7 @@
 #
 #   installer/issabel-cc-dashboard.sh
 #
-# It runs on the Issabel box. It creates the four modules of the dashboard, the
+# It runs on the Issabel box. It creates the six modules of the dashboard, the
 # menu entries and the permissions of the administrator.
 #
 # The menu of Issabel 4 lives in /var/www/db/menu.db:
@@ -94,8 +94,13 @@ function _moduleContent(&\$smarty, \$module_name)
     # puts it in the frame of the page, a print goes out before the frame.
     # The id myframe is the one of the theme: libs/js/iframe.js measures the
     # real place of the frame and gives it the height that is left.
+    # The <script> after the iframe hides Issabel's breadcrumb / path
+    # bar (the same trick as the WhatsApp shells) and stretches the
+    # iframe to the bottom of the window, so the dashboard gets the
+    # space the bar used to take.
     return '<iframe id="myframe" src="' . \$scheme . '://' . \$host . '/cc/?token=' . urlencode(\$token) . '#${hash}"'
-        . ' style="width:100%;height:calc(100vh - 170px);border:0" scrolling="no"></iframe>';
+        . ' style="width:100%;height:calc(100vh - 170px);border:0" scrolling="no"></iframe>'
+        . '<script>' . '(function(){function hideBar(){try{var f=document.getElementById("myframe");if(!f)return;var sels=[".content-header",".breadcrumb","#breadcrumb",".page-header",".module-title"];var bar=null;for(var i=0;i<sels.length&&!bar;i++){var els=document.querySelectorAll(sels[i]);for(var j=0;j<els.length;j++){var el=els[j];if(el.contains(f))continue;var r=el.getBoundingClientRect();if(r.height>0&&r.height<=90){bar=el;break;}}}if(!bar)return;var w=bar.parentElement;if(w&&!w.contains(f)&&w.children.length<=2){var wr=w.getBoundingClientRect();if(wr.height>0&&wr.height<=110){bar=w;}}bar.style.display="none";}catch(e){}}function fit(){try{var f=document.getElementById("myframe");if(!f)return;var r=f.getBoundingClientRect();if(r.top<0)return;var h=window.innerHeight-r.top-10;if(h>320)f.style.height=h+"px";}catch(e){}}function all(){hideBar();fit();}all();window.addEventListener("load",all);window.addEventListener("resize",fit);setTimeout(all,400);setTimeout(fit,1500);})();' . '</script>';
 }
 EOF
     chown asterisk:asterisk "$MODULES_DIR/$dir/index.php"
@@ -106,6 +111,8 @@ create_module cc_monitor monitor
 create_module cc_agents_mgr agents
 create_module cc_pauses pauses
 create_module cc_reports reports
+create_module cc_crm crm
+create_module cc_report_builder report-builder
 
 #-----------------------------------------------------------------------------
 # the loader race of the theme
@@ -185,7 +192,7 @@ done
 echo "== the menu"
 sqlite3 "$MENU_DB" <<SQL
 BEGIN;
-DELETE FROM menu WHERE id IN ('cc_parent', 'cc_monitor', 'cc_agents_mgr', 'cc_pauses', 'cc_reports');
+DELETE FROM menu WHERE id IN ('cc_parent', 'cc_monitor', 'cc_agents_mgr', 'cc_pauses', 'cc_reports', 'cc_crm', 'cc_report_builder');
 -- The order matters: Issabel removes a menu entry whose parent is not in the
 -- list yet and only adds it back when a child points to it, so the category
 -- has to come before its modules (like every other category of Issabel).
@@ -194,7 +201,9 @@ INSERT INTO menu (id, IdParent, Link, Name, Type, order_no) VALUES
     ('cc_monitor',     'cc_parent',    '', 'Live Monitor',  'module', 14),
     ('cc_agents_mgr', 'cc_parent',    '', 'Manage Agents', 'module', 15),
     ('cc_pauses',     'cc_parent',    '', 'Pause Reasons', 'module', 16),
-    ('cc_reports',    'cc_parent',    '', 'Reports',       'module', 17);
+    ('cc_reports',    'cc_parent',    '', 'Reports',       'module', 17),
+    ('cc_crm',        'cc_parent',    '', 'CRM',           'module', 18),
+    ('cc_report_builder', 'cc_parent', '', 'Report Builder', 'module', 19);
 COMMIT;
 SQL
 
@@ -214,29 +223,37 @@ RESOURCE_MONITOR=$((RESOURCE_BASE + 2))
 RESOURCE_AGENTS=$((RESOURCE_BASE + 3))
 RESOURCE_PAUSES=$((RESOURCE_BASE + 4))
 RESOURCE_REPORTS=$((RESOURCE_BASE + 5))
+RESOURCE_CRM=$((RESOURCE_BASE + 6))
+RESOURCE_RB=$((RESOURCE_BASE + 7))
 PERMISSION_PARENT=$((PERMISSION_BASE + 1))
 PERMISSION_MONITOR=$((PERMISSION_BASE + 2))
 PERMISSION_AGENTS=$((PERMISSION_BASE + 3))
 PERMISSION_PAUSES=$((PERMISSION_BASE + 4))
 PERMISSION_REPORTS=$((PERMISSION_BASE + 5))
+PERMISSION_CRM=$((PERMISSION_BASE + 6))
+PERMISSION_RB=$((PERMISSION_BASE + 7))
 
 sqlite3 "$ACL_DB" <<SQL
 BEGIN;
-DELETE FROM acl_resource WHERE name IN ('cc_parent', 'cc_monitor', 'cc_agents_mgr', 'cc_pauses', 'cc_reports');
+DELETE FROM acl_resource WHERE name IN ('cc_parent', 'cc_monitor', 'cc_agents_mgr', 'cc_pauses', 'cc_reports', 'cc_crm', 'cc_report_builder');
 DELETE FROM acl_group_permission WHERE id_resource IN (
-    SELECT id FROM acl_resource WHERE name IN ('cc_parent', 'cc_monitor', 'cc_agents_mgr', 'cc_pauses', 'cc_reports'));
+    SELECT id FROM acl_resource WHERE name IN ('cc_parent', 'cc_monitor', 'cc_agents_mgr', 'cc_pauses', 'cc_reports', 'cc_crm', 'cc_report_builder'));
 INSERT INTO acl_resource (id, name, description) VALUES
     ($RESOURCE_PARENT, 'cc_parent',      'Call Center'),
     ($RESOURCE_MONITOR, 'cc_monitor',     'Live Monitor'),
     ($RESOURCE_AGENTS, 'cc_agents_mgr', 'Manage Agents'),
     ($RESOURCE_PAUSES, 'cc_pauses',     'Pause Reasons'),
-    ($RESOURCE_REPORTS, 'cc_reports',    'Reports');
+    ($RESOURCE_REPORTS, 'cc_reports',    'Reports'),
+    ($RESOURCE_CRM, 'cc_crm',            'CRM'),
+    ($RESOURCE_RB, 'cc_report_builder',  'Report Builder');
 INSERT INTO acl_group_permission (id, id_action, id_group, id_resource) VALUES
     ($PERMISSION_PARENT, 1, 1, $RESOURCE_PARENT),
     ($PERMISSION_MONITOR, 1, 1, $RESOURCE_MONITOR),
     ($PERMISSION_AGENTS, 1, 1, $RESOURCE_AGENTS),
     ($PERMISSION_PAUSES, 1, 1, $RESOURCE_PAUSES),
-    ($PERMISSION_REPORTS, 1, 1, $RESOURCE_REPORTS);
+    ($PERMISSION_REPORTS, 1, 1, $RESOURCE_REPORTS),
+    ($PERMISSION_CRM, 1, 1, $RESOURCE_CRM),
+    ($PERMISSION_RB, 1, 1, $RESOURCE_RB);
 COMMIT;
 SQL
 
@@ -246,7 +263,7 @@ SQL
 echo
 echo "== the menu"
 sqlite3 -header -column "$MENU_DB" \
-    "SELECT id, IdParent, Name, Type, order_no FROM menu WHERE id IN ('cc_parent','cc_monitor','cc_agents_mgr','cc_pauses','cc_reports') ORDER BY IdParent, order_no;"
+    "SELECT id, IdParent, Name, Type, order_no FROM menu WHERE id IN ('cc_parent','cc_monitor','cc_agents_mgr','cc_pauses','cc_reports','cc_crm','cc_report_builder') ORDER BY IdParent, order_no;"
 echo
 echo "== the permissions"
 sqlite3 -header -column "$ACL_DB" \
@@ -254,10 +271,11 @@ sqlite3 -header -column "$ACL_DB" \
      JOIN acl_resource r ON r.id = gp.id_resource
      JOIN acl_action a ON a.id = gp.id_action
      JOIN acl_group g ON g.id = gp.id_group
-     WHERE r.name IN ('cc_parent','cc_monitor','cc_agents_mgr','cc_pauses','cc_reports');"
+     WHERE r.name IN ('cc_parent','cc_monitor','cc_agents_mgr','cc_pauses','cc_reports','cc_crm','cc_report_builder');"
 echo
 echo "== the modules"
 ls -l "$MODULES_DIR/cc_monitor/index.php" "$MODULES_DIR/cc_agents_mgr/index.php" \
-      "$MODULES_DIR/cc_pauses/index.php" "$MODULES_DIR/cc_reports/index.php"
+      "$MODULES_DIR/cc_pauses/index.php" "$MODULES_DIR/cc_reports/index.php" \
+      "$MODULES_DIR/cc_crm/index.php" "$MODULES_DIR/cc_report_builder/index.php"
 echo
 echo "== done, the sidebar of Issabel has the category Call Center now"

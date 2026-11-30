@@ -192,8 +192,9 @@ const adminSessions = new Set();
 let queueSnapshot = { queues: [], membersByExt: {}, kpis: emptyKpis() };
 let queuePollTimer = null;
 const waitingCallsByQueue = new Map();
-const evKpi = { waiting: 0, active: 0, completed: 0, abandoned: 0, total: 0, asaSum: 0, asaN: 0, talkSum: 0, talkN: 0 };
+const evKpi = { waiting: 0, active: 0, completed: 0, abandoned: 0, total: 0, asaSum: 0, asaN: 0, talkSum: 0, talkN: 0, sl10: 0, sl20: 0, sl30: 0 };
 const countedCompletedCalls = new Set();
+const countedMadeCalls = new Set();
 const countedAbandonedCalls = new Set();
 const callQueueByUid = new Map();
 const ringAttemptsByDestChannel = new Map(); // destChannel -> attempt
@@ -250,6 +251,9 @@ async function seedTodayStats() {
             evKpi.asaN = Number(data.kpis.asa_n || 0);
             evKpi.talkSum = Number(data.kpis.talk_sum || 0);
             evKpi.talkN = Number(data.kpis.talk_n || 0);
+            evKpi.sl10 = Number(data.kpis.sl10 || 0);
+            evKpi.sl20 = Number(data.kpis.sl20 || 0);
+            evKpi.sl30 = Number(data.kpis.sl30 || 0);
             evKpi.total = evKpi.completed + evKpi.abandoned;
         }
         todayAgentStatsByKey.clear();
@@ -281,7 +285,8 @@ setInterval(() => {
     currentStatDate = d;
     evKpi.completed = 0; evKpi.abandoned = 0; evKpi.total = 0;
     evKpi.asaSum = 0; evKpi.asaN = 0; evKpi.talkSum = 0; evKpi.talkN = 0;
-    countedCompletedCalls.clear(); countedAbandonedCalls.clear();
+    evKpi.sl10 = 0; evKpi.sl20 = 0; evKpi.sl30 = 0;
+    countedCompletedCalls.clear(); countedAbandonedCalls.clear(); countedMadeCalls.clear();
     todayAgentStatsByKey.clear(); abuseStatsByExt.clear();
     for (const entry of sessions.values()) {
         entry.session.callsTaken = 0; entry.session.callsMade = 0; entry.session.pauseCount = 0;
@@ -372,6 +377,10 @@ function agentDisplayStatus(session, callState, memberStatus) {
 function setSessionCallState(session, callState, caller) {
     const prev = session.callState || null;
     session.callState = callState || null;
+    // When the state last changed: the queue snapshot may be a poll
+    // old, so liveAgents weighs event-set states by this stamp
+    // before letting the snapshot override them.
+    if (prev !== session.callState) session.callStateAt = Date.now();
     if (callState) {
         if (caller) session.talkingCaller = String(caller).trim();
         if (!session.callSince || prev !== callState) session.callSince = now();
@@ -415,6 +424,25 @@ function computeKpis(queues) {
         if (thr <= 10) k.sla.s10 = pct;
         else if (thr <= 20) { k.sla.s10 = pct; k.sla.s20 = pct; }
         else { k.sla.s10 = pct; k.sla.s20 = pct; k.sla.s30 = pct; k.sla.s30p = pct; }
+    }
+    // The gauges follow the DAY like every other counter of the
+    // dashboard (the owner's ask): Asterisk's ServiceLevelPerf is
+    // cumulative since the PBX started and never resets at
+    // midnight. Once the event counters are armed, the service
+    // level comes from today's calls instead: of the calls that
+    // were answered or abandoned today, the share answered within
+    // 10 / 20 / 30 s (and the share answered only after 30 s).
+    if (evKpi.armed) {
+        const denom = (evKpi.asaN || 0) + (evKpi.abandoned || 0);
+        if (denom > 0) {
+            const pctOf = (n) => Math.round((1000 * n) / denom) / 10;
+            k.sla.s10 = pctOf(evKpi.sl10 || 0);
+            k.sla.s20 = pctOf(evKpi.sl20 || 0);
+            k.sla.s30 = pctOf(evKpi.sl30 || 0);
+            k.sla.s30p = pctOf(Math.max(0, (evKpi.asaN || 0) - (evKpi.sl30 || 0)));
+        } else {
+            k.sla.s10 = null; k.sla.s20 = null; k.sla.s30 = null; k.sla.s30p = null;
+        }
     }
     return k;
 }
@@ -498,21 +526,42 @@ function liveAgents() {
     const agents = [];
     for (const entry of sessions.values()) {
         const m = queueSnapshot.membersByExt[entry.session.extension] || {};
-        const memberCall = m.call || null;
-        // reconcile session call state with member snapshot
+        // 'ready-device' is the member being free, not a call.
+        const memberCall = (m.call && m.call !== 'ready-device') ? m.call : null;
+        // Reconcile the session call state with the member snapshot —
+        // carefully: the snapshot can be a poll old, while the
+        // event-set state (AgentCalled / AgentConnect / the phone's
+        // own report) is exact. A stale snapshot used to erase a
+        // RINGING seconds after AgentCalled set it (the next event's
+        // broadcast reconciled against the pre-ring snapshot), so
+        // the monitor never showed the ring at all. A fresh event
+        // state (under two poll cycles) may only be UPGRADED by the
+        // snapshot (ringing -> in-call), never downgraded or
+        // cleared; past that age the snapshot takes over again,
+        // which stays the recovery path for a missed end event.
+        const callRank = { 'ringing': 1, 'in-call': 2 };
+        const eventFresh = !!entry.session.callState
+            && (Date.now() - (entry.session.callStateAt || 0)) < 12000;
         if (!entry.session.callState && memberCall) {
             setSessionCallState(entry.session, memberCall, m.caller || '');
-        } else if (entry.session.callState && !memberCall && entry.session.status !== 'pause') {
+        } else if (entry.session.callState && !memberCall && entry.session.status !== 'pause' && !eventFresh) {
             setSessionCallState(entry.session, null, '');
         } else if (entry.session.callState && memberCall && memberCall !== entry.session.callState) {
-            setSessionCallState(entry.session, memberCall, m.caller || entry.session.talkingCaller || '');
+            if ((callRank[memberCall] || 0) > (callRank[entry.session.callState] || 0) || !eventFresh) {
+                setSessionCallState(entry.session, memberCall, m.caller || entry.session.talkingCaller || '');
+            }
         } else if (entry.session.callState && m.caller && !entry.session.talkingCaller) {
             entry.session.talkingCaller = m.caller;
         }
         const callState = entry.session.callState || memberCall || null;
         const display = agentDisplayStatus(entry.session, callState, m.status != null ? String(m.status) : '');
         const talkingCaller = (display === 'TALKING' || display === 'RINGING') ? (entry.session.talkingCaller || m.caller || '') : '';
-        const since = (callState && entry.session.callSince) ? entry.session.callSince : entry.session.statusSince;
+        // The READY timer counts from the queue login, not from the
+        // last status change (the owner's ask). Ringing and talking
+        // keep the call's own clock; PAUSE keeps the pause start.
+        const since = (callState && entry.session.callSince) ? entry.session.callSince
+            : (display === 'READY' ? (entry.session.queueLoginAt || entry.session.statusSince)
+            : entry.session.statusSince);
         const abuse = abuseStatsByExt.get(entry.session.extension) || { abuse_timeout: 0, abuse_declined: 0, abuse_total: 0, abuse_recent: [] };
         agents.push({
             username: entry.session.username,
@@ -2975,6 +3024,7 @@ wss.on('connection', (ws, req, payload) => {
         status: 'available',
         reason: '',
         statusSince: now(),
+        queueLoginAt: now(),
         missed: 0,
         dropped: false,
         pauseCount: 0,
@@ -2982,6 +3032,7 @@ wss.on('connection', (ws, req, payload) => {
         callsTaken: 0,
           talkingCaller: '',
           callState: null,
+          callStateAt: 0,
           callSince: 0,
           activeQueue: '',
           activeCallUid: '',
@@ -3252,6 +3303,36 @@ function onAmiEvent(name, fields) {
                 crmHandleScreenPop(ext, caller, uid).catch(() => {});
             }
         }
+        // #Made: an outbound call PLACED by a logged-in agent. The
+        // counter was displayed and persisted for months but nothing
+        // ever incremented it (the owner's suspicion, confirmed).
+        // The agent is the caller on this leg: his own endpoint
+        // channel opens the Dial and the caller id is his extension.
+        // Counted once per Linkedid; calls to another agent, to a
+        // queue (including the 1<queue> entry numbers) and to short
+        // feature codes are not "made" calls.
+        const srcMatch = String(fields.Channel || '').match(/^(?:PJSIP|SIP|IAX2)\/(\d{2,6})-/i);
+        if (srcMatch && String(fields.CallerIDNum || '') === srcMatch[1]) {
+            const ext = srcMatch[1];
+            const entry = sessions.get(ext);
+            const destNum = String(fields.Exten || fields.Destination || fields.Dialstring || '').replace(/\D/g, '');
+            if (entry && destNum.length >= 4 && !sessions.has(destNum)) {
+                const queueNums = new Set(queueSnapshot.queues.map((q) => String(q.queue)));
+                const viaQueueEntry = destNum.length > 1 && destNum[0] === '1' && queueNums.has(destNum.slice(1));
+                if (!queueNums.has(destNum) && !viaQueueEntry) {
+                    const key = String(fields.Linkedid || fields.Uniqueid || '');
+                    if (key && !countedMadeCalls.has(key)) {
+                        countedMadeCalls.add(key);
+                        entry.session.callsMade = (entry.session.callsMade || 0) + 1;
+                        const ast = todayAgentStatsByKey.get(ext) || { callsTaken: 0, callsMade: 0, pauseCount: 0 };
+                        ast.callsMade = entry.session.callsMade;
+                        todayAgentStatsByKey.set(ext, ast);
+                        scheduleAgentSave(ext);
+                        broadcastSupervisor();
+                    }
+                }
+            }
+        }
     }
 
     if (name === 'AgentConnect') {
@@ -3266,7 +3347,14 @@ function onAmiEvent(name, fields) {
             entry.session.activeCallUid = uid || entry.session.activeCallUid || '';
             entry.session.statusSince = now();
             const holdSec = Number(fields.HoldTime || 0);
-            if (Number.isFinite(holdSec)) { evKpi.asaSum += holdSec; evKpi.asaN++; scheduleKpiSave(); }
+            if (Number.isFinite(holdSec)) {
+                evKpi.asaSum += holdSec; evKpi.asaN++;
+                // today's service-level buckets (answered within T)
+                if (holdSec <= 10) evKpi.sl10++;
+                if (holdSec <= 20) evKpi.sl20++;
+                if (holdSec <= 30) evKpi.sl30++;
+                scheduleKpiSave();
+            }
             if (prevState !== 'in-call') {
                 evKpi.waiting = Math.max(0, (evKpi.waiting || 0) - 1);
                 evKpi.active = (evKpi.active || 0) + 1;
@@ -3810,6 +3898,7 @@ if (db.ensureIssabelUserIdColumn) db.ensureIssabelUserIdColumn().catch((e) => co
 if (db.ensureAgentNameColumn) db.ensureAgentNameColumn().catch((e) => console.error('agent_name init failed: ' + e.message));
 ensureCrmTables().catch((e) => console.error('crm tables init failed: ' + e.message));
 db.ensureProvisioningTables().catch((e) => console.error('provisioning tables init failed: ' + e.message));
+if (db.ensureDailyKpiSlColumns) db.ensureDailyKpiSlColumns().catch((e) => console.error('daily kpi sl init failed: ' + e.message));
 
 if (config.ami.user) {
     ami = new Ami({

@@ -725,13 +725,44 @@ async function loadTodayStats(todayStr) {
     return { kpis: k[0] || null, agents: a || [] };
 }
 
+// The service-level buckets of the day (answered within 10/20/30 s),
+// lazy columns on cc_daily_kpis like the other late additions.
+async function ensureDailyKpiSlColumns() {
+    for (const col of ['sl10', 'sl20', 'sl30']) {
+        try {
+            const [rows] = await pool.execute(
+                "SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'cc_daily_kpis' AND COLUMN_NAME = ? LIMIT 1",
+                [col]
+            );
+            if (!rows.length) {
+                await pool.execute('ALTER TABLE cc_daily_kpis ADD COLUMN ' + col + ' INT DEFAULT 0');
+            }
+        } catch (e) {
+            if (!/Duplicate column/i.test(String(e && e.message || ''))) console.warn('daily kpi ' + col + ' column: ' + e.message);
+        }
+    }
+}
+
 async function saveTodayKpis(todayStr, evKpi) {
-    await pool.execute(
-        'INSERT INTO cc_daily_kpis (stat_date, completed, abandoned, asa_sum, asa_n, talk_sum, talk_n) '
-        + 'VALUES (?, ?, ?, ?, ?, ?, ?) '
-        + 'ON DUPLICATE KEY UPDATE completed=VALUES(completed), abandoned=VALUES(abandoned), asa_sum=VALUES(asa_sum), asa_n=VALUES(asa_n), talk_sum=VALUES(talk_sum), talk_n=VALUES(talk_n)',
-        [todayStr, evKpi.completed||0, evKpi.abandoned||0, evKpi.asaSum||0, evKpi.asaN||0, evKpi.talkSum||0, evKpi.talkN||0]
-    );
+    try {
+        await pool.execute(
+            'INSERT INTO cc_daily_kpis (stat_date, completed, abandoned, asa_sum, asa_n, talk_sum, talk_n, sl10, sl20, sl30) '
+            + 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) '
+            + 'ON DUPLICATE KEY UPDATE completed=VALUES(completed), abandoned=VALUES(abandoned), asa_sum=VALUES(asa_sum), asa_n=VALUES(asa_n), talk_sum=VALUES(talk_sum), talk_n=VALUES(talk_n), sl10=VALUES(sl10), sl20=VALUES(sl20), sl30=VALUES(sl30)',
+            [todayStr, evKpi.completed||0, evKpi.abandoned||0, evKpi.asaSum||0, evKpi.asaN||0, evKpi.talkSum||0, evKpi.talkN||0, evKpi.sl10||0, evKpi.sl20||0, evKpi.sl30||0]
+        );
+    } catch (e) {
+        // The sl columns are added lazily at startup; if that ALTER
+        // was not allowed, the rest of the day counters must still
+        // save — retry with the original column set.
+        if (!/Unknown column/i.test(String(e && e.message || ''))) throw e;
+        await pool.execute(
+            'INSERT INTO cc_daily_kpis (stat_date, completed, abandoned, asa_sum, asa_n, talk_sum, talk_n) '
+            + 'VALUES (?, ?, ?, ?, ?, ?, ?) '
+            + 'ON DUPLICATE KEY UPDATE completed=VALUES(completed), abandoned=VALUES(abandoned), asa_sum=VALUES(asa_sum), asa_n=VALUES(asa_n), talk_sum=VALUES(talk_sum), talk_n=VALUES(talk_n)',
+            [todayStr, evKpi.completed||0, evKpi.abandoned||0, evKpi.asaSum||0, evKpi.asaN||0, evKpi.talkSum||0, evKpi.talkN||0]
+        );
+    }
 }
 
 async function saveTodayAgentStat(todayStr, agentKey, stats) {
@@ -1048,6 +1079,7 @@ module.exports = {
     ensureIssabelUsernameColumn,
     ensureIssabelUserIdColumn,
     ensureAgentNameColumn,
+    ensureDailyKpiSlColumns,
     sipSecret,
     sipInterface,
     agentQueues,
