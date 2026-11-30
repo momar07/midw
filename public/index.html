@@ -581,6 +581,7 @@
             </div>
           </div>
           <div class="card-body crm-form-compact" id="crm-profile-pane">
+            <div id="crm-360-wrap" class="mb-3"></div>
             <input type="hidden" id="crm-customer-id">
             <div class="row g-2">
               <div class="col-md-6"><label class="form-label">Full name</label><input class="form-control" id="crm-full-name"></div>
@@ -2996,6 +2997,7 @@ function setCrmSubtab(tab) {
 
 function clearCrmProfile(prefillPhone) {
   crmSelectedId = null; crmCustomerTickets = [];
+  if (el('crm-360-wrap')) el('crm-360-wrap').innerHTML = '';
   if (el('crm-customer-id')) el('crm-customer-id').value = '';
   ['crm-full-name','crm-primary-phone','crm-secondary-phone','crm-company','crm-email','crm-address'].forEach(id => { if (el(id)) el(id).value = ''; });
   if (el('crm-primary-phone') && prefillPhone) el('crm-primary-phone').value = prefillPhone;
@@ -3009,6 +3011,177 @@ function clearCrmProfile(prefillPhone) {
   if (el('crm-ticket-detail-meta')) el('crm-ticket-detail-meta').textContent = '';
   renderCrmCustomerList();
   if (el('crm-full-name')) { try { el('crm-full-name').focus(); } catch(e) {} }
+}
+
+// ---- Customer 360 (CRM v2): header, stats, unified timeline, tasks, tags --
+let crm360Kind = '';
+let crm360Events = [];
+
+function crm360Fmt(ts) {
+  if (!ts) return '—';
+  const d = new Date(String(ts).replace(' ', 'T'));
+  if (isNaN(d.getTime())) return String(ts);
+  return d.toLocaleString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+function crm360Initials(name) {
+  const p = String(name || '?').trim().split(/\s+/).filter(Boolean);
+  if (!p.length) return '?';
+  return (p[0].charAt(0) + (p.length > 1 ? p[p.length - 1].charAt(0) : '')).toUpperCase();
+}
+const CRM360_KIND_META = {
+  call: ['📞', 'Call'], whatsapp: ['💬', 'WhatsApp'], ticket: ['🎫', 'Ticket'],
+  note: ['📝', 'Note'], task: ['✔', 'Task'], system: ['⚙', 'System']
+};
+
+async function renderCrm360(id) {
+  const wrap = el('crm-360-wrap');
+  if (!wrap || !id) return;
+  const data = await apiJson('api/crm/customers/' + id + '/profile').catch(() => null);
+  if (!data || !data.customer || String(crmSelectedId) !== String(id)) return;
+  const c = data.customer;
+  const st = data.stats || {};
+  const cat = (c.category_code || 'NORMAL').toUpperCase();
+  const tags = (data.tags || []).map(t =>
+    '<span class="badge me-1" style="background:' + escapeHtml(t.color || '#475569') + '">' + escapeHtml(t.name)
+    + ' <a href="#" class="text-white text-decoration-none" onclick="crm360RemoveTag(' + t.id + ');return false;">×</a></span>').join('');
+  const meta = [c.company_name || c.company, c.owner_name ? ('Owner: ' + c.owner_name) : '', c.primary_phone, c.email, c.city, c.source]
+    .filter(Boolean).map(escapeHtml).join(' · ');
+  const stat = (label, val) => '<div class="col"><div class="border rounded p-2 text-center h-100"><div class="fs-5 fw-semibold">' + (val == null ? 0 : val) + '</div><div class="small text-muted">' + label + '</div></div></div>';
+  const tickets = (data.open_tickets || []).map(t =>
+    '<div class="d-flex justify-content-between align-items-center border-bottom py-1"><div class="small"><span class="mono">' + escapeHtml(t.ticket_number || ('#' + t.id)) + '</span> · ' + escapeHtml(t.subject || '') + '</div>'
+    + '<span class="badge bg-warning text-dark">' + escapeHtml(t.status || '') + '</span></div>').join('')
+    || '<div class="small text-muted py-1">No open tickets.</div>';
+  const tasks = (data.open_tasks || []).map(t => {
+    const overdue = t.due_at && new Date(String(t.due_at).replace(' ', 'T')).getTime() < Date.now();
+    return '<div class="d-flex justify-content-between align-items-center border-bottom py-1"><div class="small' + (overdue ? ' text-danger fw-semibold' : '') + '">'
+      + escapeHtml(t.title || '') + (t.due_at ? ' <span class="text-muted">· ' + crm360Fmt(t.due_at) + '</span>' : '') + '</div>'
+      + '<button type="button" class="btn btn-sm btn-outline-success py-0" onclick="crm360DoneTask(' + t.id + ')">Done</button></div>';
+  }).join('') || '<div class="small text-muted py-1">No open tasks.</div>';
+  const phones = (data.phones || []).map(p =>
+    '<div class="small py-1 border-bottom"><span class="mono">' + escapeHtml(p.phone || '') + '</span> <span class="text-muted">' + escapeHtml(p.label || '') + (p.is_primary ? ' · primary' : '') + '</span></div>').join('')
+    || '<div class="small text-muted py-1">No extra numbers.</div>';
+  const chips = [['', 'All'], ['call', 'Calls'], ['whatsapp', 'WhatsApp'], ['ticket', 'Tickets'], ['note', 'Notes'], ['task', 'Tasks']]
+    .map(([k, label]) => '<button type="button" class="btn btn-sm ' + (crm360Kind === k ? 'btn-primary' : 'btn-outline-secondary') + ' me-1 mb-1" onclick="crm360SetKind(\'' + k + '\')">' + label + '</button>').join('');
+  wrap.innerHTML =
+    '<div class="card mb-2"><div class="card-body py-2">'
+    + '<div class="d-flex flex-wrap align-items-center gap-3">'
+    + '<div class="rounded-circle d-flex align-items-center justify-content-center fw-bold text-white" style="width:52px;height:52px;background:#0e7490;font-size:20px">' + escapeHtml(crm360Initials(c.full_name)) + '</div>'
+    + '<div class="flex-grow-1"><div class="d-flex flex-wrap align-items-center gap-2"><span class="fs-5 fw-semibold">' + escapeHtml(c.full_name || '') + '</span>'
+    + '<span class="badge ' + crmTagClass(cat) + '">' + escapeHtml(crmCategoryLabel(cat)) + '</span>' + tags + '</div>'
+    + '<div class="small text-muted">' + meta + '</div></div>'
+    + '<div class="d-flex gap-1">'
+    + '<button type="button" class="btn btn-sm btn-success" onclick="crm360Call()">📞 Call</button>'
+    + '<button type="button" class="btn btn-sm btn-outline-success" onclick="window.open(\'/wa/\',\'_blank\')">💬 WhatsApp</button>'
+    + '<button type="button" class="btn btn-sm btn-outline-primary" onclick="setCrmSubtab(\'tickets\')">🎫 New Ticket</button>'
+    + '<button type="button" class="btn btn-sm btn-outline-secondary" onclick="crm360FocusTask()">✔ Add Task</button>'
+    + '</div></div></div></div>'
+    + '<div class="row g-2 mb-2">'
+    + stat('Calls', st.calls) + stat('WhatsApp events', st.whatsapp_events) + stat('Open tickets', st.open_tickets)
+    + stat('Open tasks', st.open_tasks)
+    + '<div class="col"><div class="border rounded p-2 text-center h-100"><div class="fw-semibold" style="font-size:15px;padding-top:4px">' + crm360Fmt(st.last_interaction) + '</div><div class="small text-muted">Last interaction</div></div></div>'
+    + '</div>'
+    + '<div class="row g-2"><div class="col-md-7"><div class="card h-100"><div class="card-body py-2">'
+    + '<div class="fw-semibold mb-1">Activity timeline</div><div>' + chips + '</div>'
+    + '<div class="d-flex gap-1 mb-2"><input class="form-control form-control-sm" id="crm360-note" placeholder="Write a note…"><button type="button" class="btn btn-sm btn-primary" onclick="crm360AddNote()">Add</button></div>'
+    + '<div id="crm360-events"><div class="text-muted small">Loading…</div></div>'
+    + '<div class="text-center mt-1"><button type="button" class="btn btn-sm btn-link" onclick="crm360LoadMore()">Load more</button></div>'
+    + '</div></div></div>'
+    + '<div class="col-md-5"><div class="card mb-2"><div class="card-body py-2"><div class="fw-semibold mb-1">Open tickets</div>' + tickets + '</div></div>'
+    + '<div class="card mb-2"><div class="card-body py-2"><div class="fw-semibold mb-1">Tasks</div>'
+    + '<div class="d-flex gap-1 mb-1"><input class="form-control form-control-sm" id="crm360-task-title" placeholder="New task…"><input type="datetime-local" class="form-control form-control-sm" id="crm360-task-due" style="max-width:180px"><button type="button" class="btn btn-sm btn-primary" onclick="crm360AddTask()">Add</button></div>'
+    + '<div id="crm360-tasks">' + tasks + '</div></div></div>'
+    + '<div class="card"><div class="card-body py-2"><div class="fw-semibold mb-1">Phones &amp; tags</div>' + phones
+    + '<div class="d-flex gap-1 mt-2"><input class="form-control form-control-sm" id="crm360-phone" placeholder="Add a phone number…"><button type="button" class="btn btn-sm btn-outline-primary" onclick="crm360AddPhone()">Add</button></div>'
+    + '<div class="d-flex gap-1 mt-2"><input class="form-control form-control-sm" id="crm360-tag-name" placeholder="New tag name…"><button type="button" class="btn btn-sm btn-outline-secondary" onclick="crm360AddTag()">+ Tag</button></div>'
+    + '<div class="small text-muted mt-1">Existing tags: <span id="crm360-all-tags">…</span></div>'
+    + '</div></div></div></div>';
+  crm360Events = [];
+  loadCrm360Timeline(id, false);
+  loadCrm360AllTags(id, data.tags || []);
+}
+
+async function loadCrm360AllTags(customerId, attached) {
+  const data = await apiJson('api/crm/tags').catch(() => null);
+  const slot = el('crm360-all-tags');
+  if (!slot) return;
+  const attachedIds = (attached || []).map(t => String(t.id));
+  const all = (data && data.tags) || [];
+  slot.innerHTML = all.length ? all.map(t => attachedIds.indexOf(String(t.id)) !== -1
+    ? '<span class="badge bg-secondary me-1">' + escapeHtml(t.name) + '</span>'
+    : '<a href="#" class="me-1" onclick="crm360AttachTag(' + t.id + ');return false;">+ ' + escapeHtml(t.name) + '</a>').join('')
+    : 'none yet';
+}
+
+function crm360RenderEvents() {
+  const box = el('crm360-events');
+  if (!box) return;
+  if (!crm360Events.length) { box.innerHTML = '<div class="text-muted small">No events yet.</div>'; return; }
+  box.innerHTML = crm360Events.map(ev => {
+    const meta = CRM360_KIND_META[ev.kind] || ['•', ev.kind || ''];
+    return '<div class="d-flex gap-2 border-bottom py-2"><div style="font-size:17px;line-height:1.2">' + meta[0] + '</div>'
+      + '<div class="flex-grow-1"><div class="small"><span class="fw-semibold">' + escapeHtml(ev.title || '') + '</span> '
+      + '<span class="text-muted">· ' + meta[1] + (ev.actor_label ? ' · ' + escapeHtml(ev.actor_label) : '') + '</span></div>'
+      + (ev.detail ? '<div class="small text-muted" style="white-space:pre-wrap">' + escapeHtml(ev.detail) + '</div>' : '')
+      + '</div><div class="small text-muted text-nowrap">' + crm360Fmt(ev.created_at) + '</div></div>';
+  }).join('');
+}
+
+async function loadCrm360Timeline(id, append) {
+  const qs = ['limit=40'];
+  if (crm360Kind) qs.push('kind=' + encodeURIComponent(crm360Kind));
+  if (append && crm360Events.length) qs.push('before_id=' + crm360Events[crm360Events.length - 1].id);
+  const data = await apiJson('api/crm/customers/' + id + '/timeline?' + qs.join('&')).catch(() => null);
+  if (!data || String(crmSelectedId) !== String(id)) return;
+  crm360Events = append ? crm360Events.concat(data.events || []) : (data.events || []);
+  crm360RenderEvents();
+}
+function crm360SetKind(k) { crm360Kind = k || ''; if (crmSelectedId) renderCrm360(crmSelectedId); }
+function crm360LoadMore() { if (crmSelectedId) loadCrm360Timeline(crmSelectedId, true); }
+function crm360Call() { const b = el('crm-call-primary'); if (b) b.click(); }
+function crm360FocusTask() { const i = el('crm360-task-title'); if (i) { i.focus(); i.scrollIntoView({ block: 'center' }); } }
+
+async function crm360AddNote() {
+  const inp = el('crm360-note');
+  const text = inp ? inp.value.trim() : '';
+  if (!text || !crmSelectedId) return;
+  await apiJson('api/crm/customers/' + crmSelectedId + '/notes', { method: 'POST', body: JSON.stringify({ text }) }).catch(() => null);
+  renderCrm360(crmSelectedId);
+}
+async function crm360AddTask() {
+  const t = el('crm360-task-title');
+  const d = el('crm360-task-due');
+  const title = t ? t.value.trim() : '';
+  if (!title || !crmSelectedId) return;
+  await apiJson('api/crm/tasks', { method: 'POST', body: JSON.stringify({ customer_id: crmSelectedId, title, due_at: d && d.value ? d.value : null }) }).catch(() => null);
+  renderCrm360(crmSelectedId);
+}
+async function crm360DoneTask(taskId) {
+  await apiJson('api/crm/tasks/' + taskId, { method: 'PATCH', body: JSON.stringify({ status: 'Done' }) }).catch(() => null);
+  if (crmSelectedId) renderCrm360(crmSelectedId);
+}
+async function crm360AddPhone() {
+  const inp = el('crm360-phone');
+  const phone = inp ? inp.value.trim() : '';
+  if (!phone || !crmSelectedId) return;
+  const r = await apiJson('api/crm/customers/' + crmSelectedId + '/phones', { method: 'POST', body: JSON.stringify({ phone }) }).catch(() => null);
+  if (r && r.error) { alert(r.error); return; }
+  renderCrm360(crmSelectedId);
+}
+async function crm360AddTag() {
+  const inp = el('crm360-tag-name');
+  const name = inp ? inp.value.trim() : '';
+  if (!name || !crmSelectedId) return;
+  const created = await apiJson('api/crm/tags', { method: 'POST', body: JSON.stringify({ name }) }).catch(() => null);
+  if (created && created.id) await crm360AttachTag(created.id);
+  else renderCrm360(crmSelectedId);
+}
+async function crm360AttachTag(tagId) {
+  await apiJson('api/crm/customers/' + crmSelectedId + '/tags', { method: 'POST', body: JSON.stringify({ tag_id: tagId }) }).catch(() => null);
+  renderCrm360(crmSelectedId);
+}
+async function crm360RemoveTag(tagId) {
+  await apiJson('api/crm/customers/' + crmSelectedId + '/tags/' + tagId, { method: 'DELETE' }).catch(() => null);
+  renderCrm360(crmSelectedId);
 }
 
 function setCrmLogContext(agentExt, uniqueid) {
@@ -3027,6 +3200,8 @@ async function selectCrmCustomer(id) {
   crmCustomerTickets = data.tickets || [];
   renderCrmCustomerTickets(crmCustomerTickets);
   renderCrmCustomerList();
+  crm360Kind = '';
+  renderCrm360(id);
 }
 
 function fillCrmProfile(c) {

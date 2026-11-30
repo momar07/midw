@@ -22,6 +22,7 @@ const { WebSocketServer } = require('ws');
 
 const config = require('./config');
 const db = require('./db');
+const crmdb = require('./crmdb');
 const { Ami } = require('./ami');
 const acl = require('./acl');
 const pbxapi = require('./pbxapi');
@@ -806,7 +807,7 @@ app.get('/api/crm/session', async (req, res) => {
 
 app.get('/api/crm/dispositions', async (req, res) => {
     try {
-        const [rows] = await db.pool.execute('SELECT id, code, label, is_active FROM crm_dispositions WHERE is_active = 1 ORDER BY id');
+        const [rows] = await crmdb.pool.execute('SELECT id, code, label, is_active FROM crm_dispositions WHERE is_active = 1 ORDER BY id');
         res.json({ rows });
     } catch (e) {
         res.status(500).json({ error: e.message });
@@ -815,7 +816,7 @@ app.get('/api/crm/dispositions', async (req, res) => {
 
 app.get('/api/crm/agents', async (req, res) => {
     try {
-        const [rows] = await db.pool.execute('SELECT id, username, sip_extension FROM cc_agents WHERE is_active = 1 ORDER BY username');
+        const [rows] = await crmdb.pool.execute('SELECT id, username, sip_extension FROM asterisk.cc_agents WHERE is_active = 1 ORDER BY username');
         res.json({ rows: rows.map(r => ({ id: r.id, username: r.username, sip_extension: String(r.sip_extension || '') })) });
     } catch (e) {
         res.status(500).json({ error: e.message });
@@ -824,7 +825,7 @@ app.get('/api/crm/agents', async (req, res) => {
 
 app.get('/api/crm/categories', async (req, res) => {
     try {
-        const [rows] = await db.pool.execute('SELECT id, code, label, color, is_active FROM crm_customer_categories WHERE is_active = 1 ORDER BY id');
+        const [rows] = await crmdb.pool.execute('SELECT id, code, label, color, is_active FROM crm_customer_categories WHERE is_active = 1 ORDER BY id');
         res.json({ rows });
     } catch (e) {
         res.status(500).json({ error: e.message });
@@ -875,11 +876,11 @@ app.get('/api/crm/customers', async (req, res) => {
         }
         if (category && category !== 'ALL') { where.push('UPPER(c.category_code) = ?'); vals.push(category); }
         const whereSql = where.length ? (' WHERE ' + where.join(' AND ')) : '';
-        const [countRows] = await db.pool.execute('SELECT COUNT(*) AS total FROM crm_customers c' + whereSql, vals);
-        const [rows] = await db.pool.execute(
+        const [countRows] = await crmdb.pool.execute('SELECT COUNT(*) AS total FROM crm_customers c' + whereSql, vals);
+        const [rows] = await crmdb.pool.execute(
             'SELECT c.id, c.full_name, c.primary_phone, c.phone_normalized, c.secondary_phone, c.company, c.email, c.tag, c.category_code, c.assigned_agent_id, '
             + 'a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext, c.address, c.custom_fields, c.created_at, c.updated_at '
-            + 'FROM crm_customers c LEFT JOIN cc_agents a ON a.id = c.assigned_agent_id'
+            + 'FROM crm_customers c LEFT JOIN asterisk.cc_agents a ON a.id = c.assigned_agent_id'
             + whereSql + ' ORDER BY c.updated_at DESC, c.id DESC LIMIT ? OFFSET ?',
             vals.concat([limit, offset])
         );
@@ -893,18 +894,18 @@ app.get('/api/crm/customers/:id', async (req, res) => {
     try {
         const id = parseInt(req.params.id, 10);
         if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
-        const [cRows] = await db.pool.execute(
+        const [cRows] = await crmdb.pool.execute(
             'SELECT c.*, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext '
-            + 'FROM crm_customers c LEFT JOIN cc_agents a ON a.id = c.assigned_agent_id WHERE c.id = ? LIMIT 1', [id]
+            + 'FROM crm_customers c LEFT JOIN asterisk.cc_agents a ON a.id = c.assigned_agent_id WHERE c.id = ? LIMIT 1', [id]
         );
         if (!cRows.length) return res.status(404).json({ error: 'not found' });
-        const [iRows] = await db.pool.execute(
+        const [iRows] = await crmdb.pool.execute(
             'SELECT id, customer_id, agent_ext, agent_name, cdr_uniqueid, direction, channel, disposition_code, notes, follow_up_at, created_at '
             + 'FROM crm_interactions WHERE customer_id = ? ORDER BY created_at DESC, id DESC', [id]
         );
-        const [tRows] = await db.pool.execute(
+        const [tRows] = await crmdb.pool.execute(
             'SELECT t.*, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext '
-            + 'FROM crm_tickets t LEFT JOIN cc_agents a ON a.id = t.assigned_agent_id WHERE t.customer_id = ? ORDER BY t.updated_at DESC, t.id DESC LIMIT 50', [id]
+            + 'FROM crm_tickets t LEFT JOIN asterisk.cc_agents a ON a.id = t.assigned_agent_id WHERE t.customer_id = ? ORDER BY t.updated_at DESC, t.id DESC LIMIT 50', [id]
         );
         res.json({ customer: cRows[0], interactions: iRows, tickets: tRows });
     } catch (e) {
@@ -929,15 +930,24 @@ app.post('/api/crm/customers', async (req, res) => {
         const tag = crmCategoryToTag(category, b.tag);
         const assigned = (b.assigned_agent_id === null || b.assigned_agent_id === '' || b.assigned_agent_id === undefined) ? null : (parseInt(b.assigned_agent_id,10) || null);
         const cf = parseCustomFields(b.custom_fields);
-        const [r] = await db.pool.execute(
+        const [r] = await crmdb.pool.execute(
             'INSERT INTO crm_customers (full_name, primary_phone, phone_normalized, secondary_phone, company, email, tag, address, custom_fields, assigned_agent_id, category_code) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
             [fullName, primaryPhone, norm, b.secondary_phone ? String(b.secondary_phone).trim() : null,
              b.company ? String(b.company).trim() : null, b.email ? String(b.email).trim() : null,
              tag, b.address ? String(b.address).trim() : null, cf ? JSON.stringify(cf) : null,
              assigned, category || 'NORMAL']
         );
-        const [rows] = await db.pool.execute(
-            'SELECT c.*, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext FROM crm_customers c LEFT JOIN cc_agents a ON a.id=c.assigned_agent_id WHERE c.id = ?', [r.insertId]
+        try {
+            await crmdb.pool.execute(
+                'INSERT IGNORE INTO crm_customer_phones (customer_id, phone, phone_normalized, label, is_primary) VALUES (?, ?, ?, \'mobile\', 1)',
+                [r.insertId, primaryPhone, norm]);
+        } catch (_) { /* duplicate phone: the customer still stands */ }
+        await crmdb.timeline({
+            customer_id: r.insertId, kind: 'system', title: 'Customer created',
+            actor_agent_id: (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null,
+        });
+        const [rows] = await crmdb.pool.execute(
+            'SELECT c.*, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext FROM crm_customers c LEFT JOIN asterisk.cc_agents a ON a.id=c.assigned_agent_id WHERE c.id = ?', [r.insertId]
         );
         res.status(201).json({ ok: true, id: r.insertId, customer: rows[0] || null });
     } catch (e) {
@@ -975,12 +985,18 @@ app.put('/api/crm/customers/:id', async (req, res) => {
             fields.push('assigned_agent_id = ?'); vals.push(assigned);
         }
         if (b.address !== undefined) { fields.push('address = ?'); vals.push(b.address ? String(b.address).trim() : null); }
+        if (b.city !== undefined) { fields.push('city = ?'); vals.push(b.city ? String(b.city).trim() : null); }
+        if (b.source !== undefined) { fields.push('source = ?'); vals.push(b.source ? String(b.source).trim() : null); }
+        if (b.company_id !== undefined) {
+            const cid = (b.company_id === null || b.company_id === '' || b.company_id === 0 || b.company_id === '0') ? null : (parseInt(b.company_id, 10) || null);
+            fields.push('company_id = ?'); vals.push(cid);
+        }
         if (b.custom_fields !== undefined) { const cf = parseCustomFields(b.custom_fields); fields.push('custom_fields = ?'); vals.push(cf ? JSON.stringify(cf) : null); }
         if (!fields.length) return res.status(400).json({ error: 'no fields' });
         vals.push(id);
-        const [r] = await db.pool.execute('UPDATE crm_customers SET ' + fields.join(', ') + ' WHERE id = ?', vals);
+        const [r] = await crmdb.pool.execute('UPDATE crm_customers SET ' + fields.join(', ') + ' WHERE id = ?', vals);
         if (!r.affectedRows) return res.status(404).json({ error: 'not found' });
-        const [rows] = await db.pool.execute('SELECT c.*, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext FROM crm_customers c LEFT JOIN cc_agents a ON a.id=c.assigned_agent_id WHERE c.id = ?', [id]);
+        const [rows] = await crmdb.pool.execute('SELECT c.*, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext FROM crm_customers c LEFT JOIN asterisk.cc_agents a ON a.id=c.assigned_agent_id WHERE c.id = ?', [id]);
         res.json({ ok: true, customer: rows[0] || null });
     } catch (e) {
         res.status(500).json({ error: e.message });
@@ -996,13 +1012,22 @@ app.post('/api/crm/interactions', async (req, res) => {
         const followUp = b.follow_up_at ? String(b.follow_up_at).replace('T',' ').slice(0,19) : null;
         const agentExt = b.agent_ext ? String(b.agent_ext) : (req.crmAuth && req.crmAuth.agent_ext ? req.crmAuth.agent_ext : null);
         const agentName = b.agent_name ? String(b.agent_name) : (req.crmAuth && req.crmAuth.agent_name ? req.crmAuth.agent_name : null);
-        const [r] = await db.pool.execute(
+        const [r] = await crmdb.pool.execute(
             'INSERT INTO crm_interactions (customer_id, agent_ext, agent_name, cdr_uniqueid, direction, channel, disposition_code, notes, follow_up_at) VALUES (?,?,?,?,?,?,?,?,?)',
             [customerId, agentExt, agentName,
              b.cdr_uniqueid ? String(b.cdr_uniqueid) : null, dir, b.channel ? String(b.channel) : 'call',
              b.disposition_code ? String(b.disposition_code) : null, b.notes ? String(b.notes) : null,
              followUp || null]
         );
+        await crmdb.timeline({
+            customer_id: customerId, kind: 'call',
+            title: (dir === 'outbound' ? 'Outgoing call' : dir === 'manual' ? 'Logged contact' : 'Incoming call')
+                + (agentName ? ' · ' + agentName : agentExt ? ' · ext ' + agentExt : '')
+                + (b.disposition_code ? ' · ' + String(b.disposition_code) : ''),
+            detail: b.notes ? String(b.notes) : null,
+            ref_type: 'interaction', ref_id: r.insertId,
+            actor_label: agentName || null,
+        });
         res.status(201).json({ ok: true, id: r.insertId });
     } catch (e) {
         res.status(500).json({ error: e.message });
@@ -1011,15 +1036,15 @@ app.post('/api/crm/interactions', async (req, res) => {
 
 async function crmAgentById(id) {
     if (!id) return null;
-    const [rows] = await db.pool.execute('SELECT id, username, sip_extension FROM cc_agents WHERE id = ? LIMIT 1', [id]);
+    const [rows] = await crmdb.pool.execute('SELECT id, username, sip_extension FROM asterisk.cc_agents WHERE id = ? LIMIT 1', [id]);
     return rows[0] || null;
 }
 async function crmNotifyTicketAssigned(ticketId, toAgentId, extra) {
     try {
-        const [rows] = await db.pool.execute(
+        const [rows] = await crmdb.pool.execute(
             'SELECT t.id,t.ticket_number,t.subject,t.priority,t.status,t.assigned_agent_id,t.customer_id,c.full_name AS customer_name,c.primary_phone AS customer_phone,'
             + 'a.username AS assigned_agent_name,a.sip_extension AS assigned_agent_ext '
-            + 'FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id LEFT JOIN cc_agents a ON a.id=t.assigned_agent_id WHERE t.id=? LIMIT 1', [ticketId]
+            + 'FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id LEFT JOIN asterisk.cc_agents a ON a.id=t.assigned_agent_id WHERE t.id=? LIMIT 1', [ticketId]
         );
         if (!rows.length) return;
         const t = rows[0];
@@ -1051,10 +1076,10 @@ app.get('/api/crm/tickets', async (req, res) => {
         if (priority && priority !== 'all') { where.push('t.priority = ?'); vals.push(priority); }
         if (q) { where.push('(t.ticket_number LIKE ? OR t.subject LIKE ? OR c.full_name LIKE ? OR c.primary_phone LIKE ?)'); const like='%'+q+'%'; vals.push(like,like,like,like); }
         const whereSql = where.length ? (' WHERE ' + where.join(' AND ')) : '';
-        const [countRows] = await db.pool.execute('SELECT COUNT(*) AS total FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id' + whereSql, vals);
-        const [rows] = await db.pool.execute(
+        const [countRows] = await crmdb.pool.execute('SELECT COUNT(*) AS total FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id' + whereSql, vals);
+        const [rows] = await crmdb.pool.execute(
             'SELECT t.*, c.full_name AS customer_name, c.primary_phone AS customer_phone, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext, ca.username AS created_by_agent_name '
-            + 'FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id LEFT JOIN cc_agents a ON a.id=t.assigned_agent_id LEFT JOIN cc_agents ca ON ca.id=t.created_by_agent_id'
+            + 'FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id LEFT JOIN asterisk.cc_agents a ON a.id=t.assigned_agent_id LEFT JOIN asterisk.cc_agents ca ON ca.id=t.created_by_agent_id'
             + whereSql + ' ORDER BY t.updated_at DESC, t.id DESC LIMIT ? OFFSET ?', vals.concat([limit, offset])
         );
         res.json({ rows, total: countRows[0].total, page, limit });
@@ -1065,14 +1090,14 @@ app.get('/api/crm/tickets/:id', async (req, res) => {
     try {
         const id = parseInt(req.params.id, 10);
         if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
-        const [rows] = await db.pool.execute(
+        const [rows] = await crmdb.pool.execute(
             'SELECT t.*, c.full_name AS customer_name, c.primary_phone AS customer_phone, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext, ca.username AS created_by_agent_name '
-            + 'FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id LEFT JOIN cc_agents a ON a.id=t.assigned_agent_id LEFT JOIN cc_agents ca ON ca.id=t.created_by_agent_id WHERE t.id=? LIMIT 1', [id]
+            + 'FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id LEFT JOIN asterisk.cc_agents a ON a.id=t.assigned_agent_id LEFT JOIN asterisk.cc_agents ca ON ca.id=t.created_by_agent_id WHERE t.id=? LIMIT 1', [id]
         );
         if (!rows.length) return res.status(404).json({ error: 'not found' });
-        const [logs] = await db.pool.execute(
+        const [logs] = await crmdb.pool.execute(
             'SELECT l.*, fa.username AS from_agent_name, ta.username AS to_agent_name '
-            + 'FROM crm_ticket_logs l LEFT JOIN cc_agents fa ON fa.id=l.from_agent_id LEFT JOIN cc_agents ta ON ta.id=l.to_agent_id WHERE l.ticket_id=? ORDER BY l.created_at ASC, l.id ASC', [id]
+            + 'FROM crm_ticket_logs l LEFT JOIN asterisk.cc_agents fa ON fa.id=l.from_agent_id LEFT JOIN asterisk.cc_agents ta ON ta.id=l.to_agent_id WHERE l.ticket_id=? ORDER BY l.created_at ASC, l.id ASC', [id]
         );
         res.json({ ticket: rows[0], logs });
     } catch (e) { res.status(500).json({ error: e.message }); }
@@ -1091,16 +1116,22 @@ app.post('/api/crm/tickets', async (req, res) => {
         const createdBy = (req.crmAuth && req.crmAuth.role === 'agent' && req.crmAuth.agent_id) ? req.crmAuth.agent_id : (parseInt(b.created_by_agent_id,10)||null);
         const dueAt = b.due_at ? String(b.due_at).replace('T',' ').slice(0,19) : null;
         const desc = b.description ? String(b.description) : null;
-        const [r] = await db.pool.execute(
+        const [r] = await crmdb.pool.execute(
             'INSERT INTO crm_tickets (customer_id, subject, category, priority, status, created_by_agent_id, assigned_agent_id, due_at, description) VALUES (?,?,?,?,?,?,?,?,?)',
             [customerId, subject, category, priority, status, createdBy, assigned, dueAt, desc]
         );
         const ticketNumber = 'TCK-' + (1000 + r.insertId);
-        await db.pool.execute('UPDATE crm_tickets SET ticket_number = ? WHERE id = ?', [ticketNumber, r.insertId]);
-        await db.pool.execute('INSERT INTO crm_ticket_logs (ticket_id, action_type, from_agent_id, to_agent_id, old_status, new_status, note) VALUES (?,?,?,?,?,?,?)',
+        await crmdb.pool.execute('UPDATE crm_tickets SET ticket_number = ? WHERE id = ?', [ticketNumber, r.insertId]);
+        await crmdb.pool.execute('INSERT INTO crm_ticket_logs (ticket_id, action_type, from_agent_id, to_agent_id, old_status, new_status, note) VALUES (?,?,?,?,?,?,?)',
             [r.insertId, 'created', createdBy, assigned, null, status, desc || 'Ticket created']);
         if (assigned) await crmNotifyTicketAssigned(r.insertId, assigned, { action: 'created' });
-        const [rows] = await db.pool.execute('SELECT t.*, c.full_name AS customer_name, c.primary_phone AS customer_phone, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id LEFT JOIN cc_agents a ON a.id=t.assigned_agent_id WHERE t.id=? LIMIT 1', [r.insertId]);
+        await crmdb.timeline({
+            customer_id: customerId, kind: 'ticket',
+            title: 'Ticket ' + ticketNumber + ' created · ' + subject,
+            detail: desc || null, ref_type: 'ticket', ref_id: r.insertId,
+            actor_agent_id: createdBy || null,
+        });
+        const [rows] = await crmdb.pool.execute('SELECT t.*, c.full_name AS customer_name, c.primary_phone AS customer_phone, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id LEFT JOIN asterisk.cc_agents a ON a.id=t.assigned_agent_id WHERE t.id=? LIMIT 1', [r.insertId]);
         res.status(201).json({ ok:true, id:r.insertId, ticket_number: ticketNumber, ticket: rows[0] || null });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -1109,7 +1140,7 @@ app.patch('/api/crm/tickets/:id', async (req, res) => {
     try {
         const id = parseInt(req.params.id, 10);
         if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
-        const [curRows] = await db.pool.execute('SELECT * FROM crm_tickets WHERE id=? LIMIT 1', [id]);
+        const [curRows] = await crmdb.pool.execute('SELECT * FROM crm_tickets WHERE id=? LIMIT 1', [id]);
         if (!curRows.length) return res.status(404).json({ error: 'not found' });
         const cur = curRows[0];
         const b = req.body || {};
@@ -1121,13 +1152,19 @@ app.patch('/api/crm/tickets/:id', async (req, res) => {
         if (b.description !== undefined) { fields.push('description=?'); vals.push(b.description ? String(b.description) : null); }
         if (!fields.length) return res.status(400).json({ error: 'no fields' });
         vals.push(id);
-        await db.pool.execute('UPDATE crm_tickets SET ' + fields.join(', ') + ' WHERE id=?', vals);
+        await crmdb.pool.execute('UPDATE crm_tickets SET ' + fields.join(', ') + ' WHERE id=?', vals);
         if (String(newStatus) !== String(cur.status)) {
             const by = (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null;
-            await db.pool.execute('INSERT INTO crm_ticket_logs (ticket_id, action_type, from_agent_id, to_agent_id, old_status, new_status, note) VALUES (?,?,?,?,?,?,?)',
+            await crmdb.pool.execute('INSERT INTO crm_ticket_logs (ticket_id, action_type, from_agent_id, to_agent_id, old_status, new_status, note) VALUES (?,?,?,?,?,?,?)',
                 [id, 'status_change', by, cur.assigned_agent_id || null, cur.status, newStatus, b.note ? String(b.note) : null]);
+            await crmdb.timeline({
+                customer_id: cur.customer_id, kind: 'ticket',
+                title: 'Ticket ' + (cur.ticket_number || ('#' + id)) + ' · ' + cur.status + ' → ' + newStatus,
+                detail: b.note ? String(b.note) : null, ref_type: 'ticket', ref_id: id,
+                actor_agent_id: by,
+            });
         }
-        const [rows] = await db.pool.execute('SELECT t.*, c.full_name AS customer_name, c.primary_phone AS customer_phone, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id LEFT JOIN cc_agents a ON a.id=t.assigned_agent_id WHERE t.id=? LIMIT 1', [id]);
+        const [rows] = await crmdb.pool.execute('SELECT t.*, c.full_name AS customer_name, c.primary_phone AS customer_phone, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id LEFT JOIN asterisk.cc_agents a ON a.id=t.assigned_agent_id WHERE t.id=? LIMIT 1', [id]);
         res.json({ ok:true, ticket: rows[0] || null });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -1139,7 +1176,7 @@ app.post('/api/crm/tickets/:id/transfer', async (req, res) => {
         const b = req.body || {};
         const toAgentId = parseInt(b.to_agent_id || b.assigned_agent_id, 10);
         if (!Number.isFinite(toAgentId)) return res.status(400).json({ error: 'to_agent_id required' });
-        const [curRows] = await db.pool.execute('SELECT * FROM crm_tickets WHERE id=? LIMIT 1', [id]);
+        const [curRows] = await crmdb.pool.execute('SELECT * FROM crm_tickets WHERE id=? LIMIT 1', [id]);
         if (!curRows.length) return res.status(404).json({ error: 'not found' });
         const cur = curRows[0];
         const fromAgentId = cur.assigned_agent_id || ((req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null);
@@ -1148,12 +1185,291 @@ app.post('/api/crm/tickets/:id/transfer', async (req, res) => {
         if (b.status !== undefined) { const st = ['Open','In Progress','Waiting Customer','Escalated','Closed'].indexOf(String(b.status))!==-1 ? String(b.status) : cur.status; fields.push('status=?'); vals.push(st); newStatus = st; }
         if (b.priority !== undefined) { const pr = ['Low','Medium','High','Urgent'].indexOf(String(b.priority))!==-1 ? String(b.priority) : cur.priority; fields.push('priority=?'); vals.push(pr); }
         vals.push(id);
-        await db.pool.execute('UPDATE crm_tickets SET ' + fields.join(', ') + ' WHERE id=?', vals);
-        await db.pool.execute('INSERT INTO crm_ticket_logs (ticket_id, action_type, from_agent_id, to_agent_id, old_status, new_status, note) VALUES (?,?,?,?,?,?,?)',
+        await crmdb.pool.execute('UPDATE crm_tickets SET ' + fields.join(', ') + ' WHERE id=?', vals);
+        await crmdb.pool.execute('INSERT INTO crm_ticket_logs (ticket_id, action_type, from_agent_id, to_agent_id, old_status, new_status, note) VALUES (?,?,?,?,?,?,?)',
             [id, 'transfer', fromAgentId, toAgentId, cur.status, newStatus, b.note ? String(b.note) : 'Transferred']);
         await crmNotifyTicketAssigned(id, toAgentId, { action: 'transfer', from_agent_id: fromAgentId, note: b.note || '' });
-        const [rows] = await db.pool.execute('SELECT t.*, c.full_name AS customer_name, c.primary_phone AS customer_phone, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id LEFT JOIN cc_agents a ON a.id=t.assigned_agent_id WHERE t.id=? LIMIT 1', [id]);
-        res.json({ ok:true, ticket: rows[0] || null });
+        await crmdb.timeline({
+            customer_id: cur.customer_id, kind: 'ticket',
+            title: 'Ticket ' + (cur.ticket_number || ('#' + id)) + ' transferred to another agent',
+            detail: b.note ? String(b.note) : null, ref_type: 'ticket', ref_id: id,
+            actor_agent_id: (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null,
+        });
+        const [xrows] = await crmdb.pool.execute('SELECT t.*, c.full_name AS customer_name, c.primary_phone AS customer_phone, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id LEFT JOIN asterisk.cc_agents a ON a.id=t.assigned_agent_id WHERE t.id=? LIMIT 1', [id]);
+        res.json({ ok:true, ticket: xrows[0] || null });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ---------------------------------------------------------------------------
+// CRM v2: the Customer 360 profile, the unified timeline, tasks, tags and
+// companies. All data access goes through crmdb (own pool / own database).
+// ---------------------------------------------------------------------------
+
+app.get('/api/crm/customers/:id/profile', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
+        const [cRows] = await crmdb.pool.execute(
+            'SELECT c.*, a.username AS assigned_agent_name, '
+            + 'COALESCE(a.agent_name, a.username) AS owner_name, a.sip_extension AS assigned_agent_ext, '
+            + 'co.name AS company_name '
+            + 'FROM crm_customers c '
+            + 'LEFT JOIN asterisk.cc_agents a ON a.id = c.assigned_agent_id '
+            + 'LEFT JOIN crm_companies co ON co.id = c.company_id WHERE c.id = ? LIMIT 1', [id]);
+        if (!cRows.length) return res.status(404).json({ error: 'not found' });
+        const customer = cRows[0];
+        const [phones] = await crmdb.pool.execute(
+            'SELECT id, phone, label, is_primary FROM crm_customer_phones WHERE customer_id = ? ORDER BY is_primary DESC, id', [id]);
+        const [tags] = await crmdb.pool.execute(
+            'SELECT t.id, t.name, t.color FROM crm_customer_tags ct JOIN crm_tags t ON t.id = ct.tag_id WHERE ct.customer_id = ? ORDER BY t.name', [id]);
+        const [statRows] = await crmdb.pool.execute(
+            'SELECT (SELECT COUNT(*) FROM crm_interactions WHERE customer_id = ?) AS calls, '
+            + '(SELECT COUNT(*) FROM crm_timeline WHERE customer_id = ? AND kind = \'whatsapp\') AS whatsapp_events, '
+            + '(SELECT COUNT(*) FROM crm_tickets WHERE customer_id = ? AND status <> \'Closed\') AS open_tickets, '
+            + '(SELECT COUNT(*) FROM crm_tasks WHERE customer_id = ? AND status = \'Open\') AS open_tasks, '
+            + '(SELECT MAX(created_at) FROM crm_timeline WHERE customer_id = ?) AS last_interaction',
+            [id, id, id, id, id]);
+        const [openTickets] = await crmdb.pool.execute(
+            'SELECT t.id, t.ticket_number, t.subject, t.category, t.priority, t.status, t.source, t.due_at, t.updated_at, '
+            + 'a.username AS assigned_agent_name FROM crm_tickets t '
+            + 'LEFT JOIN asterisk.cc_agents a ON a.id = t.assigned_agent_id '
+            + 'WHERE t.customer_id = ? AND t.status <> \'Closed\' ORDER BY t.updated_at DESC LIMIT 10', [id]);
+        const [openTasks] = await crmdb.pool.execute(
+            'SELECT tk.id, tk.title, tk.due_at, tk.priority, tk.status, tk.assigned_agent_id, '
+            + 'a.username AS assigned_agent_name FROM crm_tasks tk '
+            + 'LEFT JOIN asterisk.cc_agents a ON a.id = tk.assigned_agent_id '
+            + 'WHERE tk.customer_id = ? AND tk.status = \'Open\' ORDER BY (tk.due_at IS NULL), tk.due_at ASC, tk.id DESC LIMIT 20', [id]);
+        res.json({
+            ok: true, customer, phones, tags,
+            stats: statRows[0] || { calls: 0, whatsapp_events: 0, open_tickets: 0, open_tasks: 0, last_interaction: null },
+            open_tickets: openTickets, open_tasks: openTasks,
+        });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/crm/customers/:id/timeline', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
+        const kind = String(req.query.kind || '').trim();
+        const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 40));
+        const beforeId = parseInt(req.query.before_id, 10);
+        const where = ['customer_id = ?'];
+        const vals = [id];
+        if (['call', 'whatsapp', 'ticket', 'note', 'task', 'system'].indexOf(kind) !== -1) { where.push('kind = ?'); vals.push(kind); }
+        if (Number.isFinite(beforeId)) { where.push('id < ?'); vals.push(beforeId); }
+        const [rows] = await crmdb.pool.execute(
+            'SELECT id, kind, title, detail, ref_type, ref_id, actor_agent_id, actor_label, created_at FROM crm_timeline WHERE '
+            + where.join(' AND ') + ' ORDER BY id DESC LIMIT ' + limit, vals);
+        res.json({ ok: true, events: rows });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/crm/customers/:id/notes', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
+        const text = String((req.body || {}).text || '').trim();
+        if (!text) return res.status(400).json({ error: 'text is required' });
+        const [c] = await crmdb.pool.execute('SELECT id FROM crm_customers WHERE id = ? LIMIT 1', [id]);
+        if (!c.length) return res.status(404).json({ error: 'not found' });
+        await crmdb.timeline({
+            customer_id: id, kind: 'note', title: 'Note',
+            detail: text,
+            actor_agent_id: (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null,
+            actor_label: (req.crmAuth && req.crmAuth.agent_name) ? req.crmAuth.agent_name : null,
+        });
+        res.status(201).json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/crm/customers/:id/phones', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
+        const b = req.body || {};
+        const phone = String(b.phone || '').trim();
+        const norm = crmdb.normalizePhone(phone);
+        if (!phone || !norm) return res.status(400).json({ error: 'phone is required' });
+        const [dupe] = await crmdb.pool.execute(
+            'SELECT customer_id FROM crm_customer_phones WHERE phone_normalized = ? LIMIT 1', [norm]);
+        if (dupe.length && dupe[0].customer_id !== id) {
+            return res.status(409).json({ error: 'this number belongs to another customer', customer_id: dupe[0].customer_id });
+        }
+        await crmdb.pool.execute(
+            'INSERT IGNORE INTO crm_customer_phones (customer_id, phone, phone_normalized, label, is_primary) VALUES (?, ?, ?, ?, 0)',
+            [id, phone, norm, String(b.label || 'mobile').slice(0, 32)]);
+        await crmdb.timeline({
+            customer_id: id, kind: 'system', title: 'Phone added · ' + phone,
+            actor_agent_id: (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null,
+        });
+        res.status(201).json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/crm/tasks', async (req, res) => {
+    try {
+        const where = [];
+        const vals = [];
+        const customerId = parseInt(req.query.customer_id, 10);
+        if (Number.isFinite(customerId)) { where.push('tk.customer_id = ?'); vals.push(customerId); }
+        if (String(req.query.mine || '') === '1' && req.crmAuth && req.crmAuth.agent_id) {
+            where.push('tk.assigned_agent_id = ?'); vals.push(req.crmAuth.agent_id);
+        }
+        const status = String(req.query.status || 'Open');
+        if (['Open', 'Done', 'Cancelled', 'all'].indexOf(status) !== -1 && status !== 'all') {
+            where.push('tk.status = ?'); vals.push(status);
+        }
+        const [rows] = await crmdb.pool.execute(
+            'SELECT tk.*, c.full_name AS customer_name, c.primary_phone AS customer_phone, '
+            + 'a.username AS assigned_agent_name FROM crm_tasks tk '
+            + 'LEFT JOIN crm_customers c ON c.id = tk.customer_id '
+            + 'LEFT JOIN asterisk.cc_agents a ON a.id = tk.assigned_agent_id '
+            + (where.length ? 'WHERE ' + where.join(' AND ') + ' ' : '')
+            + 'ORDER BY (tk.due_at IS NULL), tk.due_at ASC, tk.id DESC LIMIT 200', vals);
+        res.json({ ok: true, tasks: rows });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/crm/tasks', async (req, res) => {
+    try {
+        const b = req.body || {};
+        const title = String(b.title || '').trim();
+        if (!title) return res.status(400).json({ error: 'title is required' });
+        const customerId = parseInt(b.customer_id, 10);
+        const ticketId = parseInt(b.ticket_id, 10);
+        const assigned = (b.assigned_agent_id === null || b.assigned_agent_id === '' || b.assigned_agent_id === undefined)
+            ? ((req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null)
+            : (parseInt(b.assigned_agent_id, 10) || null);
+        const priority = ['Low', 'Medium', 'High'].indexOf(String(b.priority || 'Medium')) !== -1 ? String(b.priority || 'Medium') : 'Medium';
+        const dueAt = b.due_at ? String(b.due_at).replace('T', ' ').slice(0, 19) : null;
+        const createdBy = (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null;
+        const [r] = await crmdb.pool.execute(
+            'INSERT INTO crm_tasks (customer_id, ticket_id, title, notes, due_at, priority, assigned_agent_id, created_by_agent_id) VALUES (?,?,?,?,?,?,?,?)',
+            [Number.isFinite(customerId) ? customerId : null, Number.isFinite(ticketId) ? ticketId : null,
+             title, b.notes ? String(b.notes) : null, dueAt, priority, assigned, createdBy]);
+        if (Number.isFinite(customerId)) {
+            await crmdb.timeline({
+                customer_id: customerId, kind: 'task',
+                title: 'Task created · ' + title,
+                detail: dueAt ? 'Due ' + dueAt : null,
+                ref_type: 'task', ref_id: r.insertId, actor_agent_id: createdBy,
+            });
+        }
+        res.status(201).json({ ok: true, id: r.insertId });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.patch('/api/crm/tasks/:id', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
+        const b = req.body || {};
+        const [cur] = await crmdb.pool.execute('SELECT * FROM crm_tasks WHERE id = ? LIMIT 1', [id]);
+        if (!cur.length) return res.status(404).json({ error: 'not found' });
+        const fields = [];
+        const vals = [];
+        if (b.status !== undefined) {
+            const st = ['Open', 'Done', 'Cancelled'].indexOf(String(b.status)) !== -1 ? String(b.status) : cur[0].status;
+            fields.push('status = ?'); vals.push(st);
+            fields.push('completed_at = ?'); vals.push(st === 'Done' ? new Date() : null);
+        }
+        if (b.title !== undefined) { fields.push('title = ?'); vals.push(String(b.title).trim()); }
+        if (b.due_at !== undefined) { fields.push('due_at = ?'); vals.push(b.due_at ? String(b.due_at).replace('T', ' ').slice(0, 19) : null); }
+        if (b.assigned_agent_id !== undefined) {
+            fields.push('assigned_agent_id = ?');
+            vals.push((b.assigned_agent_id === null || b.assigned_agent_id === '') ? null : (parseInt(b.assigned_agent_id, 10) || null));
+        }
+        if (!fields.length) return res.status(400).json({ error: 'no fields' });
+        vals.push(id);
+        await crmdb.pool.execute('UPDATE crm_tasks SET ' + fields.join(', ') + ' WHERE id = ?', vals);
+        if (b.status !== undefined && cur[0].customer_id) {
+            await crmdb.timeline({
+                customer_id: cur[0].customer_id, kind: 'task',
+                title: 'Task ' + String(b.status).toLowerCase() + ' · ' + cur[0].title,
+                ref_type: 'task', ref_id: id,
+                actor_agent_id: (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null,
+            });
+        }
+        res.json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/crm/tags', async (req, res) => {
+    try {
+        const [rows] = await crmdb.pool.execute('SELECT id, name, color FROM crm_tags ORDER BY name');
+        res.json({ ok: true, tags: rows });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/crm/tags', async (req, res) => {
+    try {
+        const b = req.body || {};
+        const name = String(b.name || '').trim();
+        if (!name) return res.status(400).json({ error: 'name is required' });
+        const [r] = await crmdb.pool.execute(
+            'INSERT INTO crm_tags (name, color) VALUES (?, ?) ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)',
+            [name.slice(0, 64), String(b.color || '#475569').slice(0, 20)]);
+        res.status(201).json({ ok: true, id: r.insertId });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/crm/customers/:id/tags', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        const tagId = parseInt((req.body || {}).tag_id, 10);
+        if (!Number.isFinite(id) || !Number.isFinite(tagId)) return res.status(400).json({ error: 'invalid id' });
+        await crmdb.pool.execute(
+            'INSERT IGNORE INTO crm_customer_tags (customer_id, tag_id) VALUES (?, ?)', [id, tagId]);
+        res.json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.delete('/api/crm/customers/:id/tags/:tagId', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        const tagId = parseInt(req.params.tagId, 10);
+        if (!Number.isFinite(id) || !Number.isFinite(tagId)) return res.status(400).json({ error: 'invalid id' });
+        await crmdb.pool.execute('DELETE FROM crm_customer_tags WHERE customer_id = ? AND tag_id = ?', [id, tagId]);
+        res.json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/crm/companies', async (req, res) => {
+    try {
+        const q = String(req.query.q || '').trim();
+        const where = q ? 'WHERE co.name LIKE ?' : '';
+        const vals = q ? ['%' + q + '%'] : [];
+        const [rows] = await crmdb.pool.execute(
+            'SELECT co.*, (SELECT COUNT(*) FROM crm_customers c WHERE c.company_id = co.id) AS contacts '
+            + 'FROM crm_companies co ' + where + ' ORDER BY co.name LIMIT 200', vals);
+        res.json({ ok: true, companies: rows });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/crm/companies', async (req, res) => {
+    try {
+        const b = req.body || {};
+        const name = String(b.name || '').trim();
+        if (!name) return res.status(400).json({ error: 'name is required' });
+        const [r] = await crmdb.pool.execute(
+            'INSERT INTO crm_companies (name, industry, tax_no, city, address, website, notes) VALUES (?,?,?,?,?,?,?)',
+            [name, b.industry ? String(b.industry).trim() : null, b.tax_no ? String(b.tax_no).trim() : null,
+             b.city ? String(b.city).trim() : null, b.address ? String(b.address).trim() : null,
+             b.website ? String(b.website).trim() : null, b.notes ? String(b.notes) : null]);
+        res.status(201).json({ ok: true, id: r.insertId });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/crm/companies/:id', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
+        const [rows] = await crmdb.pool.execute('SELECT * FROM crm_companies WHERE id = ? LIMIT 1', [id]);
+        if (!rows.length) return res.status(404).json({ error: 'not found' });
+        const [customers] = await crmdb.pool.execute(
+            'SELECT id, full_name, primary_phone, category_code, assigned_agent_id FROM crm_customers WHERE company_id = ? ORDER BY full_name', [id]);
+        res.json({ ok: true, company: rows[0], customers });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -2839,11 +3155,11 @@ async function handleWhatsAppContact(entry, msg) {
         const number = String((r.json.contact && r.json.contact.number) || '').trim();
         const normalized = normalizePhone(number);
         if (number && normalized) {
-            const [cust] = await db.pool.execute('SELECT id FROM crm_customers WHERE phone_normalized = ? LIMIT 1', [normalized]);
+            const [cust] = await crmdb.pool.execute('SELECT id FROM crm_customers WHERE phone_normalized = ? LIMIT 1', [normalized]);
             if (cust.length) {
                 crm = 'exists';
             } else {
-                await db.pool.execute(
+                await crmdb.pool.execute(
                     'INSERT INTO crm_customers (full_name, primary_phone, phone_normalized, secondary_phone, company, email, tag, address, custom_fields, assigned_agent_id, category_code) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
                     [name || number, number, normalized, null, null, email || null, 'NORMAL', null, null, null, 'NORMAL']);
                 crm = 'created';
@@ -2929,25 +3245,31 @@ app.post('/internal/crm/tickets', async (req, res) => {
         const priority = ['Low', 'Medium', 'High', 'Urgent'].indexOf(String(b.priority || 'High')) !== -1 ? String(b.priority || 'High') : 'High';
         const status = ['Open', 'In Progress', 'Waiting Customer', 'Escalated', 'Closed'].indexOf(String(b.status || 'Escalated')) !== -1 ? String(b.status || 'Escalated') : 'Escalated';
         const desc = b.description ? String(b.description) : null;
-        const [cust] = await db.pool.execute('SELECT id FROM crm_customers WHERE phone_normalized = ? LIMIT 1', [normalized]);
+        const [cust] = await crmdb.pool.execute('SELECT id FROM crm_customers WHERE phone_normalized = ? LIMIT 1', [normalized]);
         let customerId;
         let customerCreated = false;
         if (cust.length) {
             customerId = cust[0].id;
         } else {
-            const [r] = await db.pool.execute(
+            const [r] = await crmdb.pool.execute(
                 'INSERT INTO crm_customers (full_name, primary_phone, phone_normalized, secondary_phone, company, email, tag, address, custom_fields, assigned_agent_id, category_code) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
                 [name, phone, normalized, null, null, b.email ? String(b.email).trim() : null, 'NORMAL', null, null, null, 'NORMAL']);
             customerId = r.insertId;
             customerCreated = true;
         }
-        const [r] = await db.pool.execute(
+        const [r] = await crmdb.pool.execute(
             'INSERT INTO crm_tickets (customer_id, subject, category, priority, status, created_by_agent_id, assigned_agent_id, due_at, description) VALUES (?,?,?,?,?,?,?,?,?)',
             [customerId, subject, 'WhatsApp', priority, status, null, null, null, desc]);
         const ticketNumber = 'TCK-' + (1000 + r.insertId);
-        await db.pool.execute('UPDATE crm_tickets SET ticket_number = ? WHERE id = ?', [ticketNumber, r.insertId]);
-        await db.pool.execute('INSERT INTO crm_ticket_logs (ticket_id, action_type, from_agent_id, to_agent_id, old_status, new_status, note) VALUES (?,?,?,?,?,?,?)',
+        await crmdb.pool.execute('UPDATE crm_tickets SET ticket_number = ? WHERE id = ?', [ticketNumber, r.insertId]);
+        await crmdb.pool.execute('INSERT INTO crm_ticket_logs (ticket_id, action_type, from_agent_id, to_agent_id, old_status, new_status, note) VALUES (?,?,?,?,?,?,?)',
             [r.insertId, 'created', null, null, null, status, 'Created from the WhatsApp module (escalation)']);
+        await crmdb.pool.execute('UPDATE crm_tickets SET source = ? WHERE id = ?', ['whatsapp', r.insertId]);
+        await crmdb.timeline({
+            customer_id: customerId, kind: 'whatsapp',
+            title: 'WhatsApp escalation · Ticket ' + ticketNumber + ' created · ' + subject,
+            detail: desc || null, ref_type: 'ticket', ref_id: r.insertId,
+        });
         res.status(201).json({ ok: true, id: r.insertId, ticket_number: ticketNumber, customer_id: customerId, customer_created: customerCreated });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -3714,7 +4036,9 @@ function normalizePhone(raw) {
     return d.length >= 10 ? d.slice(-10) : d;
 }
 
-async function ensureCrmTables() {
+// Retired: the CRM schema now lives in crmdb.ensureSchema() (own pool, own
+// database). This body is kept unused for one release as a reference only.
+async function ensureCrmTablesLegacyUnused() {
     async function hasColumn(table, column) {
         const [rows] = await db.pool.execute(
             'SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ? LIMIT 1',
@@ -3922,13 +4246,13 @@ function shouldEmitScreenPop(agentExt, callerId, uniqueid) {
 async function crmLookupByPhone(phoneRaw) {
     const norm = normalizePhone(phoneRaw);
     if (!norm) return { customer: null, phone: String(phoneRaw || ''), interactions: [], recent_calls: [] };
-    const [cRows] = await db.pool.execute(
+    const [cRows] = await crmdb.pool.execute(
         'SELECT * FROM crm_customers WHERE phone_normalized = ? OR RIGHT(REPLACE(REPLACE(REPLACE(primary_phone," ",""),"-",""),"+",""),10)=? OR RIGHT(REPLACE(REPLACE(REPLACE(IFNULL(secondary_phone,"")," ",""),"-",""),"+",""),10)=? ORDER BY updated_at DESC LIMIT 1',
         [norm, norm, norm]
     );
     if (!cRows.length) return { customer: null, phone: String(phoneRaw || ''), interactions: [], recent_calls: [] };
     const customer = cRows[0];
-    const [iRows] = await db.pool.execute(
+    const [iRows] = await crmdb.pool.execute(
         'SELECT id, customer_id, agent_ext, agent_name, cdr_uniqueid, direction, channel, disposition_code, notes, follow_up_at, created_at '
         + 'FROM crm_interactions WHERE customer_id = ? ORDER BY created_at DESC, id DESC LIMIT 5',
         [customer.id]
@@ -4019,7 +4343,7 @@ db.ensureCustomReportsTable().catch((e) => console.error('cc_custom_reports init
 if (db.ensureIssabelUsernameColumn) db.ensureIssabelUsernameColumn().catch((e) => console.error('issabel_username init failed: ' + e.message));
 if (db.ensureIssabelUserIdColumn) db.ensureIssabelUserIdColumn().catch((e) => console.error('issabel_user_id init failed: ' + e.message));
 if (db.ensureAgentNameColumn) db.ensureAgentNameColumn().catch((e) => console.error('agent_name init failed: ' + e.message));
-ensureCrmTables().catch((e) => console.error('crm tables init failed: ' + e.message));
+crmdb.ensureSchema().catch((e) => console.error('crm tables init failed: ' + e.message));
 db.ensureProvisioningTables().catch((e) => console.error('provisioning tables init failed: ' + e.message));
 if (db.ensureDailyKpiSlColumns) db.ensureDailyKpiSlColumns().catch((e) => console.error('daily kpi sl init failed: ' + e.message));
 db.ensureCallRatingsTable().catch((e) => console.error('call ratings init failed: ' + e.message));

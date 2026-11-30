@@ -17,6 +17,7 @@ function str(name, fallback) {
 
 // Read once here so the export below stays a plain reference.
 const PBXAPI_PASS = str('PBXAPI_PASSWORD', '');
+const CRM_DB_PASS = str('CRM_DB_PASSWORD', '');
 
 module.exports = {
     port: num('PORT', 8080),
@@ -27,6 +28,17 @@ module.exports = {
         password: str('DB_PASS', ''),
         database: str('DB_NAME', 'asterisk'),
         connectionLimit: num('DB_POOL', 5),
+    },
+
+    // the CRM's own database (nelo_crm): a dedicated pool and user, so the
+    // CRM can later move to its own process without surgery. When CRM_DB_*
+    // is not configured the CRM pool falls back to the main db settings.
+    crmDb: {
+        host: str('CRM_DB_HOST', ''),
+        user: str('CRM_DB_USER', ''),
+        database: str('CRM_DB_NAME', ''),
+        pass: CRM_DB_PASS,
+        connectionLimit: num('CRM_DB_POOL', 5),
     },
 
     // the sip server the agent registers to, it is the Issabel box itself

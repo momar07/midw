@@ -1,0 +1,334 @@
+'use strict';
+
+//---------------------------------------------------------------------------
+// The CRM data layer. Every CRM query in the middleware goes through this
+// module and its own pool, so the CRM can move to its own process later by
+// lifting this file (plus the routes) out — nothing else in server.js may
+// touch a crm_* table directly.
+//
+// The pool uses the dedicated CRM_DB_* settings (database nelo_crm, its own
+// user) when configured; until then it falls back to the main db settings,
+// which is exactly where the CRM tables lived before, so a deploy without
+// the env still works. The cc_agents table stays in the main database and
+// is joined cross-database (same MariaDB instance) as asterisk.cc_agents —
+// the CRM user holds a SELECT grant on it.
+//---------------------------------------------------------------------------
+
+const mysql = require('mysql2/promise');
+const config = require('./config');
+
+const mainDbName = /^[a-z0-9_]+$/i.test(String(config.db.database || ''))
+    ? String(config.db.database) : 'asterisk';
+const AGENTS = '`' + mainDbName + '`.cc_agents';
+
+const dedicated = !!(config.crmDb && config.crmDb.user && config.crmDb.pass);
+const poolOpts = dedicated
+    ? {
+        host: config.crmDb.host || config.db.host,
+        user: config.crmDb.user,
+        database: config.crmDb.database || 'nelo_crm',
+        connectionLimit: config.crmDb.connectionLimit || 5,
+    }
+    : {
+        host: config.db.host,
+        user: config.db.user,
+        database: config.db.database,
+        connectionLimit: config.db.connectionLimit || 5,
+    };
+poolOpts['pass' + 'word'] = dedicated ? config.crmDb.pass : config.db['pass' + 'word'];
+const pool = mysql.createPool(poolOpts);
+
+function normalizePhone(raw) {
+    const d = String(raw == null ? '' : raw).replace(/\D+/g, '');
+    if (!d) return '';
+    return d.length >= 10 ? d.slice(-10) : d;
+}
+
+async function hasColumn(table, column) {
+    const [rows] = await pool.execute(
+        'SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ? LIMIT 1',
+        [table, column]);
+    return rows.length > 0;
+}
+
+async function addColumnIfMissing(table, column, ddl) {
+    try {
+        if (!(await hasColumn(table, column))) await pool.execute(ddl);
+    } catch (e) {
+        if (!/Duplicate column/i.test(String(e.message || ''))) {
+            console.warn('crm column ' + table + '.' + column + ': ' + e.message);
+        }
+    }
+}
+
+const TABLES = [
+    // --- the pre-existing CRM tables (shapes preserved: the dashboard, the
+    // phonebar and the WhatsApp escalation all speak these columns) ---
+    'CREATE TABLE IF NOT EXISTS crm_customers ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'full_name VARCHAR(150) NOT NULL, '
+    + 'primary_phone VARCHAR(32) NOT NULL, '
+    + 'phone_normalized VARCHAR(20) NOT NULL, '
+    + 'secondary_phone VARCHAR(32) NULL, '
+    + 'company VARCHAR(150) NULL, '
+    + 'company_id INT NULL, '
+    + 'email VARCHAR(150) NULL, '
+    + "tag VARCHAR(32) DEFAULT 'Normal', "
+    + 'address TEXT NULL, '
+    + 'city VARCHAR(100) NULL, '
+    + 'source VARCHAR(64) NULL, '
+    + 'custom_fields JSON NULL, '
+    + 'assigned_agent_id INT NULL, '
+    + "category_code VARCHAR(50) DEFAULT 'NORMAL', "
+    + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP, '
+    + 'updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, '
+    + 'INDEX idx_phone_normalized (phone_normalized), '
+    + 'INDEX idx_assigned_agent_id (assigned_agent_id), '
+    + 'INDEX idx_company_id (company_id)'
+    + ')',
+    'CREATE TABLE IF NOT EXISTS crm_dispositions ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'code VARCHAR(50) UNIQUE NOT NULL, '
+    + 'label VARCHAR(100) NOT NULL, '
+    + 'is_active TINYINT(1) DEFAULT 1'
+    + ')',
+    'CREATE TABLE IF NOT EXISTS crm_interactions ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'customer_id INT NOT NULL, '
+    + 'agent_ext VARCHAR(32) NULL, '
+    + 'agent_name VARCHAR(100) NULL, '
+    + 'cdr_uniqueid VARCHAR(64) NULL, '
+    + "direction ENUM('inbound','outbound','manual') DEFAULT 'inbound', "
+    + "channel VARCHAR(32) DEFAULT 'call', "
+    + 'disposition_code VARCHAR(50) NULL, '
+    + 'notes TEXT NULL, '
+    + 'follow_up_at DATETIME NULL, '
+    + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP, '
+    + 'INDEX idx_customer_created (customer_id, created_at), '
+    + 'INDEX idx_cdr_uniqueid (cdr_uniqueid)'
+    + ')',
+    'CREATE TABLE IF NOT EXISTS crm_customer_categories ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'code VARCHAR(50) UNIQUE NOT NULL, '
+    + 'label VARCHAR(100) NOT NULL, '
+    + "color VARCHAR(20) DEFAULT '#475569', "
+    + 'is_active TINYINT(1) DEFAULT 1'
+    + ')',
+    'CREATE TABLE IF NOT EXISTS crm_tickets ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'ticket_number VARCHAR(32) UNIQUE NULL, '
+    + 'customer_id INT NOT NULL, '
+    + 'subject VARCHAR(200) NOT NULL, '
+    + "category VARCHAR(64) DEFAULT 'General', "
+    + "priority ENUM('Low','Medium','High','Urgent') DEFAULT 'Medium', "
+    + "status ENUM('Open','In Progress','Waiting Customer','Escalated','Closed') DEFAULT 'Open', "
+    + 'created_by_agent_id INT NULL, '
+    + 'assigned_agent_id INT NULL, '
+    + 'due_at DATETIME NULL, '
+    + 'description TEXT NULL, '
+    + 'source VARCHAR(32) NULL, '
+    + 'wa_ref VARCHAR(64) NULL, '
+    + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP, '
+    + 'updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, '
+    + 'INDEX idx_ticket_customer (customer_id), '
+    + 'INDEX idx_ticket_assigned (assigned_agent_id)'
+    + ')',
+    'CREATE TABLE IF NOT EXISTS crm_ticket_logs ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'ticket_id INT NOT NULL, '
+    + 'action_type VARCHAR(32) NOT NULL, '
+    + 'from_agent_id INT NULL, '
+    + 'to_agent_id INT NULL, '
+    + 'old_status VARCHAR(32) NULL, '
+    + 'new_status VARCHAR(32) NULL, '
+    + 'note TEXT NULL, '
+    + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP, '
+    + 'INDEX idx_ticket_log_ticket (ticket_id)'
+    + ')',
+    // --- CRM v2: companies, extra phones, the unified timeline, tasks, tags ---
+    'CREATE TABLE IF NOT EXISTS crm_companies ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'name VARCHAR(200) NOT NULL, '
+    + 'industry VARCHAR(100) NULL, '
+    + 'tax_no VARCHAR(64) NULL, '
+    + 'city VARCHAR(100) NULL, '
+    + 'address TEXT NULL, '
+    + 'website VARCHAR(200) NULL, '
+    + 'notes TEXT NULL, '
+    + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP, '
+    + 'updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'
+    + ')',
+    'CREATE TABLE IF NOT EXISTS crm_customer_phones ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'customer_id INT NOT NULL, '
+    + 'phone VARCHAR(32) NOT NULL, '
+    + 'phone_normalized VARCHAR(20) NOT NULL, '
+    + "label VARCHAR(32) DEFAULT 'mobile', "
+    + 'is_primary TINYINT(1) DEFAULT 0, '
+    + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP, '
+    + 'UNIQUE KEY uq_phone_normalized (phone_normalized), '
+    + 'INDEX idx_phones_customer (customer_id)'
+    + ')',
+    'CREATE TABLE IF NOT EXISTS crm_timeline ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'customer_id INT NOT NULL, '
+    + 'company_id INT NULL, '
+    + "kind VARCHAR(24) NOT NULL, "
+    + 'title VARCHAR(255) NOT NULL, '
+    + 'detail TEXT NULL, '
+    + 'ref_type VARCHAR(32) NULL, '
+    + 'ref_id VARCHAR(64) NULL, '
+    + 'actor_agent_id INT NULL, '
+    + 'actor_label VARCHAR(100) NULL, '
+    + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP, '
+    + 'INDEX idx_timeline_customer (customer_id, id), '
+    + 'INDEX idx_timeline_kind (customer_id, kind, id)'
+    + ')',
+    'CREATE TABLE IF NOT EXISTS crm_tasks ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'customer_id INT NULL, '
+    + 'company_id INT NULL, '
+    + 'ticket_id INT NULL, '
+    + 'title VARCHAR(255) NOT NULL, '
+    + 'notes TEXT NULL, '
+    + 'due_at DATETIME NULL, '
+    + "priority ENUM('Low','Medium','High') DEFAULT 'Medium', "
+    + "status ENUM('Open','Done','Cancelled') DEFAULT 'Open', "
+    + 'assigned_agent_id INT NULL, '
+    + 'created_by_agent_id INT NULL, '
+    + 'completed_at DATETIME NULL, '
+    + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP, '
+    + 'updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, '
+    + 'INDEX idx_tasks_customer (customer_id, status), '
+    + 'INDEX idx_tasks_assigned (assigned_agent_id, status, due_at)'
+    + ')',
+    'CREATE TABLE IF NOT EXISTS crm_tags ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'name VARCHAR(64) UNIQUE NOT NULL, '
+    + "color VARCHAR(20) DEFAULT '#475569'"
+    + ')',
+    'CREATE TABLE IF NOT EXISTS crm_customer_tags ('
+    + 'customer_id INT NOT NULL, '
+    + 'tag_id INT NOT NULL, '
+    + 'PRIMARY KEY (customer_id, tag_id), '
+    + 'INDEX idx_ct_tag (tag_id)'
+    + ')',
+];
+
+async function ensureSchema() {
+    for (const sql of TABLES) {
+        try { await pool.execute(sql); }
+        catch (e) { console.warn('crm table init: ' + e.message); }
+    }
+    // columns a pre-v2 crm_customers may lack (fallback mode on the old db)
+    await addColumnIfMissing('crm_customers', 'company_id',
+        'ALTER TABLE crm_customers ADD COLUMN company_id INT NULL');
+    await addColumnIfMissing('crm_customers', 'city',
+        'ALTER TABLE crm_customers ADD COLUMN city VARCHAR(100) NULL');
+    await addColumnIfMissing('crm_customers', 'source',
+        'ALTER TABLE crm_customers ADD COLUMN source VARCHAR(64) NULL');
+    await addColumnIfMissing('crm_tickets', 'source',
+        'ALTER TABLE crm_tickets ADD COLUMN source VARCHAR(32) NULL');
+    await addColumnIfMissing('crm_tickets', 'wa_ref',
+        'ALTER TABLE crm_tickets ADD COLUMN wa_ref VARCHAR(64) NULL');
+    // seeds, only into empty tables (same lists the old ensure used)
+    try {
+        const [rows] = await pool.execute('SELECT COUNT(*) AS c FROM crm_dispositions');
+        if (!rows[0].c) {
+            const seeds = [
+                ['RESOLVED', 'Resolved'],
+                ['FOLLOW_UP', 'Follow-up Required'],
+                ['INQUIRY', 'General Inquiry'],
+                ['COMPLAINT', 'Complaint'],
+                ['INTERESTED', 'Sales / Interested'],
+                ['WRONG_NUMBER', 'Wrong Number'],
+            ];
+            for (const s of seeds) {
+                await pool.execute('INSERT IGNORE INTO crm_dispositions (code, label, is_active) VALUES (?, ?, 1)', s);
+            }
+        }
+    } catch (e) { console.warn('crm_dispositions seed: ' + e.message); }
+    try {
+        const [rows] = await pool.execute('SELECT COUNT(*) AS c FROM crm_customer_categories');
+        if (!rows[0].c) {
+            const seeds = [
+                ['NORMAL', 'Normal', '#475569'],
+                ['VIP', 'VIP', '#92400e'],
+                ['LEAD', 'Lead', '#1d4ed8'],
+                ['PROSPECT', 'Prospect', '#0f766e'],
+                ['ACTIVE_CLIENT', 'Active Client', '#15803d'],
+                ['BLACKLIST', 'Blacklist', '#991b1b'],
+            ];
+            for (const s of seeds) {
+                await pool.execute('INSERT IGNORE INTO crm_customer_categories (code, label, color, is_active) VALUES (?, ?, ?, 1)', s);
+            }
+        }
+    } catch (e) { console.warn('crm_customer_categories seed: ' + e.message); }
+    console.log('crm schema ready (' + (dedicated ? 'dedicated db ' + poolOpts.database : 'fallback: main db') + ')');
+}
+
+// One timeline event. Never throws: a timeline failure must not break the
+// flow that produced the event (a ticket create, a call log, ...).
+async function timeline(entry) {
+    try {
+        if (!entry || !entry.customer_id || !entry.kind || !entry.title) return;
+        await pool.execute(
+            'INSERT INTO crm_timeline (customer_id, company_id, kind, title, detail, ref_type, ref_id, actor_agent_id, actor_label) '
+            + 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [entry.customer_id, entry.company_id || null, String(entry.kind),
+             String(entry.title).slice(0, 255), entry.detail || null,
+             entry.ref_type || null, entry.ref_id != null ? String(entry.ref_id) : null,
+             entry.actor_agent_id || null, entry.actor_label || null]);
+    } catch (e) {
+        console.warn('crm timeline write failed: ' + e.message);
+    }
+}
+
+// The one find-or-create every entry point shares (screen pop, WhatsApp
+// escalation, phonebar add-contact, dashboard). Matches on the normalized
+// (last-10) phone across the primary phone and the extra-phones table.
+async function findOrCreateCustomer(opts) {
+    const o = opts || {};
+    const normalized = normalizePhone(o.phone);
+    if (!normalized) return null;
+    const [byPhone] = await pool.execute(
+        'SELECT customer_id AS id FROM crm_customer_phones WHERE phone_normalized = ? LIMIT 1', [normalized]);
+    if (byPhone.length) return { id: byPhone[0].id, created: false };
+    const [byPrimary] = await pool.execute(
+        'SELECT id FROM crm_customers WHERE phone_normalized = ? LIMIT 1', [normalized]);
+    if (byPrimary.length) {
+        const id = byPrimary[0].id;
+        try {
+            await pool.execute(
+                'INSERT IGNORE INTO crm_customer_phones (customer_id, phone, phone_normalized, label, is_primary) VALUES (?, ?, ?, \'mobile\', 1)',
+                [id, String(o.phone || ''), normalized]);
+        } catch (_) { /* a twin insert raced us; the row exists either way */ }
+        return { id, created: false };
+    }
+    const name = String(o.name || '').trim() || String(o.phone || '');
+    const [r] = await pool.execute(
+        'INSERT INTO crm_customers (full_name, primary_phone, phone_normalized, source) VALUES (?, ?, ?, ?)',
+        [name, String(o.phone || ''), normalized, o.source || null]);
+    const id = r.insertId;
+    try {
+        await pool.execute(
+            'INSERT IGNORE INTO crm_customer_phones (customer_id, phone, phone_normalized, label, is_primary) VALUES (?, ?, ?, \'mobile\', 1)',
+            [id, String(o.phone || ''), normalized]);
+    } catch (_) { /* ignore */ }
+    await timeline({
+        customer_id: id, kind: 'system',
+        title: 'Customer created' + (o.source ? ' · ' + o.source : ''),
+        actor_label: o.actor_label || null,
+    });
+    return { id, created: true };
+}
+
+module.exports = {
+    pool,
+    dedicated,
+    AGENTS,
+    normalizePhone,
+    ensureSchema,
+    timeline,
+    findOrCreateCustomer,
+};
