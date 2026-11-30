@@ -1435,7 +1435,7 @@ async function provisionCreate(body) {
     if (!/^[A-Za-z0-9_.\-]{2,50}$/.test(username)) problems.push('the user name must be 2-50 letters, digits, dot, dash or underscore');
     if (!/^\d{2,20}$/.test(extension)) problems.push('the extension must be digits');
     if (!Number.isInteger(groupId) || groupId <= 0) problems.push('a permission group must be picked');
-    if (password.length < 8) problems.push('the password must be at least 8 characters');
+    if (password.length < 4) problems.push('the login password must be at least 4 characters');
     if (problems.length) {
         provStep(report, 'validate', false, problems.join('; '));
         return { ok: false, report };
