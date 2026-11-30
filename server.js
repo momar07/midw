@@ -374,13 +374,21 @@ function agentDisplayStatus(session, callState, memberStatus) {
     return 'READY';
 }
 
-function setSessionCallState(session, callState, caller) {
+function setSessionCallState(session, callState, caller, source) {
     const prev = session.callState || null;
     session.callState = callState || null;
-    // When the state last changed: the queue snapshot may be a poll
-    // old, so liveAgents weighs event-set states by this stamp
-    // before letting the snapshot override them.
-    if (prev !== session.callState) session.callStateAt = Date.now();
+    // When the state last changed and who set it: the queue
+    // snapshot may be a poll old, so liveAgents weighs EVENT-set
+    // states (AgentCalled / AgentConnect / the phone's reports) by
+    // this stamp before letting the snapshot override them. A
+    // state the snapshot itself set gets no such protection — after
+    // a hangup the member can still read in-call in the stale
+    // snapshot for a cycle, and protecting that zombie re-set is
+    // what pinned an empty TALKING for ~10 s after a call ended.
+    if (prev !== session.callState) {
+        session.callStateAt = Date.now();
+        session.callStateSource = source || 'event';
+    }
     if (callState) {
         if (caller) session.talkingCaller = String(caller).trim();
         if (!session.callSince || prev !== callState) session.callSince = now();
@@ -541,14 +549,15 @@ function liveAgents() {
         // which stays the recovery path for a missed end event.
         const callRank = { 'ringing': 1, 'in-call': 2 };
         const eventFresh = !!entry.session.callState
+            && entry.session.callStateSource === 'event'
             && (Date.now() - (entry.session.callStateAt || 0)) < 12000;
         if (!entry.session.callState && memberCall) {
-            setSessionCallState(entry.session, memberCall, m.caller || '');
+            setSessionCallState(entry.session, memberCall, m.caller || '', 'snapshot');
         } else if (entry.session.callState && !memberCall && entry.session.status !== 'pause' && !eventFresh) {
-            setSessionCallState(entry.session, null, '');
+            setSessionCallState(entry.session, null, '', 'snapshot');
         } else if (entry.session.callState && memberCall && memberCall !== entry.session.callState) {
             if ((callRank[memberCall] || 0) > (callRank[entry.session.callState] || 0) || !eventFresh) {
-                setSessionCallState(entry.session, memberCall, m.caller || entry.session.talkingCaller || '');
+                setSessionCallState(entry.session, memberCall, m.caller || entry.session.talkingCaller || '', 'snapshot');
             }
         } else if (entry.session.callState && m.caller && !entry.session.talkingCaller) {
             entry.session.talkingCaller = m.caller;
@@ -3033,6 +3042,7 @@ wss.on('connection', (ws, req, payload) => {
           talkingCaller: '',
           callState: null,
           callStateAt: 0,
+          callStateSource: null,
           callSince: 0,
           activeQueue: '',
           activeCallUid: '',
@@ -3186,6 +3196,8 @@ wss.on('connection', (ws, req, payload) => {
 function clearAgentCallState(session, toReady) {
     session.talkingCaller = '';
     session.callState = null;
+    session.callStateAt = 0;
+    session.callStateSource = null;
     session.callSince = 0;
     session.activeChannel = null;
     session.activeQueue = '';
