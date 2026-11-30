@@ -202,6 +202,12 @@ const TABLES = [
     + 'INDEX idx_tasks_customer (customer_id, status), '
     + 'INDEX idx_tasks_assigned (assigned_agent_id, status, due_at)'
     + ')',
+    'CREATE TABLE IF NOT EXISTS crm_sla_policies ('
+    + 'priority VARCHAR(16) PRIMARY KEY, '
+    + 'response_min INT NOT NULL, '
+    + 'resolve_min INT NOT NULL, '
+    + 'is_active TINYINT(1) DEFAULT 1'
+    + ')',
     'CREATE TABLE IF NOT EXISTS crm_tags ('
     + 'id INT AUTO_INCREMENT PRIMARY KEY, '
     + 'name VARCHAR(64) UNIQUE NOT NULL, '
@@ -231,6 +237,23 @@ async function ensureSchema() {
         'ALTER TABLE crm_tickets ADD COLUMN source VARCHAR(32) NULL');
     await addColumnIfMissing('crm_tickets', 'wa_ref',
         'ALTER TABLE crm_tickets ADD COLUMN wa_ref VARCHAR(64) NULL');
+    // SLA stamps (Ticketing T2): first agent action, resolution, breach flags
+    await addColumnIfMissing('crm_tickets', 'first_response_at',
+        'ALTER TABLE crm_tickets ADD COLUMN first_response_at DATETIME NULL');
+    await addColumnIfMissing('crm_tickets', 'resolved_at',
+        'ALTER TABLE crm_tickets ADD COLUMN resolved_at DATETIME NULL');
+    await addColumnIfMissing('crm_tickets', 'sla_response_breached',
+        'ALTER TABLE crm_tickets ADD COLUMN sla_response_breached TINYINT(1) DEFAULT 0');
+    await addColumnIfMissing('crm_tickets', 'sla_resolve_breached',
+        'ALTER TABLE crm_tickets ADD COLUMN sla_resolve_breached TINYINT(1) DEFAULT 0');
+    try {
+        const slaSeeds = [
+            ['Urgent', 15, 240], ['High', 60, 480], ['Medium', 240, 1440], ['Low', 480, 4320],
+        ];
+        for (const s of slaSeeds) {
+            await pool.execute('INSERT IGNORE INTO crm_sla_policies (priority, response_min, resolve_min, is_active) VALUES (?, ?, ?, 1)', s);
+        }
+    } catch (e) { console.warn('crm_sla_policies seed: ' + e.message); }
     // seeds, only into empty tables (same lists the old ensure used)
     try {
         const [rows] = await pool.execute('SELECT COUNT(*) AS c FROM crm_dispositions');
@@ -323,6 +346,55 @@ async function findOrCreateCustomer(opts) {
     return { id, created: true };
 }
 
+//---------------------------------------------------------------------------
+// SLA (Ticketing T2). Policies are per priority: a first-response target
+// and a resolution target, in minutes, counted from the ticket's creation
+// in plain calendar time. A leg is 'met' once its stamp exists, 'breached'
+// once its deadline passed without the stamp (or its breach flag was set
+// by the sweep), 'risk' when less than a quarter of the target remains.
+//---------------------------------------------------------------------------
+
+let slaCache = { at: 0, map: null };
+async function slaPolicies() {
+    if (slaCache.map && Date.now() - slaCache.at < 60000) return slaCache.map;
+    const map = {};
+    try {
+        const [rows] = await pool.execute(
+            'SELECT priority, response_min, resolve_min FROM crm_sla_policies WHERE is_active = 1');
+        for (const r of rows) map[r.priority] = { response_min: r.response_min, resolve_min: r.resolve_min };
+    } catch (e) { /* a fallback db without the table yet: no SLA */ }
+    slaCache = { at: Date.now(), map };
+    return map;
+}
+function invalidateSlaCache() { slaCache = { at: 0, map: null }; }
+
+function slaLeg(createdMs, targetMin, doneAt, breachedFlag, nowMs) {
+    const due = createdMs + targetMin * 60000;
+    const dueIso = new Date(due).toISOString();
+    if (doneAt) return { state: 'met', due_at: dueIso, remaining_min: null };
+    const remaining = Math.round((due - nowMs) / 60000);
+    if (breachedFlag || remaining < 0) return { state: 'breached', due_at: dueIso, remaining_min: remaining };
+    if (remaining <= Math.max(1, Math.round(targetMin * 0.25))) return { state: 'risk', due_at: dueIso, remaining_min: remaining };
+    return { state: 'ok', due_at: dueIso, remaining_min: remaining };
+}
+
+function slaStateFor(t, policies, nowMs) {
+    const pol = policies ? policies[t.priority] : null;
+    if (!pol || !t.created_at) return null;
+    const createdMs = new Date(String(t.created_at).replace(' ', 'T')).getTime();
+    if (!Number.isFinite(createdMs)) return null;
+    const now = nowMs || Date.now();
+    const closed = String(t.status) === 'Closed';
+    const response = slaLeg(createdMs, pol.response_min, t.first_response_at, t.sla_response_breached, now);
+    let resolve = slaLeg(createdMs, pol.resolve_min, t.resolved_at, t.sla_resolve_breached, now);
+    if (closed && !t.resolved_at) resolve = { state: 'met', due_at: resolve.due_at, remaining_min: null };
+    const rank = (s) => (s === 'breached' ? 0 : s === 'risk' ? 1 : s === 'ok' ? 2 : 3);
+    return {
+        response, resolve,
+        severity: Math.min(rank(response.state), rank(resolve.state)),
+    };
+}
+
 module.exports = {
     pool,
     dedicated,
@@ -331,4 +403,7 @@ module.exports = {
     ensureSchema,
     timeline,
     findOrCreateCustomer,
+    slaPolicies,
+    slaStateFor,
+    invalidateSlaCache,
 };

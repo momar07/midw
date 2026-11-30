@@ -1074,15 +1074,150 @@ app.get('/api/crm/tickets', async (req, res) => {
         else if (owner === 'unassigned') { where.push('(t.assigned_agent_id IS NULL OR t.assigned_agent_id = 0)'); }
         if (status && status !== 'all') { where.push('t.status = ?'); vals.push(status); }
         if (priority && priority !== 'all') { where.push('t.priority = ?'); vals.push(priority); }
+        const source = String(req.query.source || '').trim();
+        if (source === 'whatsapp') { where.push("t.source = 'whatsapp'"); }
+        else if (source === 'call') { where.push("t.source = 'call'"); }
+        else if (source === 'manual') { where.push("(t.source IS NULL OR t.source = 'manual')"); }
+        if (String(req.query.overdue || '') === '1') { where.push("t.due_at IS NOT NULL AND t.due_at < NOW() AND t.status <> 'Closed'"); }
         if (q) { where.push('(t.ticket_number LIKE ? OR t.subject LIKE ? OR c.full_name LIKE ? OR c.primary_phone LIKE ?)'); const like='%'+q+'%'; vals.push(like,like,like,like); }
         const whereSql = where.length ? (' WHERE ' + where.join(' AND ')) : '';
+        const selectSql = 'SELECT t.*, c.full_name AS customer_name, c.primary_phone AS customer_phone, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext, ca.username AS created_by_agent_name '
+            + 'FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id LEFT JOIN asterisk.cc_agents a ON a.id=t.assigned_agent_id LEFT JOIN asterisk.cc_agents ca ON ca.id=t.created_by_agent_id';
+        const policies = await crmdb.slaPolicies();
+        const slaFilter = String(req.query.sla || '').trim();
+        if (slaFilter || String(req.query.sort || '') === 'sla') {
+            // the workspace view: SLA severity is computed, so filter and
+            // sort in memory over a bounded window (ticket volumes here are
+            // small); worst SLA first, then the oldest ticket.
+            const [allRows] = await crmdb.pool.execute(selectSql + whereSql + ' ORDER BY t.created_at ASC LIMIT 300', vals);
+            let enriched = allRows.map(t => Object.assign({}, t, { sla: crmdb.slaStateFor(t, policies) }));
+            if (slaFilter === 'breached') enriched = enriched.filter(t => t.sla && t.sla.severity === 0);
+            else if (slaFilter === 'risk') enriched = enriched.filter(t => t.sla && t.sla.severity === 1);
+            enriched.sort((a, b) => ((a.sla ? a.sla.severity : 3) - (b.sla ? b.sla.severity : 3)) || (a.id - b.id));
+            return res.json({ rows: enriched.slice(offset, offset + limit), total: enriched.length, page, limit });
+        }
         const [countRows] = await crmdb.pool.execute('SELECT COUNT(*) AS total FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id' + whereSql, vals);
         const [rows] = await crmdb.pool.execute(
-            'SELECT t.*, c.full_name AS customer_name, c.primary_phone AS customer_phone, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext, ca.username AS created_by_agent_name '
-            + 'FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id LEFT JOIN asterisk.cc_agents a ON a.id=t.assigned_agent_id LEFT JOIN asterisk.cc_agents ca ON ca.id=t.created_by_agent_id'
-            + whereSql + ' ORDER BY t.updated_at DESC, t.id DESC LIMIT ? OFFSET ?', vals.concat([limit, offset])
+            selectSql + whereSql + ' ORDER BY t.updated_at DESC, t.id DESC LIMIT ? OFFSET ?', vals.concat([limit, offset])
         );
+        for (const t of rows) t.sla = crmdb.slaStateFor(t, policies);
         res.json({ rows, total: countRows[0].total, page, limit });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Ticketing T1/T2: workspace stats, bulk actions, claim, SLA policies.
+app.get('/api/crm/tickets/stats', async (req, res) => {
+    try {
+        const policies = await crmdb.slaPolicies();
+        const [rows] = await crmdb.pool.execute(
+            'SELECT id, priority, status, created_at, first_response_at, resolved_at, sla_response_breached, sla_resolve_breached, assigned_agent_id, due_at '
+            + "FROM crm_tickets WHERE status <> 'Closed'");
+        let unassigned = 0, breached = 0, risk = 0, overdue = 0;
+        const nowMs = Date.now();
+        for (const t of rows) {
+            if (!t.assigned_agent_id) unassigned++;
+            const sla = crmdb.slaStateFor(t, policies, nowMs);
+            if (sla && sla.severity === 0) breached++;
+            else if (sla && sla.severity === 1) risk++;
+            if (t.due_at && new Date(String(t.due_at).replace(' ', 'T')).getTime() < nowMs) overdue++;
+        }
+        res.json({ ok: true, stats: { open: rows.length, unassigned, breached, risk, overdue } });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/crm/tickets/bulk', async (req, res) => {
+    try {
+        const b = req.body || {};
+        const ids = (Array.isArray(b.ids) ? b.ids : []).map(x => parseInt(x, 10)).filter(Number.isFinite).slice(0, 100);
+        if (!ids.length) return res.status(400).json({ error: 'ids required' });
+        const action = String(b.action || '');
+        const by = (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null;
+        let changed = 0;
+        for (const id of ids) {
+            const [cur] = await crmdb.pool.execute('SELECT * FROM crm_tickets WHERE id = ? LIMIT 1', [id]);
+            if (!cur.length) continue;
+            const t = cur[0];
+            if (action === 'assign') {
+                const to = (b.value === null || b.value === '' || b.value === undefined) ? null : (parseInt(b.value, 10) || null);
+                if (String(t.assigned_agent_id || '') === String(to || '')) continue;
+                await crmdb.pool.execute('UPDATE crm_tickets SET assigned_agent_id = ? WHERE id = ?', [to, id]);
+                await crmdb.pool.execute('INSERT INTO crm_ticket_logs (ticket_id, action_type, from_agent_id, to_agent_id, old_status, new_status, note) VALUES (?,?,?,?,?,?,?)',
+                    [id, 'assign', t.assigned_agent_id || null, to, t.status, t.status, 'Bulk assign']);
+                if (to) await crmNotifyTicketAssigned(id, to, { action: 'assign' });
+                changed++;
+            } else if (action === 'status') {
+                const st = ['Open', 'In Progress', 'Waiting Customer', 'Escalated', 'Closed'].indexOf(String(b.value)) !== -1 ? String(b.value) : null;
+                if (!st || st === t.status) continue;
+                await crmdb.pool.execute('UPDATE crm_tickets SET status = ? WHERE id = ?', [st, id]);
+                await crmdb.pool.execute('INSERT INTO crm_ticket_logs (ticket_id, action_type, from_agent_id, to_agent_id, old_status, new_status, note) VALUES (?,?,?,?,?,?,?)',
+                    [id, 'status_change', by, t.assigned_agent_id || null, t.status, st, 'Bulk status']);
+                await crmdb.pool.execute('UPDATE crm_tickets SET first_response_at = NOW() WHERE id = ? AND first_response_at IS NULL', [id]);
+                if (st === 'Closed') await crmdb.pool.execute('UPDATE crm_tickets SET resolved_at = NOW() WHERE id = ?', [id]);
+                else if (t.status === 'Closed') await crmdb.pool.execute('UPDATE crm_tickets SET resolved_at = NULL WHERE id = ?', [id]);
+                changed++;
+            } else if (action === 'priority') {
+                const pr = ['Low', 'Medium', 'High', 'Urgent'].indexOf(String(b.value)) !== -1 ? String(b.value) : null;
+                if (!pr || pr === t.priority) continue;
+                await crmdb.pool.execute('UPDATE crm_tickets SET priority = ? WHERE id = ?', [pr, id]);
+                await crmdb.pool.execute('INSERT INTO crm_ticket_logs (ticket_id, action_type, from_agent_id, to_agent_id, old_status, new_status, note) VALUES (?,?,?,?,?,?,?)',
+                    [id, 'priority_change', by, t.assigned_agent_id || null, t.status, t.status, 'Priority → ' + pr]);
+                changed++;
+            }
+        }
+        res.json({ ok: true, changed });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/crm/tickets/:id/claim', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
+        const me = (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null;
+        if (!me) return res.status(400).json({ error: 'no agent identity on this session' });
+        const [cur] = await crmdb.pool.execute('SELECT * FROM crm_tickets WHERE id = ? LIMIT 1', [id]);
+        if (!cur.length) return res.status(404).json({ error: 'not found' });
+        const t = cur[0];
+        if (String(t.assigned_agent_id || '') !== String(me)) {
+            await crmdb.pool.execute('UPDATE crm_tickets SET assigned_agent_id = ? WHERE id = ?', [me, id]);
+            await crmdb.pool.execute('INSERT INTO crm_ticket_logs (ticket_id, action_type, from_agent_id, to_agent_id, old_status, new_status, note) VALUES (?,?,?,?,?,?,?)',
+                [id, 'claim', t.assigned_agent_id || null, me, t.status, t.status, 'Claimed']);
+            await crmdb.pool.execute('UPDATE crm_tickets SET first_response_at = NOW() WHERE id = ? AND first_response_at IS NULL', [id]);
+            await crmdb.timeline({
+                customer_id: t.customer_id, kind: 'ticket',
+                title: 'Ticket ' + (t.ticket_number || ('#' + id)) + ' claimed by an agent',
+                ref_type: 'ticket', ref_id: id, actor_agent_id: me,
+            });
+        }
+        const [rows] = await crmdb.pool.execute('SELECT t.*, c.full_name AS customer_name, c.primary_phone AS customer_phone, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id LEFT JOIN asterisk.cc_agents a ON a.id=t.assigned_agent_id WHERE t.id=? LIMIT 1', [id]);
+        res.json({ ok: true, ticket: rows[0] || null });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/crm/sla-policies', async (req, res) => {
+    try {
+        const [rows] = await crmdb.pool.execute('SELECT priority, response_min, resolve_min, is_active FROM crm_sla_policies ORDER BY response_min');
+        res.json({ ok: true, policies: rows });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.put('/api/crm/sla-policies', async (req, res) => {
+    try {
+        if (req.crmAuth && req.crmAuth.role === 'agent') return res.status(403).json({ error: 'supervisors only' });
+        const list = (req.body && Array.isArray(req.body.policies)) ? req.body.policies : [];
+        let saved = 0;
+        for (const p of list) {
+            const pr = ['Low', 'Medium', 'High', 'Urgent'].indexOf(String(p.priority)) !== -1 ? String(p.priority) : null;
+            const resp = parseInt(p.response_min, 10);
+            const res2 = parseInt(p.resolve_min, 10);
+            if (!pr || !Number.isFinite(resp) || !Number.isFinite(res2) || resp <= 0 || res2 <= 0) continue;
+            await crmdb.pool.execute(
+                'INSERT INTO crm_sla_policies (priority, response_min, resolve_min, is_active) VALUES (?, ?, ?, 1) '
+                + 'ON DUPLICATE KEY UPDATE response_min = VALUES(response_min), resolve_min = VALUES(resolve_min), is_active = 1',
+                [pr, resp, res2]);
+            saved++;
+        }
+        crmdb.invalidateSlaCache();
+        res.json({ ok: true, saved });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -1164,6 +1299,13 @@ app.patch('/api/crm/tickets/:id', async (req, res) => {
                 actor_agent_id: by,
             });
         }
+        // SLA stamps: any agent action on the ticket counts as the first
+        // response; closing stamps the resolution, reopening clears it.
+        try {
+            await crmdb.pool.execute('UPDATE crm_tickets SET first_response_at = NOW() WHERE id = ? AND first_response_at IS NULL', [id]);
+            if (newStatus === 'Closed') await crmdb.pool.execute('UPDATE crm_tickets SET resolved_at = NOW() WHERE id = ?', [id]);
+            else if (cur.status === 'Closed') await crmdb.pool.execute('UPDATE crm_tickets SET resolved_at = NULL WHERE id = ?', [id]);
+        } catch (_) { /* SLA stamps never block the update */ }
         const [rows] = await crmdb.pool.execute('SELECT t.*, c.full_name AS customer_name, c.primary_phone AS customer_phone, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id LEFT JOIN asterisk.cc_agents a ON a.id=t.assigned_agent_id WHERE t.id=? LIMIT 1', [id]);
         res.json({ ok:true, ticket: rows[0] || null });
     } catch (e) { res.status(500).json({ error: e.message }); }
@@ -1188,6 +1330,7 @@ app.post('/api/crm/tickets/:id/transfer', async (req, res) => {
         await crmdb.pool.execute('UPDATE crm_tickets SET ' + fields.join(', ') + ' WHERE id=?', vals);
         await crmdb.pool.execute('INSERT INTO crm_ticket_logs (ticket_id, action_type, from_agent_id, to_agent_id, old_status, new_status, note) VALUES (?,?,?,?,?,?,?)',
             [id, 'transfer', fromAgentId, toAgentId, cur.status, newStatus, b.note ? String(b.note) : 'Transferred']);
+        try { await crmdb.pool.execute('UPDATE crm_tickets SET first_response_at = NOW() WHERE id = ? AND first_response_at IS NULL', [id]); } catch (_) {}
         await crmNotifyTicketAssigned(id, toAgentId, { action: 'transfer', from_agent_id: fromAgentId, note: b.note || '' });
         await crmdb.timeline({
             customer_id: cur.customer_id, kind: 'ticket',
@@ -4344,6 +4487,71 @@ if (db.ensureIssabelUsernameColumn) db.ensureIssabelUsernameColumn().catch((e) =
 if (db.ensureIssabelUserIdColumn) db.ensureIssabelUserIdColumn().catch((e) => console.error('issabel_user_id init failed: ' + e.message));
 if (db.ensureAgentNameColumn) db.ensureAgentNameColumn().catch((e) => console.error('agent_name init failed: ' + e.message));
 crmdb.ensureSchema().catch((e) => console.error('crm tables init failed: ' + e.message));
+
+// Ticketing T2: the SLA sweep. Every minute it stamps newly breached
+// tickets (once — the flags are the memory), tells the supervisors and the
+// assignee over the live socket, and leaves a mark on the customer's
+// timeline. The default breach action is notify-only, per the plan.
+function broadcastCrmSlaBreach(ticket, breach) {
+    if (!adminSessions || !adminSessions.size) return;
+    const msg = JSON.stringify({
+        type: 'crm_sla_breach', breach,
+        ticket: {
+            id: ticket.id, ticket_number: ticket.ticket_number, subject: ticket.subject,
+            customer_name: ticket.customer_name || '', priority: ticket.priority,
+            assigned_agent_id: ticket.assigned_agent_id || null,
+        },
+        time: now(),
+    });
+    for (const entry of adminSessions) {
+        if (!entry.ws || entry.ws.readyState !== 1) continue;
+        const isAdmin = entry.isAdmin || entry.role === 'admin';
+        const isAssignee = ticket.assigned_agent_id && entry.agent_id
+            && String(entry.agent_id) === String(ticket.assigned_agent_id);
+        if (isAdmin || isAssignee) { try { entry.ws.send(msg); } catch (e) {} }
+    }
+}
+
+let crmSlaSweepBusy = false;
+async function crmSlaSweep() {
+    if (crmSlaSweepBusy) return;
+    crmSlaSweepBusy = true;
+    try {
+        const policies = await crmdb.slaPolicies();
+        if (!Object.keys(policies).length) return;
+        const [rows] = await crmdb.pool.execute(
+            'SELECT t.id, t.ticket_number, t.subject, t.priority, t.status, t.customer_id, t.created_at, t.first_response_at, t.resolved_at, t.sla_response_breached, t.sla_resolve_breached, t.assigned_agent_id, c.full_name AS customer_name '
+            + "FROM crm_tickets t LEFT JOIN crm_customers c ON c.id = t.customer_id WHERE t.status <> 'Closed'");
+        const nowMs = Date.now();
+        for (const t of rows) {
+            const sla = crmdb.slaStateFor(t, policies, nowMs);
+            if (!sla) continue;
+            if (sla.response.state === 'breached' && !t.sla_response_breached) {
+                await crmdb.pool.execute('UPDATE crm_tickets SET sla_response_breached = 1 WHERE id = ?', [t.id]);
+                broadcastCrmSlaBreach(t, 'response');
+                await crmdb.timeline({
+                    customer_id: t.customer_id, kind: 'ticket',
+                    title: 'SLA breached · first response · ' + (t.ticket_number || ('#' + t.id)),
+                    ref_type: 'ticket', ref_id: t.id,
+                });
+            }
+            if (sla.resolve.state === 'breached' && !t.sla_resolve_breached) {
+                await crmdb.pool.execute('UPDATE crm_tickets SET sla_resolve_breached = 1 WHERE id = ?', [t.id]);
+                broadcastCrmSlaBreach(t, 'resolve');
+                await crmdb.timeline({
+                    customer_id: t.customer_id, kind: 'ticket',
+                    title: 'SLA breached · resolution · ' + (t.ticket_number || ('#' + t.id)),
+                    ref_type: 'ticket', ref_id: t.id,
+                });
+            }
+        }
+    } catch (e) {
+        console.warn('crm sla sweep: ' + e.message);
+    } finally {
+        crmSlaSweepBusy = false;
+    }
+}
+setInterval(() => { crmSlaSweep().catch(() => {}); }, 60000);
 db.ensureProvisioningTables().catch((e) => console.error('provisioning tables init failed: ' + e.message));
 if (db.ensureDailyKpiSlColumns) db.ensureDailyKpiSlColumns().catch((e) => console.error('daily kpi sl init failed: ' + e.message));
 db.ensureCallRatingsTable().catch((e) => console.error('call ratings init failed: ' + e.message));

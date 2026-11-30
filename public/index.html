@@ -684,15 +684,31 @@
         <div class="d-flex flex-wrap gap-2 align-items-center">
           <select class="form-select form-select-sm" id="crm-q-owner" style="width:auto"><option value="mine">My tickets</option><option value="all">All tickets</option><option value="unassigned">Unassigned</option></select>
           <select class="form-select form-select-sm" id="crm-q-status" style="width:auto"><option value="openish">Open/Active</option><option value="all">All statuses</option><option>Open</option><option>In Progress</option><option>Waiting Customer</option><option>Escalated</option><option>Closed</option></select>
+          <select class="form-select form-select-sm" id="crm-q-priority" style="width:auto"><option value="">All priorities</option><option>Urgent</option><option>High</option><option>Medium</option><option>Low</option></select>
+          <select class="form-select form-select-sm" id="crm-q-source" style="width:auto"><option value="">All sources</option><option value="manual">Manual</option><option value="whatsapp">WhatsApp</option><option value="call">Call</option></select>
+          <select class="form-select form-select-sm" id="crm-q-sla" style="width:auto"><option value="">SLA: all</option><option value="breached">SLA breached</option><option value="risk">SLA at risk</option><option value="overdue">Overdue (due date)</option></select>
           <input type="search" class="form-control form-control-sm" id="crm-q-search" placeholder="Search ticket/customer/phone" style="width:240px">
           <button class="btn btn-sm btn-outline-secondary" id="crm-q-refresh" type="button">Refresh</button>
         </div>
       </div>
+      <div class="card-body py-2 border-bottom d-flex flex-wrap align-items-center gap-2">
+        <span id="crm-q-stats" class="d-flex flex-wrap gap-1"></span>
+        <span class="flex-grow-1"></span>
+        <span class="small text-muted" id="crm-q-bulk-count">0 selected</span>
+        <select class="form-select form-select-sm" id="crm-q-bulk-agent" style="width:auto"><option value="">Assign to…</option></select>
+        <select class="form-select form-select-sm" id="crm-q-bulk-status" style="width:auto"><option value="">Set status…</option><option>Open</option><option>In Progress</option><option>Waiting Customer</option><option>Escalated</option><option>Closed</option></select>
+        <select class="form-select form-select-sm" id="crm-q-bulk-priority" style="width:auto"><option value="">Set priority…</option><option>Urgent</option><option>High</option><option>Medium</option><option>Low</option></select>
+        <button class="btn btn-sm btn-primary" id="crm-q-bulk-apply" type="button">Apply</button>
+      </div>
+      <details class="px-3 py-1 border-bottom" id="crm-q-sla-editor-wrap">
+        <summary class="small fw-semibold" style="cursor:pointer">SLA targets — first response / resolution, in minutes</summary>
+        <div id="crm-q-sla-editor" class="d-flex flex-wrap gap-3 align-items-end py-2"></div>
+      </details>
       <div class="card-body p-0">
-        <div class="table-responsive" style="max-height:calc(100vh - 220px);overflow:auto">
+        <div class="table-responsive" style="max-height:calc(100vh - 260px);overflow:auto">
           <table class="table table-hover align-middle mb-0">
-            <thead class="table-light"><tr><th>Ticket</th><th>Customer</th><th>Subject</th><th>Priority</th><th>Status</th><th>Assignee</th><th>Due</th><th>Actions</th></tr></thead>
-            <tbody id="crm-q-rows"><tr><td colspan="8" class="text-center text-muted py-4">No tickets</td></tr></tbody>
+            <thead class="table-light"><tr><th style="width:30px"><input type="checkbox" id="crm-q-check-all"></th><th>Ticket</th><th>Customer</th><th>Subject</th><th>Priority</th><th>Status</th><th>Assignee</th><th>SLA</th><th>Due</th><th>Actions</th></tr></thead>
+            <tbody id="crm-q-rows"><tr><td colspan="10" class="text-center text-muted py-4">No tickets</td></tr></tbody>
           </table>
         </div>
       </div>
@@ -2380,6 +2396,7 @@ function openSocket() {
       let msg={}; try{msg=JSON.parse(event.data);}catch(e){return;}
       if (msg.event === 'supervisor_update') { if (authMode !== 'agent') applyState(msg.agents||[], msg.queues, msg.kpis); }
       else if (msg.type === 'crm_ticket_assigned') handleCrmTicketAssigned(msg);
+      else if (msg.type === 'crm_sla_breach') handleCrmSlaBreach(msg);
     };
     socket.onclose = function () { wsConnected = false; socket = null; if (!token() && !issabelSso) { setStatus('unauthorized','text-danger'); return; } scheduleReconnect(); };
     socket.onerror = function () { /* close handler handles retry/status */ };
@@ -3377,6 +3394,12 @@ async function confirmCrmTransfer() {
 
 async function initCrmTicketsQueueView() {
   await loadCrmAgentsForSelects();
+  const bulkSel = el('crm-q-bulk-agent');
+  if (bulkSel && bulkSel.options.length <= 1 && Array.isArray(crmAgentsList)) {
+    bulkSel.innerHTML = '<option value="">Assign to…</option><option value="0">Unassign</option>' + crmAgentsList.map(a =>
+      '<option value="' + a.id + '">' + escapeHtml(a.agent_name || a.username || ('#' + a.id)) + '</option>').join('');
+  }
+  loadCrmSlaEditor();
   await loadTicketsQueue();
 }
 
@@ -3384,33 +3407,140 @@ async function loadTicketsQueue() {
   const owner = (el('crm-q-owner') && el('crm-q-owner').value) || (authMode === 'agent' ? 'mine' : 'all');
   const statusSel = (el('crm-q-status') && el('crm-q-status').value) || 'openish';
   const q = (el('crm-q-search') && el('crm-q-search').value || '').trim();
-  const qs = new URLSearchParams({ owner, limit: '100' });
+  const qs = new URLSearchParams({ owner, limit: '100', sort: 'sla' });
   if (q) qs.set('q', q);
   if (statusSel && statusSel !== 'openish' && statusSel !== 'all') qs.set('status', statusSel);
+  const pr = el('crm-q-priority') && el('crm-q-priority').value;
+  if (pr) qs.set('priority', pr);
+  const src = el('crm-q-source') && el('crm-q-source').value;
+  if (src) qs.set('source', src);
+  const slaSel = el('crm-q-sla') && el('crm-q-sla').value;
+  if (slaSel === 'breached' || slaSel === 'risk') qs.set('sla', slaSel);
+  if (slaSel === 'overdue') qs.set('overdue', '1');
   const data = await apiJson('api/crm/tickets?' + qs.toString()).catch(()=>({rows:[]}));
   let rows = data.rows || [];
   if (statusSel === 'openish') rows = rows.filter(t => String(t.status||'') !== 'Closed');
   crmQueueTickets = rows;
   renderTicketsQueue(rows);
+  crmQUpdateBulkCount();
+  loadCrmQueueStats();
+}
+
+async function loadCrmQueueStats() {
+  const slot = el('crm-q-stats');
+  if (!slot) return;
+  const data = await apiJson('api/crm/tickets/stats').catch(()=>null);
+  if (!data || !data.stats) return;
+  const s = data.stats;
+  const chip = (label, val, cls) => '<span class="badge ' + cls + '">' + label + ': ' + val + '</span>';
+  slot.innerHTML = chip('Open', s.open, 'bg-primary')
+    + chip('Unassigned', s.unassigned, s.unassigned ? 'bg-dark' : 'bg-secondary')
+    + chip('SLA breached', s.breached, s.breached ? 'bg-danger' : 'bg-secondary')
+    + chip('SLA at risk', s.risk, s.risk ? 'bg-warning text-dark' : 'bg-secondary')
+    + chip('Overdue', s.overdue, s.overdue ? 'bg-danger' : 'bg-secondary');
+}
+
+function crmSlaRemain(m) {
+  if (m == null) return '';
+  const a = Math.abs(m);
+  const s = a >= 60 ? (Math.floor(a / 60) + 'h ' + (a % 60) + 'm') : (a + 'm');
+  return m < 0 ? ('over ' + s) : (s + ' left');
+}
+function crmSlaBadge(leg, label) {
+  if (!leg) return '';
+  const cls = leg.state === 'breached' ? 'bg-danger' : leg.state === 'risk' ? 'bg-warning text-dark' : leg.state === 'met' ? 'bg-secondary' : 'bg-success';
+  const txt = leg.state === 'met' ? '✓' : crmSlaRemain(leg.remaining_min);
+  return '<span class="badge ' + cls + '" title="' + label + ' SLA">' + label + ' ' + txt + '</span>';
 }
 
 function renderTicketsQueue(rows) {
   const tbody = el('crm-q-rows');
   if (!tbody) return;
-  if (!rows || !rows.length) { tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted py-4">No tickets</td></tr>'; return; }
+  if (el('crm-q-check-all')) el('crm-q-check-all').checked = false;
+  crmQUpdateBulkCount();
+  if (!rows || !rows.length) { tbody.innerHTML = '<tr><td colspan="10" class="text-center text-muted py-4">No tickets</td></tr>'; return; }
+  const myId = (authMode === 'agent' && currentAgent && currentAgent.id) ? String(currentAgent.id) : '';
   tbody.innerHTML = rows.map(t => {
     const due = t.due_at ? crmFmtDate(t.due_at) : '—';
+    const sla = t.sla ? (crmSlaBadge(t.sla.response, 'Resp') + ' ' + crmSlaBadge(t.sla.resolve, 'Resolve')) : '<span class="text-muted small">—</span>';
+    const claim = (myId && String(t.assigned_agent_id || '') !== myId)
+      ? '<button class="btn btn-sm btn-outline-success me-1" onclick="crmQClaim(' + t.id + ')">Claim</button>' : '';
     return '<tr class="'+dueClass(t.due_at)+'">'
+      + '<td><input type="checkbox" class="crm-q-check" value="' + t.id + '" onchange="crmQUpdateBulkCount()"></td>'
       + '<td class="mono">'+escapeHtml(t.ticket_number||('#'+t.id))+'</td>'
       + '<td><a href="#" onclick="event.preventDefault();openTicketCustomer('+t.customer_id+','+t.id+')">'+escapeHtml(t.customer_name||'')+'</a><div class="small text-muted mono">'+escapeHtml(t.customer_phone||'')+'</div></td>'
-      + '<td>'+escapeHtml(t.subject||'')+'</td>'
+      + '<td>'+escapeHtml(t.subject||'')+(t.source === 'whatsapp' ? ' <span class="badge bg-success">WhatsApp</span>' : '')+'</td>'
       + '<td><span class="badge bg-light text-dark border">'+escapeHtml(t.priority||'')+'</span></td>'
       + '<td><span class="badge crm-status-badge">'+escapeHtml(t.status||'')+'</span></td>'
       + '<td>'+escapeHtml(t.assigned_agent_name||'Unassigned')+'</td>'
+      + '<td class="text-nowrap">' + sla + '</td>'
       + '<td class="small">'+escapeHtml(due)+'</td>'
-      + '<td class="text-nowrap"><button class="btn btn-sm btn-outline-primary me-1" onclick="openTransferModal('+t.id+')">Transfer</button><button class="btn btn-sm btn-outline-secondary" onclick="openTicketCustomer('+t.customer_id+','+t.id+')">Open</button></td>'
+      + '<td class="text-nowrap">' + claim + '<button class="btn btn-sm btn-outline-primary me-1" onclick="openTransferModal('+t.id+')">Transfer</button><button class="btn btn-sm btn-outline-secondary" onclick="openTicketCustomer('+t.customer_id+','+t.id+')">Open</button></td>'
       + '</tr>';
   }).join('');
+}
+
+function crmQSelectedIds() {
+  return Array.from(document.querySelectorAll('.crm-q-check:checked')).map(c => parseInt(c.value, 10)).filter(Number.isFinite);
+}
+function crmQUpdateBulkCount() {
+  const n = crmQSelectedIds().length;
+  if (el('crm-q-bulk-count')) el('crm-q-bulk-count').textContent = n + ' selected';
+}
+async function crmQClaim(id) {
+  const r = await apiJson('api/crm/tickets/' + id + '/claim', { method: 'POST', body: '{}' }).catch(()=>null);
+  if (r && r.error) { showCrmToast('Claim failed', r.error); return; }
+  showCrmToast('Ticket claimed', 'The ticket is yours now.');
+  loadTicketsQueue();
+}
+async function crmQBulkApply() {
+  const ids = crmQSelectedIds();
+  if (!ids.length) { showCrmToast('Bulk action', 'Select at least one ticket first.'); return; }
+  const jobs = [];
+  const agent = el('crm-q-bulk-agent') && el('crm-q-bulk-agent').value;
+  const status = el('crm-q-bulk-status') && el('crm-q-bulk-status').value;
+  const priority = el('crm-q-bulk-priority') && el('crm-q-bulk-priority').value;
+  if (agent !== '' && agent != null) jobs.push({ action: 'assign', value: agent === '0' ? null : parseInt(agent, 10) });
+  if (status) jobs.push({ action: 'status', value: status });
+  if (priority) jobs.push({ action: 'priority', value: priority });
+  if (!jobs.length) { showCrmToast('Bulk action', 'Choose an assignment, a status or a priority to apply.'); return; }
+  let changed = 0;
+  for (const j of jobs) {
+    const r = await apiJson('api/crm/tickets/bulk', { method: 'POST', body: JSON.stringify({ ids, action: j.action, value: j.value }) }).catch(()=>null);
+    if (r && r.changed) changed += r.changed;
+  }
+  showCrmToast('Bulk action done', changed + ' change(s) applied to ' + ids.length + ' ticket(s).');
+  if (el('crm-q-bulk-agent')) el('crm-q-bulk-agent').value = '';
+  if (el('crm-q-bulk-status')) el('crm-q-bulk-status').value = '';
+  if (el('crm-q-bulk-priority')) el('crm-q-bulk-priority').value = '';
+  loadTicketsQueue();
+}
+async function loadCrmSlaEditor() {
+  const box = el('crm-q-sla-editor');
+  if (!box) return;
+  if (authMode === 'agent') { const w = el('crm-q-sla-editor-wrap'); if (w) w.style.display = 'none'; return; }
+  const data = await apiJson('api/crm/sla-policies').catch(()=>null);
+  const pols = (data && data.policies) || [];
+  if (!pols.length) { box.innerHTML = '<span class="small text-muted">No SLA policies.</span>'; return; }
+  box.innerHTML = pols.map(p =>
+    '<label class="small">' + escapeHtml(p.priority) + ' response<br><input type="number" min="1" class="form-control form-control-sm" style="width:110px" id="crm-sla-resp-' + p.priority + '" value="' + p.response_min + '"></label>'
+    + '<label class="small">' + escapeHtml(p.priority) + ' resolve<br><input type="number" min="1" class="form-control form-control-sm" style="width:110px" id="crm-sla-res-' + p.priority + '" value="' + p.resolve_min + '"></label>'
+  ).join('') + '<button type="button" class="btn btn-sm btn-primary" onclick="crmQSaveSla()">Save targets</button>';
+}
+async function crmQSaveSla() {
+  const policies = ['Urgent', 'High', 'Medium', 'Low'].map(pr => ({
+    priority: pr,
+    response_min: parseInt((el('crm-sla-resp-' + pr) || {}).value, 10),
+    resolve_min: parseInt((el('crm-sla-res-' + pr) || {}).value, 10),
+  })).filter(p => Number.isFinite(p.response_min) && Number.isFinite(p.resolve_min));
+  const r = await apiJson('api/crm/sla-policies', { method: 'PUT', body: JSON.stringify({ policies }) }).catch(()=>null);
+  if (r && r.ok) { showCrmToast('SLA targets saved', r.saved + ' policy(ies) updated.'); loadTicketsQueue(); }
+  else showCrmToast('SLA save failed', (r && r.error) || 'Unknown error');
+}
+function handleCrmSlaBreach(msg) {
+  const t = (msg && msg.ticket) || {};
+  showCrmToast('SLA breached', (t.ticket_number || 'Ticket') + ' · ' + (msg.breach === 'resolve' ? 'resolution' : 'first response') + ' · ' + (t.subject || '') + (t.customer_name ? (' · ' + t.customer_name) : ''));
+  if ((location.hash||'').indexOf('crm-tickets') !== -1) loadTicketsQueue();
 }
 
 async function openTicketCustomer(customerId, ticketId) {
@@ -3490,7 +3620,12 @@ function initCrmUiHandlers() {
   if (el('crm-q-refresh')) el('crm-q-refresh').addEventListener('click', loadTicketsQueue);
   if (el('crm-q-owner')) el('crm-q-owner').addEventListener('change', loadTicketsQueue);
   if (el('crm-q-status')) el('crm-q-status').addEventListener('change', loadTicketsQueue);
+  if (el('crm-q-priority')) el('crm-q-priority').addEventListener('change', loadTicketsQueue);
+  if (el('crm-q-source')) el('crm-q-source').addEventListener('change', loadTicketsQueue);
+  if (el('crm-q-sla')) el('crm-q-sla').addEventListener('change', loadTicketsQueue);
   if (el('crm-q-search')) el('crm-q-search').addEventListener('input', function(){ clearTimeout(window.__crmQTimer); window.__crmQTimer = setTimeout(loadTicketsQueue, 300); });
+  if (el('crm-q-bulk-apply')) el('crm-q-bulk-apply').addEventListener('click', crmQBulkApply);
+  if (el('crm-q-check-all')) el('crm-q-check-all').addEventListener('change', function(){ document.querySelectorAll('.crm-q-check').forEach(c => { c.checked = el('crm-q-check-all').checked; }); crmQUpdateBulkCount(); });
 }
 
 el('agent-save').addEventListener('click', saveAgent);
