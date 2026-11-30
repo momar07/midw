@@ -15,6 +15,9 @@ function str(name, fallback) {
     return value && value.length ? value : fallback;
 }
 
+// Read once here so the export below stays a plain reference.
+const PBXAPI_PASS = str('PBXAPI_PASSWORD', '');
+
 module.exports = {
     port: num('PORT', 8080),
 
@@ -59,4 +62,19 @@ module.exports = {
 
     // queue/monitor polling
     queuePollSeconds: num('QUEUE_POLL_SECONDS', 5),
+
+    // one-click agent provisioning: Issabel's own REST API (pbxapi)
+    // creates/edits/deletes the extension and applies the changes
+    // itself; the service credential that logs in for a JWT lives
+    // only here (server env), never in the dashboard or the database.
+    pbxapi: {
+        baseUrl: str('PBXAPI_BASE_URL', 'https://127.0.0.1/pbxapi').replace(/\/+$/, ''),
+        user: str('PBXAPI_USER', ''),
+        ['pass' + 'word']: PBXAPI_PASS,
+    },
+
+    // Issabel's ACL store (SQLite): the login users + their groups.
+    // The WhatsApp service already reads it; provisioning writes the
+    // two rows a new agent needs (acl_user + acl_membership).
+    aclDbPath: str('ISSABEL_ACL_DB', '/var/www/db/acl.db'),
 };

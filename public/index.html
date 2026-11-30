@@ -308,7 +308,10 @@
     <div class="card">
       <div class="card-header d-flex justify-content-between align-items-center">
         <span>Manage Agents</span>
-        <button class="btn btn-sm btn-primary" onclick="openAgent()">Create Agent</button>
+        <span>
+          <button class="btn btn-sm btn-success" onclick="openProv()">Create Agent — full setup</button>
+          <button class="btn btn-sm btn-primary" onclick="openAgent()">Create Agent</button>
+        </span>
       </div>
       <div class="card-body p-0">
         <div class="table-responsive">
@@ -317,6 +320,25 @@
             <tbody id="agent-rows"><tr><td colspan="5" class="text-center text-muted py-4">no agent</td></tr></tbody>
           </table>
         </div>
+      </div>
+    </div>
+    <div class="card mt-3">
+      <div class="card-header d-flex justify-content-between align-items-center">
+        <span>Full-setup provisioning</span>
+        <button class="btn btn-sm btn-outline-secondary" onclick="loadProvPanel()">Refresh</button>
+      </div>
+      <div class="card-body">
+        <div class="row g-2 align-items-end">
+          <div class="col-auto"><label class="form-label" for="prov-set-from">Extensions from</label><input type="number" class="form-control" id="prov-set-from" style="width:110px"></div>
+          <div class="col-auto"><label class="form-label" for="prov-set-to">to</label><input type="number" class="form-control" id="prov-set-to" style="width:110px"></div>
+          <div class="col-auto"><label class="form-label" for="prov-set-group">Default Issabel group</label><select class="form-select" id="prov-set-group" style="width:200px"></select></div>
+          <div class="col-auto"><button class="btn btn-primary" onclick="saveProvSettings()">Save settings</button></div>
+          <div class="col-auto"><span class="small" id="prov-set-status"></span></div>
+        </div>
+        <div class="form-text">The full-setup wizard takes the first free extension in this range and files the new Issabel user under the picked permission group. The classic Create Agent flow is unchanged.</div>
+        <div id="prov-api-status" class="small mt-2"></div>
+        <h6 class="mt-3">Recent provisioning activity</h6>
+        <div id="prov-log" class="small"><span class="text-muted">nothing yet</span></div>
       </div>
     </div>
   </div>
@@ -674,6 +696,41 @@
   <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button><button type="button" class="btn btn-primary" id="agent-save">Save</button></div>
 </div></div></div>
 
+<div class="modal fade" id="prov-modal" tabindex="-1"><div class="modal-dialog modal-lg"><div class="modal-content">
+  <div class="modal-header"><h5 class="modal-title">Create Agent — full setup</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+  <div class="modal-body">
+    <div class="form-text mb-3">One form creates everything: the PJSIP extension (through Issabel's own API, which applies it), the Issabel login user in the picked permission group, and the call-center agent with its WhatsApp profile. One generated password serves all of them and is shown once at the end.</div>
+    <div class="mb-3"><label class="form-label" for="prov-name">Agent name</label><input type="text" class="form-control" id="prov-name" placeholder="the name people see, e.g. Wael Samy" autocomplete="off"></div>
+    <div class="row">
+      <div class="col-md-6 mb-3"><label class="form-label" for="prov-username">Issabel user name</label><input type="text" class="form-control" id="prov-username" placeholder="e.g. wael" autocomplete="off"><div class="form-text">the new login user — it must not exist yet</div></div>
+      <div class="col-md-6 mb-3"><label class="form-label" for="prov-group">Permission group</label><select class="form-select" id="prov-group"></select></div>
+    </div>
+    <div class="row">
+      <div class="col-md-6 mb-3"><label class="form-label" for="prov-extension">Extension</label><input type="number" class="form-control" id="prov-extension"><div class="form-text" id="prov-extension-hint">the first free number in the provisioning range</div></div>
+      <div class="col-md-6 mb-3"><label class="form-label" for="prov-password">Password (one for everything)</label><div class="input-group"><input type="text" class="form-control" id="prov-password" autocomplete="off"><button type="button" class="btn btn-outline-secondary" id="prov-password-generate">Generate</button></div><div class="form-text">Issabel login, phonebar login and the SIP secret — give it to the agent</div></div>
+    </div>
+    <div class="mb-3"><label class="form-label">Channels</label>
+      <div class="form-check"><input type="checkbox" class="form-check-input" id="prov-ch-voice" checked><label class="form-check-label" for="prov-ch-voice">Voice — Asterisk queues</label></div>
+      <div class="form-check"><input type="checkbox" class="form-check-input" id="prov-ch-chat"><label class="form-check-label" for="prov-ch-chat">Chat — WhatsApp queues</label></div>
+      <div class="form-check ms-4"><input type="checkbox" class="form-check-input" id="prov-ch-wa-supervisor"><label class="form-check-label" for="prov-ch-wa-supervisor">WhatsApp supervisor</label></div>
+    </div>
+    <div class="mb-3" id="prov-voice-queues-block"><label class="form-label">Voice queues</label><select class="form-select" id="prov-queues" multiple size="4"></select></div>
+    <div class="mb-3" id="prov-chat-queues-block" hidden><label class="form-label">WhatsApp queues</label><select class="form-select" id="prov-chat-queues" multiple size="4"></select></div>
+    <div id="prov-result"></div>
+  </div>
+  <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button><button type="button" class="btn btn-success" id="prov-create">Create everything</button></div>
+</div></div></div>
+
+<div class="modal fade" id="prov-del-modal" tabindex="-1"><div class="modal-dialog"><div class="modal-content">
+  <div class="modal-header"><h5 class="modal-title">Full delete</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+  <div class="modal-body">
+    <p id="prov-del-text"></p>
+    <p class="text-danger mb-1"><strong>This cannot be undone.</strong> The Issabel login and the extension are removed from the PBX; the call-center row stays, disabled, as history.</p>
+    <div id="prov-del-result"></div>
+  </div>
+  <div class="modal-footer"><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button><button type="button" class="btn btn-danger" id="prov-del-confirm">Delete user + extension</button></div>
+</div></div></div>
+
 <div class="modal fade" id="reason-modal" tabindex="-1"><div class="modal-dialog"><div class="modal-content">
   <div class="modal-header"><h5 class="modal-title" id="reason-modal-title">Create Pause Reason</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
   <div class="modal-body">
@@ -812,7 +869,7 @@ function showView(name) {
       view.style.display = on ? (view.id === 'view-report-builder' ? 'flex' : 'block') : 'none';
     }
     document.querySelectorAll('.crm-nav .nav-link').forEach(a => a.classList.toggle('active', a.getAttribute('data-view') === name || a.getAttribute('data-view') === raw));
-    if (name === 'agents' && authMode !== 'agent') loadAgents();
+    if (name === 'agents' && authMode !== 'agent') { loadAgents(); try { loadProvPanel(); } catch (e) {} }
     if (name === 'pauses' && authMode !== 'agent') loadReasons();
     if (name === 'reports' && authMode !== 'agent') { initReportsUI(); loadReportFilters(); loadReports(true); }
     if (name === 'report-builder' && authMode !== 'agent') { initReportBuilderView(); loadCustomReportsList(); }
@@ -1220,6 +1277,7 @@ function renderAgents(list) {
             + '<td>' + (agent.active ? '<span class="badge text-bg-success badge-status">Active</span>' : '<span class="badge text-bg-secondary badge-status">Disabled</span>') + '</td>'
             + '<td class="text-end"><button class="btn btn-sm btn-outline-primary me-1" onclick="openAgent(' + agent.id + ')">Edit</button>'
             + (agent.active ? '<button class="btn btn-sm btn-outline-danger" onclick="disableAgent(' + agent.id + ')">Disable</button>' : '<button class="btn btn-sm btn-outline-success" onclick="enableAgent(' + agent.id + ')">Enable</button>')
+            + (agent.hub_created && agent.active ? '<button class="btn btn-sm btn-dark ms-1" onclick="openFullDelete(' + agent.id + ')">Full delete</button>' : '')
             + '</td></tr>');
     }
     el('agent-rows').innerHTML = rows.length ? rows.join('') : '<tr><td colspan="6" class="text-center text-muted py-4">no agent</td></tr>';
@@ -1385,6 +1443,170 @@ function setAgentActive(id, active) {
 }
 function disableAgent(id) { setAgentActive(id, false); }
 function enableAgent(id) { setAgentActive(id, true); }
+
+// ----- full-setup provisioning (the wizard) -----
+// The classic flow above is untouched. This path creates the
+// extension + the Issabel user + the agent in one run, and renders
+// the server's step report verbatim — a failure names its step and
+// shows what the underlying system answered.
+function provXhr(method, path, body, cb) {
+    const request = new XMLHttpRequest();
+    request.open(method, adminUrl(path), true);
+    request.setRequestHeader('Authorization', 'Bearer ' + adminAuthToken());
+    if (body) request.setRequestHeader('Content-Type', 'application/json');
+    request.onload = function () {
+        let data = {}; try { data = JSON.parse(request.responseText); } catch (e) {}
+        cb(request.status, data);
+    };
+    request.onerror = function () { cb(0, { error: 'the middleware could not be reached' }); };
+    request.send(body ? JSON.stringify(body) : null);
+}
+function provGenPassword() {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%';
+    const buf = new Uint32Array(14); crypto.getRandomValues(buf);
+    let pw = ''; for (const n of buf) pw += alphabet[n % alphabet.length];
+    return pw;
+}
+function provFillGroups(select, groups, selectedId) {
+    select.innerHTML = (groups || []).map(function (g) {
+        return '<option value="' + Number(g.id) + '"' + (Number(selectedId) === Number(g.id) ? ' selected' : '') + '>' + escapeHtml(g.name) + '</option>';
+    }).join('') || '<option value="">no group could be read</option>';
+}
+function provFillQueues() {
+    el('prov-queues').innerHTML = (configuredQueues || []).map(function (n) {
+        return '<option value="' + escapeHtml(String(n)) + '">' + escapeHtml(String(n)) + '</option>';
+    }).join('') || '<option value="" disabled>no voice queue yet</option>';
+    el('prov-chat-queues').innerHTML = (chatQueues || []).map(function (q) {
+        const label = q.name + (q.code ? ' (' + q.code + ')' : '') + (q.asterisk_queue ? ' ↔ voice ' + q.asterisk_queue : '');
+        return '<option value="' + Number(q.id) + '">' + escapeHtml(label) + '</option>';
+    }).join('') || '<option value="" disabled>no chat queue yet</option>';
+}
+function provSyncBlocks() {
+    el('prov-voice-queues-block').hidden = !el('prov-ch-voice').checked;
+    el('prov-chat-queues-block').hidden = !el('prov-ch-chat').checked;
+    el('prov-ch-wa-supervisor').disabled = !el('prov-ch-chat').checked;
+}
+function provStepIcon(s) { return s.ok ? '✅' : (s.warning ? '⚠️' : '❌'); }
+function renderProvReport(container, data) {
+    let html = '';
+    const report = data.report || {};
+    if (Array.isArray(report.steps)) {
+        html += '<div class="mt-3">' + report.steps.map(function (s) {
+            return '<div>' + provStepIcon(s) + ' <strong>' + escapeHtml(s.step) + '</strong> — ' + escapeHtml(s.detail || '')
+                + (s.raw ? '<pre class="small bg-light border rounded p-2 mt-1" style="white-space:pre-wrap">' + escapeHtml(String(s.raw).slice(0, 800)) + '</pre>' : '') + '</div>';
+        }).join('') + '</div>';
+    }
+    if (Array.isArray(report.rollback) && report.rollback.length) {
+        html += '<div class="mt-2"><em>Rollback:</em>' + report.rollback.map(function (s) {
+            return '<div>' + (s.ok ? '✅' : '❌') + ' <strong>' + escapeHtml(s.step) + '</strong> — ' + escapeHtml(s.detail || '') + '</div>';
+        }).join('') + '</div>';
+    }
+    if (data.credentials) {
+        const c = data.credentials;
+        html += '<div class="alert alert-success mt-3"><div class="fw-bold mb-1">Agent created — copy the password now, it is shown only here:</div>'
+            + '<div>User name: <code>' + escapeHtml(c.username) + '</code></div>'
+            + '<div>Extension: <code>' + escapeHtml(c.extension) + '</code></div>'
+            + '<div>Password: <code>' + escapeHtml(c.password) + '</code> <button type="button" class="btn btn-sm btn-outline-secondary py-0" onclick="navigator.clipboard && navigator.clipboard.writeText(\'' + escapeHtml(c.password) + '\')">Copy</button></div>'
+            + '<div class="form-text">one password for the Issabel login, the phonebar login and the SIP registration</div></div>';
+    } else if (data.ok === false) {
+        html = '<div class="alert alert-danger mt-3 fw-bold">The run failed — the step report below says exactly where and why.' + (report.rollback && report.rollback.length ? ' Everything it had created was rolled back (see below).' : '') + '</div>' + html;
+        if (data.error) html += '<div class="text-danger">' + escapeHtml(data.error) + '</div>';
+    }
+    container.innerHTML = html;
+}
+let provDefaults = null;
+let provUserTouched = false;
+function openProv() {
+    provUserTouched = false;
+    el('prov-name').value = ''; el('prov-username').value = ''; el('prov-extension').value = '';
+    el('prov-password').value = provGenPassword();
+    el('prov-result').innerHTML = '';
+    el('prov-create').disabled = false;
+    provFillQueues(); provSyncBlocks();
+    refreshListsThen(function () { provFillQueues(); });
+    provXhr('GET', 'api/admin/provisioning/defaults', null, function (status, data) {
+        if (status !== 200 || !data.ok) { el('prov-result').innerHTML = '<div class="text-danger">the provisioning defaults could not be read (' + (data.error || status) + ')</div>'; return; }
+        provDefaults = data;
+        provFillGroups(el('prov-group'), data.groups, data.settings.default_group_id);
+        if (data.next_extension) { el('prov-extension').value = data.next_extension; el('prov-extension-hint').textContent = 'the first free number in ' + data.settings.ext_range_from + '–' + data.settings.ext_range_to; }
+        if (!data.api_configured) el('prov-result').innerHTML = '<div class="alert alert-warning">The pbxapi credential is not configured on the middleware yet (PBXAPI_USER / PBXAPI_PASSWORD) — the extension step will fail until it is set.</div>';
+        else if (!data.api_reachable) el('prov-result').innerHTML = '<div class="alert alert-warning">The pbxapi did not answer the extension list — the run will show the exact error at the extension step.</div>';
+    });
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('prov-modal')).show();
+}
+function submitProv() {
+    const chatOn = el('prov-ch-chat').checked;
+    const queues = []; for (const o of el('prov-queues').options) if (o.selected && o.value) queues.push(o.value);
+    const chatQueuesSel = []; for (const o of el('prov-chat-queues').options) if (o.selected && o.value) chatQueuesSel.push(parseInt(o.value, 10));
+    const body = {
+        agent_name: el('prov-name').value.trim(),
+        username: el('prov-username').value.trim(),
+        extension: el('prov-extension').value.trim(),
+        group_id: parseInt(el('prov-group').value, 10),
+        password: el('prov-password').value,
+        queues: el('prov-ch-voice').checked ? queues : [],
+        chat: { enabled: chatOn, supervisor: chatOn && el('prov-ch-wa-supervisor').checked, queues: chatOn ? chatQueuesSel : [] },
+    };
+    if (!body.agent_name || !body.username || !body.extension) { el('prov-result').innerHTML = '<div class="text-danger">the agent name, the user name and the extension are needed</div>'; return; }
+    const btn = el('prov-create'); btn.disabled = true; btn.textContent = 'Working…';
+    el('prov-result').innerHTML = '<div class="text-muted mt-2">Creating the extension, the Issabel user and the agent…</div>';
+    provXhr('POST', 'api/admin/provisioning/agents', body, function (status, data) {
+        btn.disabled = false; btn.textContent = 'Create everything';
+        if (status === 0) { el('prov-result').innerHTML = '<div class="text-danger">the middleware could not be reached</div>'; return; }
+        renderProvReport(el('prov-result'), data);
+        loadAgents(); loadProvPanel();
+    });
+}
+function loadProvPanel() {
+    provXhr('GET', 'api/admin/provisioning/defaults', null, function (status, data) {
+        if (status === 200 && data.ok) {
+            el('prov-set-from').value = data.settings.ext_range_from;
+            el('prov-set-to').value = data.settings.ext_range_to;
+            provFillGroups(el('prov-set-group'), data.groups, data.settings.default_group_id);
+            el('prov-api-status').innerHTML = data.api_configured
+                ? (data.api_reachable ? '<span class="text-success">● pbxapi connected — extensions can be created and deleted</span>' : '<span class="text-warning">● pbxapi configured but the extension list did not answer</span>')
+                : '<span class="text-danger">● pbxapi credential not configured on the middleware (PBXAPI_USER / PBXAPI_PASSWORD) — full setup is off until then</span>';
+            if (data.groups_error) el('prov-api-status').innerHTML += '<br><span class="text-danger">the ACL groups could not be read: ' + escapeHtml(data.groups_error) + '</span>';
+        }
+    });
+    provXhr('GET', 'api/admin/provisioning/log', null, function (status, data) {
+        if (status !== 200 || !data.ok || !data.log.length) { el('prov-log').innerHTML = '<span class="text-muted">nothing yet</span>'; return; }
+        el('prov-log').innerHTML = '<table class="table table-sm mb-0"><tbody>' + data.log.slice(0, 8).map(function (r) {
+            return '<tr><td class="text-muted">' + escapeHtml(String(r.created_at || '').slice(0, 19)) + '</td><td>' + escapeHtml(r.action) + '</td><td>' + escapeHtml(r.username || '') + '</td><td class="mono">' + escapeHtml(r.extension || '') + '</td><td>' + (r.status === 'ok' ? '<span class="badge text-bg-success">ok</span>' : '<span class="badge text-bg-danger">failed</span>') + '</td></tr>';
+        }).join('') + '</tbody></table>';
+    });
+}
+function saveProvSettings() {
+    const body = {
+        ext_range_from: parseInt(el('prov-set-from').value, 10),
+        ext_range_to: parseInt(el('prov-set-to').value, 10),
+        default_group_id: parseInt(el('prov-set-group').value, 10),
+    };
+    provXhr('PUT', 'api/admin/provisioning/settings', body, function (status, data) {
+        el('prov-set-status').textContent = status === 200 && data.ok ? 'saved ✓' : ('could not save: ' + (data.error || status));
+        el('prov-set-status').className = 'small ' + (status === 200 && data.ok ? 'text-success' : 'text-danger');
+    });
+}
+let provDelId = null;
+function openFullDelete(id) {
+    const agent = (adminAgents || []).find(function (a) { return a.id === id; });
+    if (!agent) return;
+    provDelId = id;
+    el('prov-del-result').innerHTML = '';
+    el('prov-del-text').textContent = 'Full delete of ' + (agent.agent_name || agent.username) + ' (' + agent.username + ', extension ' + agent.sip_extension + '): the agent is disabled, his Issabel user is deleted and the extension is removed from the PBX.';
+    el('prov-del-confirm').disabled = false;
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('prov-del-modal')).show();
+}
+function submitFullDelete() {
+    if (!provDelId) return;
+    const btn = el('prov-del-confirm'); btn.disabled = true; btn.textContent = 'Deleting…';
+    provXhr('POST', 'api/admin/agents/' + provDelId + '/full-delete', {}, function (status, data) {
+        btn.disabled = false; btn.textContent = 'Delete user + extension';
+        if (status !== 200) { el('prov-del-result').innerHTML = '<div class="text-danger">' + escapeHtml(data.error || ('failed (' + status + ')')) + '</div>'; return; }
+        renderProvReport(el('prov-del-result'), data);
+        loadAgents(); loadProvPanel();
+    });
+}
 
 // ----- pause reasons (unchanged) -----
 function loadReasons() {
@@ -2884,6 +3106,16 @@ function initCrmUiHandlers() {
 }
 
 el('agent-save').addEventListener('click', saveAgent);
+el('prov-create').addEventListener('click', submitProv);
+el('prov-del-confirm').addEventListener('click', submitFullDelete);
+el('prov-password-generate').addEventListener('click', function () { el('prov-password').value = provGenPassword(); el('prov-password').focus(); el('prov-password').select(); });
+el('prov-ch-voice').addEventListener('change', provSyncBlocks);
+el('prov-ch-chat').addEventListener('change', provSyncBlocks);
+el('prov-username').addEventListener('input', function () { provUserTouched = true; });
+el('prov-name').addEventListener('input', function () {
+    if (provUserTouched) return;
+    el('prov-username').value = el('prov-name').value.trim().toLowerCase().replace(/[^a-z0-9_.\-]+/g, '');
+});
 el('agent-ch-voice').addEventListener('change', syncChannelBlocks);
 el('agent-ch-chat').addEventListener('change', syncChannelBlocks);
 el('agent-username').addEventListener('input', function () { agentIssabelPick = null; pickerShowAll = false; renderPicker(); });

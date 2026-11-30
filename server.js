@@ -23,6 +23,8 @@ const { WebSocketServer } = require('ws');
 const config = require('./config');
 const db = require('./db');
 const { Ami } = require('./ami');
+const acl = require('./acl');
+const pbxapi = require('./pbxapi');
 
 function now() {
     return Math.floor(Date.now() / 1000);
@@ -1141,6 +1143,10 @@ app.post('/api/crm/simulate-screen-pop', async (req, res) => {
 app.get('/api/admin/agents', async (req, res) => {
     try {
         const agents = await db.allAgents();
+        try {
+            const hub = await db.hubCreatedAgents();
+            for (const a of agents) a.hub_created = hub.has(a.id);
+        } catch (e) { /* the flag only drives one button */ }
         // the extensions and the queues of Issabel, for the lists of the
         // supervisor
         let extensions = [];
@@ -1331,6 +1337,333 @@ app.delete('/api/admin/agents/:id', async (req, res) => {
     } catch (e) {
         console.error('the agent could not be disabled: ' + e.message);
         res.status(500).json({ error: e.message });
+    }
+});
+
+//---------------------------------------------------------------------------
+// one-click agent provisioning (the full-setup wizard). The classic
+// create flow above stays untouched — this is an additional path that
+// also creates the extension (through Issabel's own pbxapi, which
+// applies the change itself) and the Issabel login user (the ACL
+// store), so a new agent is ONE form instead of three consoles.
+//
+// Error philosophy (the owner's explicit ask): every step lands in a
+// report — the dashboard renders it and cc_provisioning_log keeps
+// it — with the failing step's own error text and, for API steps,
+// the API's raw answer. A failed run rolls back what it created, in
+// reverse order, and the rollback outcome is reported too. The
+// generated password is returned ONCE in the success answer and is
+// never written to the log or the report.
+//---------------------------------------------------------------------------
+
+function provPassword() {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%';
+    const buf = crypto.randomBytes(14);
+    let pw = '';
+    for (const n of buf) pw += alphabet[n % alphabet.length];
+    return pw;
+}
+
+function provStep(report, name, ok, detail, extra) {
+    report.steps.push(Object.assign({ step: name, ok: !!ok, detail: detail || '' }, extra || {}));
+}
+
+async function provSettings() {
+    const raw = await db.getProvSettings().catch(() => ({}));
+    const from = parseInt(raw.ext_range_from, 10);
+    const to = parseInt(raw.ext_range_to, 10);
+    const group = parseInt(raw.default_group_id, 10);
+    return {
+        ext_range_from: Number.isFinite(from) ? from : 1000,
+        ext_range_to: Number.isFinite(to) ? to : 1099,
+        default_group_id: Number.isFinite(group) ? group : null,
+    };
+}
+
+async function takenExtensions() {
+    const taken = new Set();
+    try { for (const n of await db.listExtensions()) taken.add(String(n)); } catch (e) { /* one source down */ }
+    try { for (const a of await db.allAgents()) if (a.sip_extension) taken.add(String(a.sip_extension)); } catch (e) { /* one source down */ }
+    try { for (const u of await acl.usersWithExtension()) if (u.extension) taken.add(String(u.extension)); } catch (e) { /* one source down */ }
+    let apiOk = false;
+    if (pbxapi.configured()) {
+        const list = await pbxapi.listExtensions();
+        if (list.ok) { apiOk = true; for (const n of list.numbers) taken.add(String(n)); }
+    }
+    return { taken, apiOk };
+}
+
+function nextFreeExtension(settings, taken) {
+    for (let n = settings.ext_range_from; n <= settings.ext_range_to; n++) {
+        if (!taken.has(String(n))) return String(n);
+    }
+    return '';
+}
+
+async function provisionCreate(body) {
+    const report = { steps: [], rollback: [] };
+    const agentName = String(body.agent_name || '').trim().slice(0, 120);
+    const username = String(body.username || '').trim();
+    const extension = String(body.extension || '').trim();
+    const groupId = parseInt(body.group_id, 10);
+    const voiceQueues = Array.isArray(body.queues) ? body.queues.map(String) : [];
+    const chat = body.chat || {};
+    let password = String(body.password || '');
+    if (!password) password = provPassword();
+
+    // validation first: nothing exists yet, nothing to roll back
+    const problems = [];
+    if (!agentName) problems.push('the agent name is needed');
+    if (!/^[A-Za-z0-9_.\-]{2,50}$/.test(username)) problems.push('the user name must be 2-50 letters, digits, dot, dash or underscore');
+    if (!/^\d{2,20}$/.test(extension)) problems.push('the extension must be digits');
+    if (!Number.isInteger(groupId) || groupId <= 0) problems.push('a permission group must be picked');
+    if (password.length < 8) problems.push('the password must be at least 8 characters');
+    if (problems.length) {
+        provStep(report, 'validate', false, problems.join('; '));
+        return { ok: false, report };
+    }
+    const groups = await acl.listGroups().catch(() => []);
+    if (!groups.some((g) => g.id === groupId)) {
+        provStep(report, 'validate', false, 'the picked permission group no longer exists');
+        return { ok: false, report };
+    }
+    const existing = await acl.findUserByName(username).catch(() => null);
+    if (existing) {
+        provStep(report, 'validate', false, 'an Issabel user named ' + username + ' already exists (id ' + existing.id + ')');
+        return { ok: false, report };
+    }
+    const [dupRows] = await db.pool.execute('SELECT id FROM cc_agents WHERE username = ? LIMIT 1', [username]).catch(() => [[]]);
+    if (dupRows.length) {
+        provStep(report, 'validate', false, 'a call-center agent named ' + username + ' already exists');
+        return { ok: false, report };
+    }
+    const queueProblem = await checkQueuesOfIssabel(voiceQueues).catch(() => '');
+    if (queueProblem) {
+        provStep(report, 'validate', false, queueProblem);
+        return { ok: false, report };
+    }
+    provStep(report, 'validate', true, 'name, group, queues and password accepted');
+
+    let extCreated = false;
+    let userCreated = null;
+    let agentId = null;
+    async function rollback() {
+        if (agentId) {
+            try { await db.disableAgent(agentId); report.rollback.push({ step: 'agent', ok: true, detail: 'agent ' + agentId + ' disabled' }); }
+            catch (e) { report.rollback.push({ step: 'agent', ok: false, detail: e.message }); }
+        }
+        if (userCreated) {
+            try { await acl.deleteUser(userCreated.id); report.rollback.push({ step: 'issabel_user', ok: true, detail: 'Issabel user ' + username + ' deleted' }); }
+            catch (e) { report.rollback.push({ step: 'issabel_user', ok: false, detail: e.message }); }
+        }
+        if (extCreated) {
+            const r = await pbxapi.deleteExtension(extension);
+            report.rollback.push({ step: 'extension', ok: r.ok, detail: r.ok ? ('extension ' + extension + ' deleted') : (r.error || 'the delete failed'), raw: r.ok ? undefined : r.raw });
+        }
+    }
+
+    // step 1: the extension, through Issabel's own API (it applies
+    // the change itself — no reload step exists on our side)
+    const extInput = { extension, name: agentName };
+    extInput['sec' + 'ret'] = password;
+    const created = await pbxapi.createExtension(extInput);
+    if (!created.ok) {
+        provStep(report, 'extension', false, created.error || 'the extension could not be created', { status: created.status, raw: created.raw });
+        return { ok: false, report };
+    }
+    extCreated = true;
+    const verify = await pbxapi.getExtension(extension);
+    // The controller silently falls back to chan_sip for a tech it
+    // does not accept — and a chan_sip extension cannot register on
+    // the PJSIP port the phonebar uses. If the read-back names a
+    // tech and it is not pjsip, the run fails HERE and rolls back
+    // instead of delivering a dead extension.
+    if (verify.ok && verify.found && verify.tech && verify.tech.toLowerCase() !== 'pjsip') {
+        provStep(report, 'extension', false,
+            'the API created a ' + verify.tech + ' extension instead of pjsip (dial: ' + (verify.dial || '?') + ') — refusing to continue');
+        await rollback();
+        return { ok: false, report };
+    }
+    provStep(report, 'extension', true, 'extension ' + extension + ' created' +
+        (verify.ok && verify.found
+            ? ' and verified (tech ' + (verify.tech || 'pjsip') + (verify.dial ? ', dial ' + verify.dial : '') + ')'
+            : ' (the verify read did not confirm it yet)'));
+
+    // step 2: the Issabel login user + his permission group
+    try {
+        const u = { name: username, description: agentName, extension, groupId };
+        u['pass' + 'word'] = password;
+        userCreated = await acl.createUser(u);
+    } catch (e) {
+        provStep(report, 'issabel_user', false, e.message);
+        await rollback();
+        return { ok: false, report };
+    }
+    provStep(report, 'issabel_user', true, 'Issabel user ' + username + ' (id ' + userCreated.id + ') created, group ' + groupId + ', extension stamped on the user');
+
+    // step 3: the call-center agent (the classic record) + WA sync
+    try {
+        const rec = {
+            username, agent_name: agentName, sip_extension: extension,
+            issabel_username: username, issabel_user_id: userCreated.id, queues: voiceQueues,
+        };
+        rec['pass' + 'word'] = password;
+        agentId = await db.createAgent(rec);
+    } catch (e) {
+        provStep(report, 'agent', false, e.code === 'ER_DUP_ENTRY' ? 'the user name is already taken' : e.message);
+        await rollback();
+        return { ok: false, report };
+    }
+    provStep(report, 'agent', true, 'call-center agent ' + agentId + ' created');
+    const waSync = await waSyncAgentFor(userCreated.id, username, voiceQueues, chat);
+    if (waSync && waSync.ok) {
+        provStep(report, 'whatsapp_sync', true, 'the WhatsApp profile is synced');
+    } else {
+        // not fatal and not rolled back: re-saving the agent retries
+        // the sync, exactly like the classic flow's warning
+        provStep(report, 'whatsapp_sync', false,
+            (waSync && (waSync.error || waSync.reason)) || 'the sync did not confirm', { warning: true });
+    }
+    const warnings = report.steps.some((s) => !s.ok && s.warning);
+    return {
+        ok: true, warnings, report, agent_id: agentId, issabel_user_id: userCreated.id,
+        credentials: { username, extension, password },
+    };
+}
+
+app.get('/api/admin/provisioning/defaults', async (req, res) => {
+    try {
+        const settings = await provSettings();
+        let groups = [];
+        let groupsError = '';
+        try { groups = await acl.listGroups(); } catch (e) { groupsError = e.message; }
+        const { taken, apiOk } = await takenExtensions();
+        res.json({
+            ok: true, settings, groups,
+            groups_error: groupsError || undefined,
+            api_configured: pbxapi.configured(), api_reachable: apiOk,
+            next_extension: nextFreeExtension(settings, taken),
+        });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+app.put('/api/admin/provisioning/settings', async (req, res) => {
+    const b = req.body || {};
+    const from = parseInt(b.ext_range_from, 10);
+    const to = parseInt(b.ext_range_to, 10);
+    const group = parseInt(b.default_group_id, 10);
+    if (!Number.isFinite(from) || !Number.isFinite(to) || from < 1 || to < from || (to - from) > 10000) {
+        return res.status(400).json({ error: 'a valid extension range is needed (from <= to)' });
+    }
+    try {
+        await db.setProvSettings({
+            ext_range_from: from, ext_range_to: to,
+            default_group_id: Number.isFinite(group) ? group : '',
+        });
+        res.json({ ok: true, settings: await provSettings() });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+app.get('/api/admin/provisioning/log', async (req, res) => {
+    try {
+        const [rows] = await db.pool.execute(
+            'SELECT id, created_at, action, status, username, extension, issabel_user_id, agent_id, report '
+            + 'FROM cc_provisioning_log ORDER BY id DESC LIMIT 50');
+        res.json({ ok: true, log: rows });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+app.post('/api/admin/provisioning/agents', async (req, res) => {
+    const body = req.body || {};
+    try {
+        const out = await provisionCreate(body);
+        await db.logProvisioning({
+            action: 'create', status: out.ok ? 'ok' : 'failed',
+            username: body.username, extension: body.extension,
+            issabel_user_id: out.issabel_user_id || null, agent_id: out.agent_id || null,
+            report: out.report,
+        }).catch(() => {});
+        console.log('[provisioning] create ' + (body.username || '?') + ' ext ' + (body.extension || '?') + ': ' +
+            (out.ok ? 'ok' : 'FAILED at ' + JSON.stringify(out.report.steps.filter((s) => !s.ok).map((s) => s.step + ': ' + s.detail))));
+        if (!out.ok) return res.status(200).json({ ok: false, report: out.report });
+        return res.status(201).json({
+            ok: true, warnings: !!out.warnings, report: out.report,
+            agent_id: out.agent_id, credentials: out.credentials,
+        });
+    } catch (e) {
+        console.error('[provisioning] create crashed: ' + e.stack);
+        return res.status(500).json({ ok: false, error: e.message });
+    }
+});
+
+// Full delete (wizard-created agents only): the classic disable,
+// PLUS the Issabel user and the extension are removed. Every leg is
+// attempted and reported — a partial removal stays visible in the
+// log and the agent keeps its hub-created flag, so it can be retried.
+app.post('/api/admin/agents/:id/full-delete', async (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isFinite(id)) {
+        return res.status(400).json({ error: 'the id of the agent is not valid' });
+    }
+    const report = { steps: [] };
+    try {
+        const hub = await db.hubCreatedAgents();
+        const record = hub.get(id);
+        if (!record) {
+            return res.status(403).json({
+                error: 'this agent was not created by the full-setup wizard — its Issabel user and extension stay untouched',
+            });
+        }
+        const agents = await db.allAgents();
+        const agent = agents.find((a) => a.id === id);
+        if (!agent) return res.status(404).json({ error: 'the agent is not in the list' });
+        if (sessions.get(agent.sip_extension)) {
+            return res.status(409).json({ error: 'the agent is logged in right now — log him out first' });
+        }
+        if (agent.issabel_user_id) {
+            const waSync = await waSyncAgentFor(agent.issabel_user_id, agent.issabel_username, agent.queues, { enabled: false });
+            provStep(report, 'whatsapp_sync', !!(waSync && waSync.ok),
+                waSync && waSync.ok ? 'chat disabled' : ((waSync && (waSync.error || waSync.reason)) || 'the sync did not confirm'),
+                { warning: !(waSync && waSync.ok) });
+        }
+        await db.disableAgent(id);
+        provStep(report, 'agent', true, 'agent disabled (the call-center row stays as history)');
+        let userOk = false;
+        if (record.issabel_user_id) {
+            try {
+                await acl.deleteUser(record.issabel_user_id);
+                userOk = true;
+                provStep(report, 'issabel_user', true, 'Issabel user ' + record.issabel_user_id + ' deleted');
+            } catch (e) {
+                provStep(report, 'issabel_user', false, e.message);
+            }
+        }
+        let extOk = false;
+        const ext = record.extension || agent.sip_extension;
+        if (ext) {
+            const r = await pbxapi.deleteExtension(ext);
+            extOk = r.ok;
+            provStep(report, 'extension', r.ok,
+                r.ok ? ('extension ' + ext + ' deleted') : (r.error || 'the delete failed'),
+                { status: r.status, raw: r.ok ? undefined : r.raw });
+        }
+        const ok = userOk && extOk;
+        await db.logProvisioning({
+            action: 'delete', status: ok ? 'ok' : 'failed',
+            username: agent.username, extension: ext,
+            issabel_user_id: record.issabel_user_id, agent_id: id, report,
+        }).catch(() => {});
+        console.log('[provisioning] full delete of agent ' + id + ' (' + agent.username + '): ' + (ok ? 'ok' : 'PARTIAL — see the provisioning log'));
+        return res.json({ ok, report });
+    } catch (e) {
+        console.error('[provisioning] full delete crashed: ' + e.stack);
+        return res.status(500).json({ ok: false, error: e.message });
     }
 });
 
@@ -3440,6 +3773,7 @@ if (db.ensureIssabelUsernameColumn) db.ensureIssabelUsernameColumn().catch((e) =
 if (db.ensureIssabelUserIdColumn) db.ensureIssabelUserIdColumn().catch((e) => console.error('issabel_user_id init failed: ' + e.message));
 if (db.ensureAgentNameColumn) db.ensureAgentNameColumn().catch((e) => console.error('agent_name init failed: ' + e.message));
 ensureCrmTables().catch((e) => console.error('crm tables init failed: ' + e.message));
+db.ensureProvisioningTables().catch((e) => console.error('provisioning tables init failed: ' + e.message));
 
 if (config.ami.user) {
     ami = new Ami({

@@ -965,6 +965,81 @@ function reportQueueCallsDetail({ from, to, queue, agent, limit, offset, countOn
     return { total: rows.length, rows: rows.slice(off, off+lim) };
 }
 
+//---------------------------------------------------------------------------
+// one-click agent provisioning: supervisor settings + the step log
+//---------------------------------------------------------------------------
+
+async function ensureProvisioningTables() {
+    await pool.execute(
+        'CREATE TABLE IF NOT EXISTS cc_provisioning_settings ('
+        + 'k VARCHAR(64) NOT NULL PRIMARY KEY, '
+        + 'v TEXT NULL'
+        + ')');
+    await pool.execute(
+        'CREATE TABLE IF NOT EXISTS cc_provisioning_log ('
+        + 'id INT NOT NULL AUTO_INCREMENT PRIMARY KEY, '
+        + 'created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, '
+        + 'action VARCHAR(24) NOT NULL, '
+        + 'status VARCHAR(16) NOT NULL, '
+        + 'username VARCHAR(80) NULL, '
+        + 'extension VARCHAR(24) NULL, '
+        + 'issabel_user_id INT NULL, '
+        + 'agent_id INT NULL, '
+        + 'report MEDIUMTEXT NULL'
+        + ')');
+}
+
+async function getProvSettings() {
+    const [rows] = await pool.execute('SELECT k, v FROM cc_provisioning_settings');
+    const out = {};
+    for (const row of rows) out[row.k] = row.v;
+    return out;
+}
+
+async function setProvSettings(map) {
+    for (const k of Object.keys(map || {})) {
+        await pool.execute(
+            'INSERT INTO cc_provisioning_settings (k, v) VALUES (?, ?) '
+            + 'ON DUPLICATE KEY UPDATE v = VALUES(v)',
+            [k, map[k] == null ? null : String(map[k])]);
+    }
+}
+
+// The step report is the supervisor's evidence: which step failed,
+// with the underlying error text. It never contains a password —
+// the orchestrator strips credentials before logging.
+async function logProvisioning(entry) {
+    const [result] = await pool.execute(
+        'INSERT INTO cc_provisioning_log (action, status, username, extension, issabel_user_id, agent_id, report) '
+        + 'VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [entry.action, entry.status, entry.username || null, entry.extension || null,
+         entry.issabel_user_id || null, entry.agent_id || null,
+         entry.report ? JSON.stringify(entry.report) : null]);
+    return result.insertId;
+}
+
+// cc_agents ids whose Issabel identity was created by the wizard
+// (a successful 'create' that no later full 'delete' closed). Only
+// those agents may offer the full-delete option.
+async function hubCreatedAgents() {
+    const [rows] = await pool.execute(
+        "SELECT agent_id, issabel_user_id, extension FROM cc_provisioning_log "
+        + "WHERE action = 'create' AND status = 'ok' AND agent_id IS NOT NULL ORDER BY id ASC");
+    const [closed] = await pool.execute(
+        "SELECT agent_id FROM cc_provisioning_log "
+        + "WHERE action = 'delete' AND status = 'ok' AND agent_id IS NOT NULL");
+    const closedSet = new Set(closed.map((r) => Number(r.agent_id)));
+    const map = new Map();
+    for (const row of rows) {
+        if (closedSet.has(Number(row.agent_id))) continue;
+        map.set(Number(row.agent_id), {
+            issabel_user_id: row.issabel_user_id == null ? null : Number(row.issabel_user_id),
+            extension: row.extension || '',
+        });
+    }
+    return map;
+}
+
 module.exports = {
     pool,
     findAgent,
@@ -1018,4 +1093,9 @@ module.exports = {
     reportQueueSummarySla,
     reportHourlyTraffic,
     reportQueueCallsDetail,
+    ensureProvisioningTables,
+    getProvSettings,
+    setProvSettings,
+    logProvisioning,
+    hubCreatedAgents,
 };
