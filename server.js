@@ -1687,12 +1687,16 @@ app.get('/api/crm/customers/:id/timeline', async (req, res) => {
         const beforeId = parseInt(req.query.before_id, 10);
         const where = ['customer_id = ?'];
         const vals = [id];
-        if (['call', 'whatsapp', 'ticket', 'note', 'task', 'system'].indexOf(kind) !== -1) { where.push('kind = ?'); vals.push(kind); }
+        if (['call', 'whatsapp', 'ticket', 'note', 'task', 'system', 'deal'].indexOf(kind) !== -1) { where.push('kind = ?'); vals.push(kind); }
+        const countWhere = where.slice();
+        const countVals = vals.slice();
         if (Number.isFinite(beforeId)) { where.push('id < ?'); vals.push(beforeId); }
         const [rows] = await crmdb.pool.execute(
             'SELECT id, kind, title, detail, ref_type, ref_id, actor_agent_id, actor_label, created_at FROM crm_timeline WHERE '
             + where.join(' AND ') + ' ORDER BY id DESC LIMIT ' + limit, vals);
-        res.json({ ok: true, events: rows });
+        const [cnt] = await crmdb.pool.execute(
+            'SELECT COUNT(*) AS total FROM crm_timeline WHERE ' + countWhere.join(' AND '), countVals);
+        res.json({ ok: true, events: rows, total: cnt.length ? cnt[0].total : rows.length });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
