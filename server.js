@@ -1442,7 +1442,7 @@ app.put('/api/crm/settings', async (req, res) => {
 const CRM_RULE_TRIGGERS = ['customer_created', 'deal_created', 'deal_stage', 'ticket_created',
     'ticket_sla_risk', 'ticket_sla_breached', 'lead_sla_breached', 'call_logged', 'task_overdue'];
 const CRM_RULE_ACTIONS = ['assign_owner', 'create_task', 'create_ticket', 'set_ticket_priority',
-    'add_tag', 'notify_supervisor', 'move_deal_stage'];
+    'add_tag', 'notify_supervisor', 'move_deal_stage', 'create_deal'];
 let crmRulesCache = null;
 let crmRulesCacheAt = 0;
 
@@ -1582,6 +1582,19 @@ async function crmRuleAction(rule, act, ctx) {
         }
     } else if (act.type === 'notify_supervisor') {
         broadcastCrmRuleNotify(rule, ctx, String(act.message || ''));
+    } else if (act.type === 'create_deal') {
+        if (!ctx.customer_id) return;
+        const stage = ['New', 'Qualified', 'Proposal', 'Negotiation', 'Won', 'Lost'].indexOf(String(act.stage)) !== -1 ? String(act.stage) : 'New';
+        const [crows] = await cp.execute('SELECT assigned_agent_id FROM crm_customers WHERE id = ?', [ctx.customer_id]);
+        const owner = crows.length ? crows[0].assigned_agent_id : null;
+        const [r] = await cp.execute(
+            'INSERT INTO crm_deals (customer_id, title, value, stage, owner_agent_id, created_by_agent_id) VALUES (?, ?, ?, ?, ?, NULL)',
+            [ctx.customer_id, String(act.title || 'New deal'), Number(act.value) || 0, stage, owner]);
+        await crmdb.timeline({
+            customer_id: ctx.customer_id, kind: 'deal',
+            title: 'Deal created by rule · ' + String(act.title || 'New deal'),
+            ref_type: 'deal', ref_id: r.insertId,
+        });
     } else if (act.type === 'move_deal_stage') {
         if (!ctx.deal || !ctx.deal.id) return;
         const stage = ['New', 'Qualified', 'Proposal', 'Negotiation', 'Won', 'Lost'].indexOf(String(act.stage)) !== -1 ? String(act.stage) : null;

@@ -5024,7 +5024,7 @@ async function crmSaveTarget(agentId) {
 }
 
 const CRM_RULE_TRIGGER_LABELS = { customer_created: 'Customer created', deal_created: 'Deal created', deal_stage: 'Deal moved to a stage', ticket_created: 'Ticket created', ticket_sla_risk: 'Ticket SLA at risk', ticket_sla_breached: 'Ticket SLA breached', lead_sla_breached: 'First-contact SLA breached', call_logged: 'Call logged', task_overdue: 'Task overdue' };
-const CRM_RULE_ACTION_LABELS = { assign_owner: 'Assign owner / ticket assignee', create_task: 'Create a task', create_ticket: 'Create a ticket', set_ticket_priority: 'Set ticket priority', add_tag: 'Add a tag to the customer', notify_supervisor: 'Notify supervisors', move_deal_stage: 'Move the deal to a stage' };
+const CRM_RULE_ACTION_LABELS = { assign_owner: 'Assign owner / ticket assignee', create_task: 'Create a task', create_ticket: 'Create a ticket', set_ticket_priority: 'Set ticket priority', add_tag: 'Add a tag to the customer', notify_supervisor: 'Notify supervisors', move_deal_stage: 'Move the deal to a stage', create_deal: 'Create a deal' };
 const CRM_RULE_COND_FIELDS = {
   customer_created: [['source', 'Source', 'text'], ['category', 'Category', 'categories']],
   deal_created: [['stage', 'Stage', 'stages'], ['min_value', 'Min value', 'number']],
@@ -5044,6 +5044,7 @@ const CRM_RULE_ACT_FIELDS = {
   add_tag: [['tag', 'Tag name', 'text']],
   notify_supervisor: [['message', 'Message', 'text']],
   move_deal_stage: [['stage', 'Move to stage', 'stages']],
+  create_deal: [['title', 'Deal title', 'text'], ['value', 'Value', 'number'], ['stage', 'Stage', 'stages']],
 };
 let crmRules = [];
 let crmRuleEditingId = null;
