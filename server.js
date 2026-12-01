@@ -877,7 +877,7 @@ async function crmDispRuleSync(disp) {
     if (qa === 'create_deal') {
         actions = [{ type: 'create_deal', title: 'Deal from call — ' + disp.label, value: 0, stage: 'New' }];
     } else if (qa === 'create_task') {
-        actions = [{ type: 'create_task', title: 'Follow up — ' + disp.label + ' call', assign: 'caller', due_hours: 24, priority: 'Normal' }];
+        actions = [{ type: 'create_task', title: 'Follow up — ' + disp.label + ' call', assign: 'caller', due_hours: 24, priority: 'Medium' }];
     } else {
         actions = [{ type: 'move_deal_stage', stage: disp.quick_stage || 'Qualified' }];
     }
@@ -1204,7 +1204,7 @@ async function crmCreateFollowupTask(interactionId, customerId, agentId, dueAt) 
         const [c] = await crmdb.pool.execute('SELECT full_name FROM crm_customers WHERE id = ?', [customerId]);
         const name = c.length ? c[0].full_name : ('customer ' + customerId);
         const [t] = await crmdb.pool.execute(
-            "INSERT INTO crm_tasks (customer_id, title, notes, assigned_agent_id, created_by_agent_id, priority, due_at) VALUES (?, ?, 'From a call wrap-up', ?, ?, 'Normal', ?)",
+            "INSERT INTO crm_tasks (customer_id, title, notes, assigned_agent_id, created_by_agent_id, priority, due_at) VALUES (?, ?, 'From a call wrap-up', ?, ?, 'Medium', ?)",
             [customerId, 'Follow up — ' + name, agentId || null, agentId || null, dueAt]);
         await crmdb.pool.execute('UPDATE crm_interactions SET followup_task_id = ? WHERE id = ?', [t.insertId, interactionId]);
         await crmdb.timeline({
@@ -1851,8 +1851,8 @@ async function crmRuleAction(rule, act, ctx) {
             'INSERT INTO crm_tasks (customer_id, ticket_id, title, assigned_agent_id, priority, due_at) VALUES (?, ?, ?, ?, ?, '
             + (dueHours > 0 ? 'DATE_ADD(NOW(), INTERVAL ? HOUR)' : 'NULL') + ')',
             dueHours > 0
-                ? [ctx.customer_id, (ctx.ticket && ctx.ticket.id) || null, String(act.title || 'Follow up'), assignee, act.priority || 'Normal', dueHours]
-                : [ctx.customer_id, (ctx.ticket && ctx.ticket.id) || null, String(act.title || 'Follow up'), assignee, act.priority || 'Normal']);
+                ? [ctx.customer_id, (ctx.ticket && ctx.ticket.id) || null, String(act.title || 'Follow up'), assignee, act.priority || 'Medium', dueHours]
+                : [ctx.customer_id, (ctx.ticket && ctx.ticket.id) || null, String(act.title || 'Follow up'), assignee, act.priority || 'Medium']);
     } else if (act.type === 'create_ticket') {
         if (!ctx.customer_id) return;
         const priority = ['Low', 'Medium', 'High', 'Urgent'].indexOf(String(act.priority)) !== -1 ? String(act.priority) : 'Medium';
