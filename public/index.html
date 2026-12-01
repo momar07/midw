@@ -673,10 +673,18 @@
 
   <!-- CRM reports (filtered) -->
   <div class="view" id="view-crm-reports">
-    <div class="card"><div class="card-header d-flex justify-content-between align-items-center"><strong>CRM Reports</strong><span class="small text-muted">Filtered to CRM/custom reports</span></div>
+    <div class="card mb-2"><div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2"><strong>Ticket Reports</strong>
+      <div class="d-flex flex-wrap gap-2 align-items-center">
+        <label class="small text-muted">From</label><input type="date" class="form-control form-control-sm" id="crm-rep-from" style="width:auto">
+        <label class="small text-muted">To</label><input type="date" class="form-control form-control-sm" id="crm-rep-to" style="width:auto">
+        <button class="btn btn-sm btn-primary" onclick="loadTicketReport()">Load</button>
+      </div></div>
       <div class="card-body">
-        <p class="text-muted mb-2">Use Report Builder / Reports for now. CRM-specific reports can be surfaced here.</p>
-        <button class="btn btn-sm btn-outline-primary" onclick="showView('report-builder')">Open Report Builder</button>
+        <div id="crm-rep-body"><div class="text-muted small">Loading…</div></div>
+        <div class="border-top mt-3 pt-2 d-flex justify-content-between align-items-center">
+          <span class="small text-muted">Call and sales reporting lives in Reports / Report Builder.</span>
+          <button class="btn btn-sm btn-outline-primary" onclick="showView('report-builder')">Open Report Builder</button>
+        </div>
       </div>
     </div>
   </div>
@@ -934,7 +942,8 @@ function showView(name) {
     if (name === 'crm') { initCrmView(); applyCrmDeepLinkLayout(); }
     if (name === 'crm-tickets') { initCrmTicketsQueueView(); applyCrmDeepLinkLayout(); }
     if (name === 'crm-ticket' && crmWsTicketId) { loadTicketWorkspace(); }
-    if (name === 'crm-sales' || name === 'crm-reports') { applyCrmDeepLinkLayout(); }
+    if (name === 'crm-sales') { applyCrmDeepLinkLayout(); }
+    if (name === 'crm-reports') { applyCrmDeepLinkLayout(); initTicketReport(); }
 }
 
 // ----- recordings -----
@@ -3717,6 +3726,89 @@ function twOpen360() {
   showView('crm');
   setCrmSubtab('profile');
   selectCrmCustomer(crmWs.ticket.customer_id);
+}
+
+// ----- Ticket Reports (T4) -----
+function fmtMin(m) {
+  if (m == null || !isFinite(m)) return '—';
+  const a = Math.abs(Math.round(m));
+  return a >= 60 ? (Math.floor(a / 60) + 'h ' + String(a % 60).padStart(2, '0') + 'm') : (a + 'm');
+}
+function repIsoDay(d) {
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function initTicketReport() {
+  const f = document.getElementById('crm-rep-from');
+  const t = document.getElementById('crm-rep-to');
+  if (f && !f.value) f.value = repIsoDay(new Date(Date.now() - 29 * 86400000));
+  if (t && !t.value) t.value = repIsoDay(new Date());
+  loadTicketReport();
+}
+async function loadTicketReport() {
+  const body = document.getElementById('crm-rep-body');
+  if (!body) return;
+  const f = document.getElementById('crm-rep-from');
+  const t = document.getElementById('crm-rep-to');
+  const qs = '?from=' + encodeURIComponent(f ? f.value : '') + '&to=' + encodeURIComponent(t ? t.value : '');
+  try {
+    const d = await apiJson('/api/crm/tickets/report' + qs);
+    if (!d || !d.ok) throw new Error('load failed');
+    renderTicketReport(d);
+  } catch (e) {
+    body.innerHTML = '<div class="alert alert-danger py-2">Could not load the report: ' + escapeHtml(e.message || 'error') + '</div>';
+  }
+}
+function repBreakdown(title, map, total) {
+  const rows = Object.keys(map || {}).sort((a, b) => map[b] - map[a]).map(k => {
+    const v = map[k];
+    const pct = total ? Math.round(100 * v / total) : 0;
+    return '<div class="d-flex align-items-center gap-2 py-1 border-bottom"><span class="small" style="min-width:110px">' + escapeHtml(k) + '</span>'
+      + '<div class="progress flex-grow-1" style="height:7px"><div class="progress-bar bg-primary" style="width:' + pct + '%"></div></div>'
+      + '<span class="small fw-semibold" style="min-width:56px;text-align:end">' + v + ' · ' + pct + '%</span></div>';
+  }).join('');
+  return '<div class="col-md-4"><div class="card h-100"><div class="card-body py-2"><div class="fw-semibold mb-1">' + escapeHtml(title) + '</div>'
+    + (rows || '<div class="small text-muted">No data in this period.</div>') + '</div></div></div>';
+}
+function renderTicketReport(d) {
+  const body = document.getElementById('crm-rep-body');
+  if (!body) return;
+  const sla = d.sla || {};
+  const resp = sla.response || {};
+  const reso = sla.resolution || {};
+  const stat = (label, val, sub) => '<div class="col"><div class="border rounded p-2 text-center h-100"><div class="fs-5 fw-semibold">' + val + '</div><div class="small text-muted">' + label + (sub ? '<br>' + sub : '') + '</div></div></div>';
+  const pctTxt = (p) => p == null ? '—' : (p + '%');
+  const slaRow = (label, leg, countLabel) => {
+    const p = leg.compliance_pct;
+    const cls = p == null ? 'bg-secondary' : (p >= 90 ? 'bg-success' : (p >= 70 ? 'bg-warning' : 'bg-danger'));
+    return '<div class="py-1 border-bottom"><div class="d-flex justify-content-between small"><span>' + label + '</span><span><strong>' + pctTxt(p) + '</strong> within target · avg ' + fmtMin(leg.avg_min) + ' · ' + countLabel + '</span></div>'
+      + '<div class="progress mt-1" style="height:7px"><div class="progress-bar ' + cls + '" style="width:' + (p == null ? 0 : p) + '%"></div></div></div>';
+  };
+  const agentRows = (d.agents || []).map(a =>
+    '<tr><td>' + escapeHtml(a.name || 'Unassigned') + '</td><td>' + a.assigned_created + '</td><td>' + a.resolved_period + '</td><td>' + a.open_now + '</td>'
+    + '<td>' + (a.breached_now ? '<span class="badge bg-danger">' + a.breached_now + '</span>' : '0') + '</td></tr>').join('');
+  body.innerHTML =
+    '<div class="row g-2 mb-2">'
+    + stat('Created', d.created, 'in period')
+    + stat('Resolved', d.resolved, 'in period')
+    + stat('Open now', d.open_now, d.unassigned_open + ' unassigned')
+    + stat('SLA breached now', '<span class="' + (sla.breached_now ? 'text-danger' : '') + '">' + (sla.breached_now || 0) + '</span>', 'open tickets')
+    + stat('Avg first response', fmtMin(resp.avg_min), (resp.responded || 0) + ' responded')
+    + stat('Avg resolution', fmtMin(reso.avg_min), (reso.resolved || 0) + ' resolved')
+    + '</div>'
+    + '<div class="row g-2 mb-2">'
+    + repBreakdown('By status (created)', d.by_status_created, d.created)
+    + repBreakdown('By category', d.by_category, d.created)
+    + repBreakdown('By source', d.by_source, d.created)
+    + '</div>'
+    + '<div class="row g-2"><div class="col-md-6"><div class="card h-100"><div class="card-body py-2"><div class="fw-semibold mb-1">SLA compliance</div>'
+    + slaRow('First response', resp, (resp.within || 0) + ' of ' + (resp.responded || 0))
+    + slaRow('Resolution', reso, (reso.within || 0) + ' of ' + (reso.resolved || 0))
+    + '<div class="small text-muted mt-2">Compliance = handled within the priority\'s target (see SLA targets in the Tickets Queue). Breached-now counts open tickets whose response or resolution deadline has passed.</div>'
+    + '</div></div></div>'
+    + '<div class="col-md-6"><div class="card h-100"><div class="card-body py-2"><div class="fw-semibold mb-1">Per agent</div>'
+    + '<div class="table-responsive"><table class="table table-sm align-middle mb-0"><thead class="table-light"><tr><th>Agent</th><th>Assigned</th><th>Resolved</th><th>Open now</th><th>Breached</th></tr></thead><tbody>'
+    + (agentRows || '<tr><td colspan="5" class="text-muted small">No agent activity in this period.</td></tr>')
+    + '</tbody></table></div></div></div></div></div>';
 }
 
 function renderTicketsQueue(rows) {

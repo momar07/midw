@@ -1125,6 +1125,95 @@ app.get('/api/crm/tickets/stats', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Ticketing T4: ticket reports for a period (volume, SLA, agents).
+app.get('/api/crm/tickets/report', async (req, res) => {
+    try {
+        const dayMs = 86400000;
+        const toRaw = String(req.query.to || '').slice(0, 10);
+        const fromRaw = String(req.query.from || '').slice(0, 10);
+        const toDate = /^\d{4}-\d{2}-\d{2}$/.test(toRaw) ? toRaw : new Date().toISOString().slice(0, 10);
+        const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(fromRaw) ? fromRaw : new Date(Date.now() - 29 * dayMs).toISOString().slice(0, 10);
+        const from = fromDate + ' 00:00:00';
+        const to = toDate + ' 23:59:59';
+        const policies = await crmdb.slaPolicies();
+        const mins = (a, b) => {
+            const pa = a instanceof Date ? a.getTime() : new Date(String(a).replace(' ', 'T')).getTime();
+            const pb = b instanceof Date ? b.getTime() : new Date(String(b).replace(' ', 'T')).getTime();
+            return (isFinite(pa) && isFinite(pb)) ? Math.round((pb - pa) / 60000) : null;
+        };
+        const [created] = await crmdb.pool.execute(
+            'SELECT id, priority, status, category, source, assigned_agent_id, created_at, first_response_at, resolved_at, sla_response_breached, sla_resolve_breached '
+            + 'FROM crm_tickets WHERE created_at >= ? AND created_at <= ? ORDER BY id DESC LIMIT 5000', [from, to]);
+        const [resolvedRows] = await crmdb.pool.execute(
+            'SELECT id, priority, assigned_agent_id, created_at, resolved_at FROM crm_tickets WHERE resolved_at >= ? AND resolved_at <= ? LIMIT 5000', [from, to]);
+        const [openByStatus] = await crmdb.pool.execute(
+            "SELECT status, COUNT(*) AS c FROM crm_tickets WHERE status <> 'Closed' GROUP BY status");
+        const [openByAgent] = await crmdb.pool.execute(
+            "SELECT assigned_agent_id, COUNT(*) AS c, SUM(CASE WHEN sla_response_breached = 1 OR sla_resolve_breached = 1 THEN 1 ELSE 0 END) AS b "
+            + "FROM crm_tickets WHERE status <> 'Closed' GROUP BY assigned_agent_id");
+        const [agentRows] = await crmdb.pool.execute('SELECT id, username, agent_name FROM asterisk.cc_agents');
+        const agentName = {};
+        agentRows.forEach(a => { agentName[a.id] = a.agent_name || a.username; });
+
+        const byStatus = {}, byCategory = {}, bySource = {};
+        let responded = 0, respWithin = 0, respSum = 0;
+        created.forEach(t => {
+            byStatus[t.status || 'Open'] = (byStatus[t.status || 'Open'] || 0) + 1;
+            const cat = t.category || 'General';
+            byCategory[cat] = (byCategory[cat] || 0) + 1;
+            const src = t.source === 'whatsapp' ? 'WhatsApp' : (t.source === 'call' ? 'Call' : 'Manual');
+            bySource[src] = (bySource[src] || 0) + 1;
+            const pol = policies[t.priority];
+            if (t.first_response_at) {
+                const m = mins(t.created_at, t.first_response_at);
+                if (m != null) { responded += 1; respSum += m; if (pol && m <= pol.response_min) respWithin += 1; }
+            }
+        });
+        let resWithin = 0, resSum = 0, resCounted = 0;
+        resolvedRows.forEach(t => {
+            const m = mins(t.created_at, t.resolved_at);
+            const pol = policies[t.priority];
+            if (m != null) { resCounted += 1; resSum += m; if (pol && m <= pol.resolve_min) resWithin += 1; }
+        });
+        let openNow = 0, unassignedOpen = 0, breachedNow = 0;
+        const openStatusMap = {};
+        openByStatus.forEach(r => { openNow += Number(r.c) || 0; openStatusMap[r.status] = Number(r.c) || 0; });
+        const perAgent = {};
+        const agentSlot = (id) => {
+            const key = id == null ? 0 : id;
+            if (!perAgent[key]) perAgent[key] = { agent_id: key || null, name: key ? (agentName[key] || ('Agent #' + key)) : 'Unassigned', assigned_created: 0, resolved_period: 0, open_now: 0, breached_now: 0 };
+            return perAgent[key];
+        };
+        created.forEach(t => { agentSlot(t.assigned_agent_id).assigned_created += 1; });
+        resolvedRows.forEach(t => { agentSlot(t.assigned_agent_id).resolved_period += 1; });
+        openByAgent.forEach(r => {
+            const s = agentSlot(r.assigned_agent_id);
+            s.open_now += Number(r.c) || 0;
+            s.breached_now += Number(r.b) || 0;
+            breachedNow += Number(r.b) || 0;
+            if (r.assigned_agent_id == null) unassignedOpen += Number(r.c) || 0;
+        });
+        res.json({
+            ok: true,
+            period: { from: fromDate, to: toDate },
+            created: created.length,
+            resolved: resolvedRows.length,
+            open_now: openNow,
+            unassigned_open: unassignedOpen,
+            by_status_created: byStatus,
+            by_status_open: openStatusMap,
+            by_category: byCategory,
+            by_source: bySource,
+            sla: {
+                response: { responded, within: respWithin, compliance_pct: responded ? Math.round(1000 * respWithin / responded) / 10 : null, avg_min: responded ? Math.round(respSum / responded) : null },
+                resolution: { resolved: resCounted, within: resWithin, compliance_pct: resCounted ? Math.round(1000 * resWithin / resCounted) / 10 : null, avg_min: resCounted ? Math.round(resSum / resCounted) : null },
+                breached_now: breachedNow,
+            },
+            agents: Object.values(perAgent).sort((a, b) => (b.open_now + b.assigned_created) - (a.open_now + a.assigned_created)),
+        });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.post('/api/crm/tickets/bulk', async (req, res) => {
     try {
         const b = req.body || {};
