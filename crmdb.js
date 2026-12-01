@@ -337,6 +337,24 @@ async function ensureSchema() {
         'ALTER TABLE crm_customers ADD COLUMN first_contact_at DATETIME NULL');
     await addColumnIfMissing('crm_customers', 'first_contact_breaches',
         'ALTER TABLE crm_customers ADD COLUMN first_contact_breaches INT DEFAULT 0');
+    // Call dispositions (wrap-up): chip color, follow-up requirement, the
+    // optional quick action (materialized as a real automation rule,
+    // rule_id), and display order.
+    await addColumnIfMissing('crm_dispositions', 'color',
+        "ALTER TABLE crm_dispositions ADD COLUMN color VARCHAR(16) DEFAULT '#0d6efd'");
+    await addColumnIfMissing('crm_dispositions', 'requires_follow_up',
+        'ALTER TABLE crm_dispositions ADD COLUMN requires_follow_up TINYINT(1) DEFAULT 0');
+    await addColumnIfMissing('crm_dispositions', 'quick_action',
+        "ALTER TABLE crm_dispositions ADD COLUMN quick_action VARCHAR(24) DEFAULT 'none'");
+    await addColumnIfMissing('crm_dispositions', 'quick_stage',
+        'ALTER TABLE crm_dispositions ADD COLUMN quick_stage VARCHAR(24) NULL');
+    await addColumnIfMissing('crm_dispositions', 'rule_id',
+        'ALTER TABLE crm_dispositions ADD COLUMN rule_id INT NULL');
+    await addColumnIfMissing('crm_dispositions', 'sort_order',
+        'ALTER TABLE crm_dispositions ADD COLUMN sort_order INT DEFAULT 0');
+    // The follow-up task a wrap-up created for an interaction (create once).
+    await addColumnIfMissing('crm_interactions', 'followup_task_id',
+        'ALTER TABLE crm_interactions ADD COLUMN followup_task_id INT NULL');
     // SLA stamps (Ticketing T2): first agent action, resolution, breach flags
     await addColumnIfMissing('crm_tickets', 'first_response_at',
         'ALTER TABLE crm_tickets ADD COLUMN first_response_at DATETIME NULL');
@@ -405,6 +423,23 @@ async function timeline(entry) {
     } catch (e) {
         console.warn('crm timeline write failed: ' + e.message);
     }
+}
+
+// Lookup ONLY (never creates): the customer a phone number belongs to,
+// or null. The call auto-logger uses this — an unknown number must not
+// spawn a customer record just because it called.
+async function findCustomerByPhone(rawPhone) {
+    const normalized = normalizePhone(rawPhone);
+    if (!normalized) return null;
+    const [extra] = await pool.execute(
+        'SELECT customer_id AS id FROM crm_customer_phones WHERE phone_normalized = ? LIMIT 1', [normalized]);
+    if (extra.length) {
+        const [c] = await pool.execute('SELECT * FROM crm_customers WHERE id = ?', [extra[0].id]);
+        return c[0] || null;
+    }
+    const [main] = await pool.execute(
+        'SELECT * FROM crm_customers WHERE phone_normalized = ? LIMIT 1', [normalized]);
+    return main[0] || null;
 }
 
 // The one find-or-create every entry point shares (screen pop, WhatsApp
@@ -506,6 +541,10 @@ const SETTINGS_DEFAULTS = {
     first_contact_sla_enabled: 1,
     first_contact_sla_minutes: 120,
     owner_ring_seconds: 20,
+    // Call dispositions (wrap-up): master switch + mandatory flag. The
+    // choices themselves live in crm_dispositions (per-company data).
+    dispositions_enabled: 1,
+    dispositions_required: 0,
     // KPI scorecard family weights (his approved defaults, Settings-editable)
     kpi_w_results: 30,
     kpi_w_activity: 20,
@@ -667,6 +706,7 @@ module.exports = {
     ensureSchema,
     timeline,
     findOrCreateCustomer,
+    findCustomerByPhone,
     slaPolicies,
     slaStateFor,
     invalidateSlaCache,

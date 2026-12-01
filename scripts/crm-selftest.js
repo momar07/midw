@@ -141,6 +141,7 @@ async function q1(sql, params) {
 const fx = {
     customers: [], companies: [], tickets: [], deals: [], tasks: [],
     rules: [], segments: [], tags: [], fieldDefs: [], interactions: [],
+    dispositions: [],
 };
 let A1 = null; // first active agent
 let A2 = null; // second active agent (may be null)
@@ -370,7 +371,7 @@ async function snapshotSettings() {
     const r = await api('GET', '/api/crm/settings');
     if (r.status === 200 && r.json && r.json.settings) saved.settings = r.json.settings;
     saved.slaPolicies = await q('SELECT priority, response_min, resolve_min FROM crm_sla_policies');
-    for (const k of ['first_contact_sla_minutes', 'first_contact_sla_enabled', 'distribution_strategy']) {
+    for (const k of ['first_contact_sla_minutes', 'first_contact_sla_enabled', 'distribution_strategy', 'dispositions_enabled', 'dispositions_required']) {
         const row = await q1('SELECT svalue FROM crm_settings WHERE skey = ?', [k]);
         saved.crmSettingsRows[k] = row ? row.svalue : null;
     }
@@ -469,6 +470,47 @@ async function testFlows() {
 }
 
 // ---------------------------------------------------------------- automation tests
+async function testWrapup() {
+    group('Wrap-up · dispositions, quick actions, pending call');
+    const custId = await makeCustomer('Wrapup');
+    const d = await api('POST', '/api/crm/dispositions', { label: TAG + ' Interested', color: '#198754', quick_action: 'create_deal' });
+    check('disposition create answers', d.status === 201 && !!(d.json && d.json.id), 'HTTP ' + d.status);
+    if (d.json && d.json.id) fx.dispositions.push(d.json.id);
+    const dispCode = d.json && d.json.code;
+    const rules = await api('GET', '/api/crm/rules');
+    const drule = ((rules.json && rules.json.rules) || []).find(r => r.name === 'Disposition · ' + TAG + ' Interested');
+    check('quick action materialized as an active rule', !!drule && Number(drule.is_active) === 1, drule ? 'is_active=' + drule.is_active : 'rule missing');
+    const uid = 'TESTUID-' + RUN;
+    const ins = await api('POST', '/api/crm/interactions', { customer_id: custId, direction: 'outbound', channel: 'call', cdr_uniqueid: uid });
+    check('call insert answers', ins.status === 201 && !!(ins.json && ins.json.id), 'HTTP ' + ins.status);
+    const pend = await api('GET', '/api/crm/customers/' + custId + '/pending-call');
+    check('pending-call returns the unwrapped call', !!(pend.json && pend.json.pending && ins.json && pend.json.pending.interaction_id === ins.json.id), JSON.stringify(pend.json && pend.json.pending));
+    const fu = new Date(Date.now() + 2 * 86400000);
+    const fuTxt = fu.getFullYear() + '-' + String(fu.getMonth() + 1).padStart(2, '0') + '-' + String(fu.getDate()).padStart(2, '0') + ' 10:00:00';
+    const upd = await api('POST', '/api/crm/interactions', { cdr_uniqueid: uid, disposition_code: dispCode, notes: TAG + ' wrap note', follow_up_at: fuTxt });
+    check('wrap-up updates the same row (no duplicate)', upd.status === 200 && !!upd.json && upd.json.updated === true && ins.json && upd.json.id === ins.json.id, 'HTTP ' + upd.status + ' ' + JSON.stringify(upd.json));
+    const prof = await api('GET', '/api/crm/customers/' + custId + '/profile');
+    check('quick-action rule opened a deal', (((prof.json && prof.json.deals) || []).some(x => String(x.title || '').indexOf('Deal from call') === 0)), JSON.stringify(((prof.json && prof.json.deals) || []).map(x => x.title)));
+    const tasks = await api('GET', '/api/crm/tasks?customer_id=' + custId);
+    check('follow-up task created by the wrap-up', (((tasks.json && tasks.json.tasks) || []).some(t => String(t.title || '').indexOf('Follow up') === 0)), 'tasks=' + (((tasks.json && tasks.json.tasks) || []).length));
+    const pend2 = await api('GET', '/api/crm/customers/' + custId + '/pending-call');
+    check('pending-call clears after the wrap-up', !!(pend2.json && pend2.json.pending === null), JSON.stringify(pend2.json && pend2.json.pending));
+    await setSettings({ dispositions_enabled: true, dispositions_required: true });
+    const ins2 = await api('POST', '/api/crm/interactions', { customer_id: custId, direction: 'inbound', channel: 'call', cdr_uniqueid: 'TESTUID2-' + RUN, disposition_code: dispCode });
+    check('insert with an outcome passes under mandatory', ins2.status === 201, 'HTTP ' + ins2.status);
+    const bad = await api('POST', '/api/crm/interactions', { customer_id: custId, direction: 'inbound', channel: 'call' });
+    check('outcome-less log refused under mandatory (400)', bad.status === 400, 'HTTP ' + bad.status);
+    await setSettings({
+        dispositions_enabled: saved.settings ? !!saved.settings.dispositions_enabled : true,
+        dispositions_required: saved.settings ? !!saved.settings.dispositions_required : false,
+    });
+    const off = await api('PUT', '/api/crm/dispositions/' + (d.json && d.json.id), { quick_action: 'none' });
+    check('disposition update answers', off.status === 200, 'HTTP ' + off.status);
+    const rules2 = await api('GET', '/api/crm/rules');
+    const drule2 = ((rules2.json && rules2.json.rules) || []).find(r => r.name === 'Disposition · ' + TAG + ' Interested');
+    check('rule deactivated with the quick action', !!drule2 && Number(drule2.is_active) === 0, drule2 ? 'is_active=' + drule2.is_active : 'rule missing');
+}
+
 async function testAuto() {
     group('Automation · instant triggers');
     let custA = null;
@@ -588,6 +630,11 @@ async function cleanup() {
             await api('DELETE', '/api/crm/rules/' + id);
             await q('DELETE FROM crm_rule_runs WHERE rule_id = ?', [id]);
         }
+        for (const id of fx.dispositions) {
+            await q('DELETE FROM crm_rule_runs WHERE rule_id IN (SELECT rule_id FROM crm_dispositions WHERE id = ? AND rule_id IS NOT NULL)', [id]);
+            await q('DELETE FROM crm_rules WHERE id IN (SELECT rule_id FROM crm_dispositions WHERE id = ? AND rule_id IS NOT NULL)', [id]);
+            await q('DELETE FROM crm_dispositions WHERE id = ?', [id]);
+        }
         if (fx.customers.length) {
             const inList = fx.customers.map(() => '?').join(',');
             await q('DELETE FROM crm_ticket_comments WHERE ticket_id IN (SELECT id FROM crm_tickets WHERE customer_id IN (' + inList + '))', fx.customers);
@@ -670,7 +717,7 @@ async function cleanup() {
     try {
         if (!ONLY || ONLY === 'api') await testApi();
         if (!ONLY || ONLY === 'flows') await testFlows();
-        if (!ONLY || ONLY === 'auto') await testAuto();
+        if (!ONLY || ONLY === 'auto') { await testWrapup(); await testAuto(); }
     } finally {
         if (KEEP) console.log('\n(--keep: fixtures left in place, prefix ' + TAG + ')');
         else await cleanup();

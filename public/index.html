@@ -689,9 +689,10 @@
           <div class="card mb-2" id="crm-log-card" style="display:none">
             <div class="card-header py-2 d-flex justify-content-between align-items-center" style="cursor:pointer" onclick="crmToggleLogCall()"><strong>Log Call / Interaction</strong><span class="small text-muted" id="crm-logcall-chev">▸ expand</span></div>
             <div class="card-body crm-form-compact" id="crm-logcall-body" style="display:none">
+              <div id="crm-wrapup"></div>
               <div class="row g-2">
                 <div class="col-md-3"><label class="form-label">Direction</label><select class="form-select" id="crm-log-direction"><option value="inbound">inbound</option><option value="outbound">outbound</option><option value="manual">manual</option></select></div>
-                <div class="col-md-4"><label class="form-label">Disposition</label><select class="form-select" id="crm-log-disposition"><option value="">(none)</option></select></div>
+                <div class="col-md-4" id="crm-log-disp-wrap"><label class="form-label">Disposition</label><select class="form-select" id="crm-log-disposition"><option value="">(none)</option></select></div>
                 <div class="col-md-5"><label class="form-label">Follow-up</label><input type="datetime-local" class="form-control" id="crm-log-followup"></div>
                 <div class="col-12"><label class="form-label">Notes</label><textarea class="form-control" id="crm-log-notes" rows="2"></textarea></div>
               </div>
@@ -885,6 +886,35 @@
         <div class="mt-3 d-flex gap-2 align-items-center">
           <button type="button" class="btn btn-primary" onclick="saveCrmSettings()">Save settings</button>
           <span class="small text-muted" id="crm-set-msg"></span>
+        </div>
+      </div>
+    </div>
+    <div class="card mb-2">
+      <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <strong>Call dispositions — wrap-up outcomes</strong>
+        <div class="form-check form-switch mb-0">
+          <input class="form-check-input" type="checkbox" id="crm-disp-enabled" onchange="crmDispEnabledChanged()">
+          <label class="form-check-label" for="crm-disp-enabled">Enabled</label>
+        </div>
+      </div>
+      <div class="card-body" id="crm-disp-body">
+        <div class="form-check mb-2">
+          <input class="form-check-input" type="checkbox" id="crm-disp-required">
+          <label class="form-check-label" for="crm-disp-required">Mandatory — an agent must pick an outcome to close a call wrap-up (no Skip, and unwrapped calls stay marked “no outcome yet”)</label>
+        </div>
+        <p class="small text-muted mb-2">The outcomes an agent picks after a call. Each can carry a color, require a follow-up date, and run a quick action. A quick action is created as a real automation rule (trigger: Call logged) — visible and editable on the Automation page. Switching an outcome off keeps its history intact.</p>
+        <div id="crm-disp-list"><div class="text-muted small">Loading…</div></div>
+        <div class="d-flex flex-wrap gap-2 align-items-end mt-2 border-top pt-2">
+          <div><label class="form-label small mb-1">New outcome label</label><input class="form-control form-control-sm" id="crm-disp-new-label" placeholder="e.g. Quotation sent"></div>
+          <div><label class="form-label small mb-1">Color</label><input type="color" class="form-control form-control-sm form-control-color" id="crm-disp-new-color" value="#0d6efd"></div>
+          <div><label class="form-label small mb-1">Quick action</label><select class="form-select form-select-sm" id="crm-disp-new-action"><option value="none">No action</option><option value="create_deal">Open a deal</option><option value="create_task">Create a task for the caller</option><option value="move_deal_stage">Move the open deal to…</option></select></div>
+          <div><label class="form-label small mb-1">Stage</label><select class="form-select form-select-sm" id="crm-disp-new-stage"><option>New</option><option>Qualified</option><option>Proposal</option><option>Negotiation</option><option>Won</option><option>Lost</option></select></div>
+          <label class="small mb-1"><input type="checkbox" id="crm-disp-new-followup"> Needs follow-up date</label>
+          <button type="button" class="btn btn-sm btn-primary" onclick="crmDispAdd()">+ Add outcome</button>
+        </div>
+        <div class="mt-3 d-flex gap-2 align-items-center">
+          <button type="button" class="btn btn-primary" onclick="saveCrmDispositions()">Save dispositions</button>
+          <span class="small text-muted" id="crm-disp-msg"></span>
         </div>
       </div>
     </div>
@@ -2690,6 +2720,7 @@ function openSocket() {
       else if (msg.type === 'crm_sla_breach') handleCrmSlaBreach(msg);
       else if (msg.type === 'crm_lead_breach') handleCrmLeadBreach(msg);
       else if (msg.type === 'crm_rule_notify') showCrmToast('Rule · ' + (msg.rule || ''), msg.message || 'Automation fired');
+      else if (msg.type === 'crm_call_logged') handleCrmCallLogged(msg);
     };
     socket.onclose = function () { wsConnected = false; socket = null; if (!token() && !issabelSso) { setStatus('unauthorized','text-danger'); return; } scheduleReconnect(); };
     socket.onerror = function () { /* close handler handles retry/status */ };
@@ -3228,6 +3259,13 @@ async function loadCrmDispositions() {
   if (!token() && !issabelSso) return;
   const data = await apiJson('api/crm/dispositions').catch(()=>({rows:[]}));
   crmDispositions = data.rows || [];
+  // The master switch hides the field everywhere (his spec: companies
+  // that do not use dispositions should not see them at all).
+  try {
+    const st = await apiJson('/api/crm/settings');
+    const wrap = el('crm-log-disp-wrap');
+    if (wrap && st && st.settings) wrap.style.display = Number(st.settings.dispositions_enabled) ? '' : 'none';
+  } catch (e) {}
   const sel = el('crm-log-disposition');
   if (!sel) return;
   const cur = sel.value;
@@ -3516,6 +3554,7 @@ async function renderCrm360(id) {
       crmToggleLogCall(true);
     } else { lc2.style.display = 'none'; }
   }
+  if (crm360Kind === 'call') loadCrmWrapup(id);
   crm360Events = [];
   loadCrm360Timeline(id, false);
   loadCrm360AllTags(id, data.tags || []);
@@ -4954,6 +4993,10 @@ async function initCrmSettings() {
     if (el('crm-set-w-speed')) el('crm-set-w-speed').value = s.kpi_w_speed != null ? s.kpi_w_speed : 15;
     if (el('crm-set-w-quality')) el('crm-set-w-quality').value = s.kpi_w_quality != null ? s.kpi_w_quality : 15;
     if (el('crm-set-pool-count')) el('crm-set-pool-count').textContent = (data && data.pool_count != null) ? (data.pool_count + ' waiting') : '—';
+    if (el('crm-disp-enabled')) el('crm-disp-enabled').checked = !!s.dispositions_enabled;
+    if (el('crm-disp-required')) el('crm-disp-required').checked = !!s.dispositions_required;
+    crmDispEnabledChanged();
+    loadCrmDispositions();
   } catch (e) { showCrmToast(e.message || 'Settings load failed', 'danger'); }
 }
 
@@ -4973,6 +5016,117 @@ async function saveCrmSettings() {
     if (el('crm-set-msg')) el('crm-set-msg').textContent = 'Saved ' + new Date().toLocaleTimeString();
     showCrmToast('CRM settings saved', 'success');
     initCrmSettings();
+  } catch (e) { showCrmToast(e.message || 'Save failed', 'danger'); }
+}
+
+// Call dispositions manager (CRM Settings). Rows are edited in place
+// and written by Save; the quick action materializes server-side as a
+// real automation rule.
+let crmDispRows = [];
+
+function crmDispEnabledChanged() {
+  const on = el('crm-disp-enabled') ? el('crm-disp-enabled').checked : true;
+  const body = el('crm-disp-body');
+  if (body) { body.style.opacity = on ? '' : '0.45'; body.style.pointerEvents = on ? '' : 'none'; }
+}
+
+async function loadCrmDispositions() {
+  const wrap = el('crm-disp-list');
+  if (!wrap) return;
+  try {
+    const data = await apiJson('/api/crm/dispositions?all=1');
+    crmDispRows = (data && data.rows) || [];
+    renderCrmDispositions();
+  } catch (e) { wrap.innerHTML = '<div class="text-danger small">' + escapeHtml(e.message || 'load failed') + '</div>'; }
+}
+
+function crmDispQaOptions(sel) {
+  return [['none', 'No action'], ['create_deal', 'Open a deal'], ['create_task', 'Task for the caller'], ['move_deal_stage', 'Move open deal to…']]
+    .map(([v, l]) => '<option value="' + v + '"' + (sel === v ? ' selected' : '') + '>' + l + '</option>').join('');
+}
+function crmDispStageOptions(sel) {
+  return ['New', 'Qualified', 'Proposal', 'Negotiation', 'Won', 'Lost']
+    .map(s => '<option' + (sel === s ? ' selected' : '') + '>' + s + '</option>').join('');
+}
+
+function renderCrmDispositions() {
+  const wrap = el('crm-disp-list');
+  if (!wrap) return;
+  if (!crmDispRows.length) { wrap.innerHTML = '<div class="text-muted small">No outcomes yet — add the first one below.</div>'; return; }
+  wrap.innerHTML = crmDispRows.map((d, i) =>
+    '<div class="d-flex flex-wrap gap-2 align-items-center border-bottom py-2">'
+    + '<input type="color" class="form-control form-control-sm form-control-color" id="crm-disp-color-' + d.id + '" value="' + escapeHtml(d.color || '#0d6efd') + '">'
+    + '<input class="form-control form-control-sm" id="crm-disp-label-' + d.id + '" value="' + escapeHtml(d.label || '') + '" style="max-width:200px">'
+    + '<span class="badge bg-light text-dark border mono">' + escapeHtml(d.code) + '</span>'
+    + '<label class="small mb-0"><input type="checkbox" id="crm-disp-fu-' + d.id + '"' + (Number(d.requires_follow_up) ? ' checked' : '') + '> needs follow-up</label>'
+    + '<select class="form-select form-select-sm" id="crm-disp-qa-' + d.id + '" style="width:auto">' + crmDispQaOptions(d.quick_action || 'none') + '</select>'
+    + '<select class="form-select form-select-sm" id="crm-disp-stage-' + d.id + '" style="width:auto">' + crmDispStageOptions(d.quick_stage || 'Qualified') + '</select>'
+    + (d.rule_id ? '<a href="#" class="small text-decoration-none" onclick="showView(\'crm-automation\');return false;" title="Open the Automation page">⚡ rule</a>' : '')
+    + '<label class="small mb-0"><input type="checkbox" id="crm-disp-active-' + d.id + '"' + (Number(d.is_active) ? ' checked' : '') + '> active</label>'
+    + '<span class="ms-auto d-flex gap-1">'
+    + '<button type="button" class="btn btn-sm btn-outline-secondary" onclick="crmDispMove(' + d.id + ',-1)" ' + (i === 0 ? 'disabled' : '') + '>↑</button>'
+    + '<button type="button" class="btn btn-sm btn-outline-secondary" onclick="crmDispMove(' + d.id + ',1)" ' + (i === crmDispRows.length - 1 ? 'disabled' : '') + '>↓</button>'
+    + '</span></div>'
+  ).join('');
+}
+
+function crmDispMove(id, dir) {
+  const i = crmDispRows.findIndex(d => d.id === id);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= crmDispRows.length) return;
+  // capture pending edits before re-rendering
+  crmDispCollect();
+  const tmp = crmDispRows[i]; crmDispRows[i] = crmDispRows[j]; crmDispRows[j] = tmp;
+  crmDispRows.forEach((d, k) => { d.sort_order = k + 1; });
+  renderCrmDispositions();
+}
+
+function crmDispCollect() {
+  for (const d of crmDispRows) {
+    const g = (suffix) => el('crm-disp-' + suffix + '-' + d.id);
+    if (g('label')) d.label = g('label').value;
+    if (g('color')) d.color = g('color').value;
+    if (g('fu')) d.requires_follow_up = g('fu').checked ? 1 : 0;
+    if (g('qa')) d.quick_action = g('qa').value;
+    if (g('stage')) d.quick_stage = g('stage').value;
+    if (g('active')) d.is_active = g('active').checked ? 1 : 0;
+  }
+}
+
+async function crmDispAdd() {
+  const label = el('crm-disp-new-label') ? el('crm-disp-new-label').value.trim() : '';
+  if (!label) { showCrmToast('Give the outcome a label first', 'danger'); return; }
+  try {
+    await apiJson('/api/crm/dispositions', { method: 'POST', body: JSON.stringify({
+      label,
+      color: el('crm-disp-new-color') ? el('crm-disp-new-color').value : '#0d6efd',
+      quick_action: el('crm-disp-new-action') ? el('crm-disp-new-action').value : 'none',
+      quick_stage: el('crm-disp-new-stage') ? el('crm-disp-new-stage').value : 'Qualified',
+      requires_follow_up: el('crm-disp-new-followup') ? el('crm-disp-new-followup').checked : false,
+    }) });
+    if (el('crm-disp-new-label')) el('crm-disp-new-label').value = '';
+    showCrmToast('Outcome added', 'success');
+    loadCrmDispositions();
+  } catch (e) { showCrmToast(e.message || 'Add failed', 'danger'); }
+}
+
+async function saveCrmDispositions() {
+  try {
+    crmDispCollect();
+    await apiJson('/api/crm/settings', { method: 'PUT', body: JSON.stringify({
+      dispositions_enabled: el('crm-disp-enabled') ? el('crm-disp-enabled').checked : true,
+      dispositions_required: el('crm-disp-required') ? el('crm-disp-required').checked : false,
+    }) });
+    for (const d of crmDispRows) {
+      await apiJson('/api/crm/dispositions/' + d.id, { method: 'PUT', body: JSON.stringify({
+        label: d.label, color: d.color, requires_follow_up: !!Number(d.requires_follow_up),
+        is_active: !!Number(d.is_active), sort_order: d.sort_order,
+        quick_action: d.quick_action || 'none', quick_stage: d.quick_stage || 'Qualified',
+      }) });
+    }
+    if (el('crm-disp-msg')) el('crm-disp-msg').textContent = 'Saved ' + new Date().toLocaleTimeString();
+    showCrmToast('Dispositions saved', 'success');
+    loadCrmDispositions();
   } catch (e) { showCrmToast(e.message || 'Save failed', 'danger'); }
 }
 
@@ -5368,6 +5522,8 @@ async function runFeSelftest() {
       showView('crm-settings');
       await feWaitFor('settings strategy select', () => { const s = el('crm-set-strategy'); return s && s.value; });
       feCheck('strategy select populated (' + (el('crm-set-strategy') || {}).value + ')', true);
+      await feWaitFor('dispositions manager', () => { const l = el('crm-disp-list'); return l && !l.textContent.includes('Loading'); });
+      feCheck('dispositions manager rendered with the outcomes list', true);
     });
     await feStep('scorecard renders agent rows', async () => {
       showView('crm-scorecard');
@@ -5411,6 +5567,183 @@ async function runFeSelftest() {
     }
     if (btn) { btn.disabled = false; btn.textContent = '▶ Run the walk'; }
   }
+}
+
+// Call wrap-up: finished calls are auto-logged from the CDR by the
+// server; this card (top of the Log Call card, Calls tab) lets the
+// agent add the outcome in one tap. State survives re-renders via
+// crmWrapup; skipped interaction ids are remembered for the session.
+let crmWrapup = null;
+const crmWrapupSkip = new Set();
+let crmWrapupAudio = null;
+
+function handleCrmCallLogged(msg) {
+  if (!msg || !msg.customer_id) return;
+  if (crmSelectedId && String(crmSelectedId) === String(msg.customer_id)) {
+    crm360SetKind('call');
+  } else {
+    showCrmToast('Call logged', 'Your call with ' + (msg.customer_name || 'a customer') + ' was logged to their file — open them to wrap it up.', 'success');
+  }
+}
+
+async function loadCrmWrapup(customerId) {
+  const box = el('crm-wrapup');
+  if (!box) return;
+  try {
+    const data = await apiJson('/api/crm/customers/' + customerId + '/pending-call');
+    if (!data || !data.pending) { box.innerHTML = ''; crmWrapup = null; return; }
+    if (crmWrapupSkip.has(data.pending.interaction_id)) { box.innerHTML = ''; return; }
+    const disps = await apiJson('/api/crm/dispositions').catch(() => ({ rows: [] }));
+    crmWrapup = {
+      customerId, pending: data.pending,
+      settings: data.settings || {},
+      dispositions: (disps && disps.rows) || [],
+      sel: '', follow: '', notes: '',
+    };
+    renderCrmWrapup();
+  } catch (e) { box.innerHTML = ''; }
+}
+
+function crmWrapupFmtDur(s) {
+  s = Math.max(0, parseInt(s, 10) || 0);
+  return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+}
+
+function crmWrapupFollowDate() {
+  if (!crmWrapup) return null;
+  const v = crmWrapup.follow;
+  if (!v) return null;
+  if (v === 'custom') {
+    const i = el('crm-wrapup-custom');
+    return i && i.value ? i.value : null;
+  }
+  const d = new Date();
+  if (v === 'tomorrow') d.setDate(d.getDate() + 1);
+  if (v === '3d') d.setDate(d.getDate() + 3);
+  if (v === 'week') d.setDate(d.getDate() + 7);
+  d.setHours(10, 0, 0, 0);
+  const p2 = (n) => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':00';
+}
+
+function renderCrmWrapup() {
+  const box = el('crm-wrapup');
+  if (!box || !crmWrapup) return;
+  const w = crmWrapup, p = w.pending;
+  const enabled = !!Number(w.settings.dispositions_enabled);
+  const required = enabled && !!Number(w.settings.dispositions_required);
+  const selDisp = w.dispositions.find(d => d.code === w.sel) || null;
+  const chips = enabled ? w.dispositions.map(d =>
+    '<button type="button" class="btn btn-sm me-1 mb-1" style="border:1px solid ' + escapeHtml(d.color || '#0d6efd') + ';'
+    + (w.sel === d.code ? 'background:' + escapeHtml(d.color || '#0d6efd') + ';color:#fff;' : 'color:' + escapeHtml(d.color || '#0d6efd') + ';background:#fff;')
+    + '" onclick="crmWrapupPick(\'' + d.code + '\')">' + escapeHtml(d.label) + '</button>').join('') : '';
+  const followChips = [['', 'None'], ['tomorrow', 'Tomorrow'], ['3d', 'In 3 days'], ['week', 'Next week'], ['custom', 'Pick a date…']]
+    .map(([v, l]) => '<button type="button" class="btn btn-sm me-1 mb-1 ' + (w.follow === v ? 'btn-primary' : 'btn-outline-secondary') + '" onclick="crmWrapupFollow(\'' + v + '\')">' + l + '</button>').join('');
+  const cons = ['the call stays on the timeline'];
+  if (selDisp && selDisp.quick_action === 'create_deal') cons.push('a deal opens automatically');
+  if (selDisp && selDisp.quick_action === 'create_task') cons.push('a task is created for you');
+  if (selDisp && selDisp.quick_action === 'move_deal_stage') cons.push('the open deal moves to ' + (selDisp.quick_stage || ''));
+  if (w.follow) cons.push('a follow-up task is created');
+  const recBtn = p.has_recording ? '<button type="button" class="btn btn-sm btn-outline-primary" onclick="crmWrapupPlay(this)">▶ Recording</button>' : '';
+  let timeTxt = '';
+  if (p.calldate) {
+    const dt = new Date(String(p.calldate).replace(' ', 'T'));
+    if (!isNaN(dt)) timeTxt = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  box.innerHTML =
+    '<div class="border border-primary rounded p-2 mb-2" style="background:#f8fbff">'
+    + '<div class="d-flex justify-content-between align-items-center flex-wrap gap-2"><strong>📞 Call finished — wrap up</strong>'
+    + '<span class="badge bg-success">✓ Logged automatically</span></div>'
+    + '<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 bg-light rounded px-2 py-1 mt-2 small">'
+    + '<span>' + (p.direction === 'outbound' ? '↗ Outgoing' : '↙ Incoming') + ' · ' + escapeHtml(p.agent_name || '') + '</span>'
+    + '<span class="text-muted">' + crmWrapupFmtDur(p.duration_s) + (timeTxt ? ' · ' + timeTxt : '') + '</span>' + recBtn + '</div>'
+    + (enabled ? '<div class="small text-muted mt-2 mb-1">Outcome — one tap' + (required ? ' (required)' : '') + ':</div><div>' + chips + '</div>' : '')
+    + '<div class="small text-muted mt-2 mb-1">Notes (optional):</div>'
+    + '<textarea class="form-control form-control-sm" id="crm-wrapup-notes" rows="2" placeholder="What was agreed?" oninput="crmWrapup.notes=this.value">' + escapeHtml(w.notes || '') + '</textarea>'
+    + '<div class="small text-muted mt-2 mb-1">Follow-up:</div><div>' + followChips + '</div>'
+    + (w.follow === 'custom' ? '<input type="datetime-local" class="form-control form-control-sm mt-1" id="crm-wrapup-custom" onchange="crmWrapupValidate()">' : '')
+    + '<div class="alert alert-warning py-1 px-2 small mt-2 mb-2">On save: ' + cons.join(' · ') + '.</div>'
+    + '<div class="d-flex gap-2"><button type="button" class="btn btn-primary flex-grow-1" id="crm-wrapup-save" onclick="crmWrapupSave()">Save wrap-up</button>'
+    + (required ? '' : '<button type="button" class="btn btn-outline-secondary" onclick="crmWrapupSkipIt()">Skip</button>') + '</div>'
+    + '<div class="small mt-1" id="crm-wrapup-msg"></div>'
+    + '</div>';
+  crmWrapupValidate();
+}
+
+function crmWrapupValidate() {
+  const btn = el('crm-wrapup-save');
+  if (!btn || !crmWrapup) return;
+  const w = crmWrapup;
+  const enabled = !!Number(w.settings.dispositions_enabled);
+  const required = enabled && !!Number(w.settings.dispositions_required);
+  const selDisp = w.dispositions.find(d => d.code === w.sel) || null;
+  let ok = true;
+  if (required && !w.sel) ok = false;
+  if (selDisp && Number(selDisp.requires_follow_up) && !crmWrapupFollowDate()) ok = false;
+  btn.disabled = !ok;
+}
+
+function crmWrapupPick(code) {
+  if (!crmWrapup) return;
+  crmWrapup.sel = crmWrapup.sel === code ? '' : code;
+  renderCrmWrapup();
+}
+function crmWrapupFollow(v) {
+  if (!crmWrapup) return;
+  crmWrapup.follow = v;
+  renderCrmWrapup();
+}
+
+async function crmWrapupPlay(btn) {
+  if (!crmWrapup) return;
+  try {
+    btn.textContent = '…';
+    let url = apiUrl('api/crm/interactions/' + crmWrapup.pending.interaction_id + '/recording');
+    const headers = {};
+    if (issabelSso) url += '?issabel_sso=' + encodeURIComponent(issabelSso);
+    else if (token()) headers['Authorization'] = 'Bearer ' + token();
+    const r = await fetch(url, { headers });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const obj = URL.createObjectURL(await r.blob());
+    if (!crmWrapupAudio) crmWrapupAudio = new Audio();
+    crmWrapupAudio.src = obj;
+    await crmWrapupAudio.play();
+    btn.textContent = '▶ Recording';
+  } catch (e) {
+    btn.textContent = '▶ Recording';
+    showCrmToast('Recording unavailable: ' + (e.message || ''), 'danger');
+  }
+}
+
+async function crmWrapupSave() {
+  if (!crmWrapup) return;
+  const w = crmWrapup;
+  const body = { interaction_id: w.pending.interaction_id };
+  if (w.sel) body.disposition_code = w.sel;
+  const notes = (el('crm-wrapup-notes') ? el('crm-wrapup-notes').value : (w.notes || '')).trim();
+  if (notes) body.notes = notes;
+  const fu = crmWrapupFollowDate();
+  if (fu) body.follow_up_at = fu;
+  try {
+    await apiJson('/api/crm/interactions', { method: 'POST', body: JSON.stringify(body) });
+    showCrmToast('Wrap-up saved', 'success');
+    const cid = w.customerId;
+    crmWrapup = null;
+    const box = el('crm-wrapup');
+    if (box) box.innerHTML = '';
+    if (crmSelectedId && String(crmSelectedId) === String(cid)) renderCrm360(cid);
+  } catch (e) {
+    const m = el('crm-wrapup-msg');
+    if (m) { m.textContent = e.message || 'Save failed'; m.className = 'small mt-1 text-danger'; }
+  }
+}
+
+function crmWrapupSkipIt() {
+  if (!crmWrapup) return;
+  crmWrapupSkip.add(crmWrapup.pending.interaction_id);
+  crmWrapup = null;
+  const box = el('crm-wrapup');
+  if (box) box.innerHTML = '';
 }
 
 function handleCrmSlaBreach(msg) {

@@ -844,11 +844,113 @@ app.get('/api/crm/session', async (req, res) => {
 
 app.get('/api/crm/dispositions', async (req, res) => {
     try {
-        const [rows] = await crmdb.pool.execute('SELECT id, code, label, is_active FROM crm_dispositions WHERE is_active = 1 ORDER BY id');
+        const all = String((req.query || {}).all || '') === '1';
+        const [rows] = await crmdb.pool.execute(
+            'SELECT id, code, label, is_active, color, requires_follow_up, quick_action, quick_stage, rule_id, sort_order FROM crm_dispositions'
+            + (all ? '' : ' WHERE is_active = 1') + ' ORDER BY sort_order, id');
         res.json({ rows });
     } catch (e) {
         res.status(500).json({ error: e.message });
     }
+});
+
+// Call dispositions are per-company data (his spec): the Settings page
+// manages the list, each choice can carry a color, a follow-up
+// requirement, and a quick action. The quick action is NOT a second
+// engine — it materializes as a real call_logged rule (rule_id), so all
+// automation stays visible and editable on the Automation page.
+const CRM_DISP_QUICK_ACTIONS = ['none', 'create_deal', 'create_task', 'move_deal_stage'];
+
+async function crmDispRuleSync(disp) {
+    const cp = crmdb.pool;
+    const qa = String(disp.quick_action || 'none');
+    const wantActive = qa !== 'none' && Number(disp.is_active) === 1;
+    let ruleId = disp.rule_id ? parseInt(disp.rule_id, 10) : null;
+    if (!wantActive) {
+        if (ruleId) {
+            await cp.execute('UPDATE crm_rules SET is_active = 0 WHERE id = ?', [ruleId]);
+            crmRulesCache = null;
+        }
+        return;
+    }
+    let actions;
+    if (qa === 'create_deal') {
+        actions = [{ type: 'create_deal', title: 'Deal from call — ' + disp.label, value: 0, stage: 'New' }];
+    } else if (qa === 'create_task') {
+        actions = [{ type: 'create_task', title: 'Follow up — ' + disp.label + ' call', assign: 'caller', due_hours: 24, priority: 'Normal' }];
+    } else {
+        actions = [{ type: 'move_deal_stage', stage: disp.quick_stage || 'Qualified' }];
+    }
+    const name = 'Disposition · ' + disp.label;
+    const conditions = JSON.stringify({ disposition: disp.code });
+    if (ruleId) {
+        await cp.execute('UPDATE crm_rules SET name = ?, conditions = ?, actions = ?, is_active = 1 WHERE id = ?',
+            [name, conditions, JSON.stringify(actions), ruleId]);
+    } else {
+        const [r] = await cp.execute(
+            "INSERT INTO crm_rules (name, trigger_type, conditions, actions, is_active, created_by_agent_id) VALUES (?, 'call_logged', ?, ?, 1, NULL)",
+            [name, conditions, JSON.stringify(actions)]);
+        ruleId = r.insertId;
+        await cp.execute('UPDATE crm_dispositions SET rule_id = ? WHERE id = ?', [ruleId, disp.id]);
+    }
+    crmRulesCache = null;
+}
+
+app.post('/api/crm/dispositions', async (req, res) => {
+    try {
+        if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
+        const b = req.body || {};
+        const label = String(b.label || '').trim().slice(0, 100);
+        if (!label) return res.status(400).json({ error: 'label is required' });
+        let code = label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48) || 'disp';
+        const [dupe] = await crmdb.pool.execute('SELECT id FROM crm_dispositions WHERE code = ?', [code]);
+        if (dupe.length) {
+            let n = 2;
+            while (true) {
+                const c2 = code.slice(0, 44) + '_' + n;
+                const [d2] = await crmdb.pool.execute('SELECT id FROM crm_dispositions WHERE code = ?', [c2]);
+                if (!d2.length) { code = c2; break; }
+                n++;
+            }
+        }
+        const qa = CRM_DISP_QUICK_ACTIONS.indexOf(String(b.quick_action || 'none')) !== -1 ? String(b.quick_action || 'none') : 'none';
+        const [maxRow] = await crmdb.pool.execute('SELECT COALESCE(MAX(sort_order), 0) AS m FROM crm_dispositions');
+        const [r] = await crmdb.pool.execute(
+            'INSERT INTO crm_dispositions (code, label, is_active, color, requires_follow_up, quick_action, quick_stage, sort_order) VALUES (?, ?, 1, ?, ?, ?, ?, ?)',
+            [code, label, String(b.color || '#0d6efd').slice(0, 16), b.requires_follow_up ? 1 : 0, qa,
+             qa === 'move_deal_stage' ? String(b.quick_stage || 'Qualified') : null, (maxRow[0].m || 0) + 1]);
+        const [rows] = await crmdb.pool.execute('SELECT * FROM crm_dispositions WHERE id = ?', [r.insertId]);
+        await crmDispRuleSync(rows[0]);
+        res.status(201).json({ ok: true, id: r.insertId, code });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.put('/api/crm/dispositions/:id', async (req, res) => {
+    try {
+        if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
+        const id = parseInt(req.params.id, 10);
+        const [rows] = await crmdb.pool.execute('SELECT * FROM crm_dispositions WHERE id = ?', [id]);
+        if (!rows.length) return res.status(404).json({ error: 'not found' });
+        const b = req.body || {};
+        const sets = [], vals = [];
+        if (b.label !== undefined) { sets.push('label = ?'); vals.push(String(b.label).trim().slice(0, 100)); }
+        if (b.color !== undefined) { sets.push('color = ?'); vals.push(String(b.color).slice(0, 16)); }
+        if (b.requires_follow_up !== undefined) { sets.push('requires_follow_up = ?'); vals.push(b.requires_follow_up ? 1 : 0); }
+        if (b.is_active !== undefined) { sets.push('is_active = ?'); vals.push(b.is_active ? 1 : 0); }
+        if (b.sort_order !== undefined) { sets.push('sort_order = ?'); vals.push(parseInt(b.sort_order, 10) || 0); }
+        if (b.quick_action !== undefined) {
+            const qa = CRM_DISP_QUICK_ACTIONS.indexOf(String(b.quick_action)) !== -1 ? String(b.quick_action) : 'none';
+            sets.push('quick_action = ?'); vals.push(qa);
+            sets.push('quick_stage = ?'); vals.push(qa === 'move_deal_stage' ? String(b.quick_stage || 'Qualified') : null);
+        }
+        if (sets.length) {
+            vals.push(id);
+            await crmdb.pool.execute('UPDATE crm_dispositions SET ' + sets.join(', ') + ' WHERE id = ?', vals);
+        }
+        const [after] = await crmdb.pool.execute('SELECT * FROM crm_dispositions WHERE id = ?', [id]);
+        await crmDispRuleSync(after[0]);
+        res.json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.get('/api/crm/agents', async (req, res) => {
@@ -1089,39 +1191,218 @@ app.put('/api/crm/customers/:id', async (req, res) => {
     }
 });
 
+function crmFmtDur(sec) {
+    const s = Math.max(0, parseInt(sec, 10) || 0);
+    return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+}
+
+// A wrap-up that carries a follow-up date creates the follow-up task
+// (once per interaction) so the promise lands on the Tasks page, not
+// just in a column nobody reads.
+async function crmCreateFollowupTask(interactionId, customerId, agentId, dueAt) {
+    try {
+        const [c] = await crmdb.pool.execute('SELECT full_name FROM crm_customers WHERE id = ?', [customerId]);
+        const name = c.length ? c[0].full_name : ('customer ' + customerId);
+        const [t] = await crmdb.pool.execute(
+            "INSERT INTO crm_tasks (customer_id, title, notes, assigned_agent_id, created_by_agent_id, priority, due_at) VALUES (?, ?, 'From a call wrap-up', ?, ?, 'Normal', ?)",
+            [customerId, 'Follow up — ' + name, agentId || null, agentId || null, dueAt]);
+        await crmdb.pool.execute('UPDATE crm_interactions SET followup_task_id = ? WHERE id = ?', [t.insertId, interactionId]);
+        await crmdb.timeline({
+            customer_id: customerId, kind: 'task',
+            title: 'Task created · Follow up — ' + name,
+            ref_type: 'task', ref_id: t.insertId,
+        });
+    } catch (e) { console.warn('crm follow-up task: ' + e.message); }
+}
+
+// After a wrap-up, the auto-logged timeline line is rewritten in place:
+// real duration from the CDR, the outcome label instead of the raw code,
+// and the agent's note as the detail.
+async function crmRefreshCallTimeline(interaction, dispositionCode, notes) {
+    try {
+        let label = null;
+        if (dispositionCode) {
+            const [d] = await crmdb.pool.execute('SELECT label FROM crm_dispositions WHERE code = ? LIMIT 1', [dispositionCode]);
+            label = d.length ? d[0].label : dispositionCode;
+        }
+        let durTxt = '';
+        if (interaction.cdr_uniqueid) {
+            const [cdr] = await db.pool.execute(
+                'SELECT billsec FROM asteriskcdrdb.cdr WHERE uniqueid = ? OR linkedid = ? ORDER BY billsec DESC LIMIT 1',
+                [interaction.cdr_uniqueid, interaction.cdr_uniqueid]);
+            if (cdr.length && Number(cdr[0].billsec) > 0) durTxt = ' · ' + crmFmtDur(cdr[0].billsec);
+        }
+        const title = (interaction.direction === 'outbound' ? 'Outgoing call' : interaction.direction === 'manual' ? 'Logged contact' : 'Incoming call')
+            + (interaction.agent_name ? ' · ' + interaction.agent_name : interaction.agent_ext ? ' · ext ' + interaction.agent_ext : '')
+            + durTxt
+            + (label ? ' · ' + label : '');
+        await crmdb.pool.execute(
+            "UPDATE crm_timeline SET title = ?, detail = ? WHERE ref_type = 'interaction' AND ref_id = ?",
+            [title, notes ? String(notes) : null, interaction.id]);
+    } catch (e) { console.warn('crm timeline refresh: ' + e.message); }
+}
+
 app.post('/api/crm/interactions', async (req, res) => {
     try {
         const b = req.body || {};
+        const settings = await crmdb.getSettings();
+        const dispEnabled = !!settings.dispositions_enabled;
+        const dispRequired = dispEnabled && !!settings.dispositions_required;
+        const followUp = b.follow_up_at ? String(b.follow_up_at).replace('T',' ').slice(0,19) : null;
+        const agentId = req.crmAuth && req.crmAuth.agent_id ? parseInt(req.crmAuth.agent_id, 10) : null;
+        // Wrap-up path: the call already has a row (auto-logged from the
+        // CDR, or pre-logged by the screen pop) — update it instead of
+        // inserting a duplicate, and fire call_logged rules NOW, with the
+        // outcome the agent picked.
+        let existing = null;
+        if (b.interaction_id) {
+            const [rows] = await crmdb.pool.execute('SELECT * FROM crm_interactions WHERE id = ? LIMIT 1', [parseInt(b.interaction_id, 10)]);
+            if (rows.length) existing = rows[0];
+        }
+        if (!existing && b.cdr_uniqueid) {
+            const [rows] = await crmdb.pool.execute('SELECT * FROM crm_interactions WHERE cdr_uniqueid = ? ORDER BY id DESC LIMIT 1', [String(b.cdr_uniqueid)]);
+            if (rows.length) existing = rows[0];
+        }
+        if (existing) {
+            const disposition = dispEnabled
+                ? (b.disposition_code !== undefined ? (b.disposition_code ? String(b.disposition_code) : null) : existing.disposition_code)
+                : null;
+            if (dispRequired && !disposition) return res.status(400).json({ error: 'a disposition is required' });
+            const newNotes = b.notes !== undefined ? (b.notes ? String(b.notes) : null) : existing.notes;
+            const newFollow = b.follow_up_at !== undefined ? followUp : existing.follow_up_at;
+            await crmdb.pool.execute(
+                'UPDATE crm_interactions SET disposition_code = ?, notes = ?, follow_up_at = ? WHERE id = ?',
+                [disposition, newNotes, newFollow, existing.id]);
+            if (newFollow && !existing.followup_task_id) {
+                await crmCreateFollowupTask(existing.id, existing.customer_id, agentId, newFollow);
+            }
+            await crmRefreshCallTimeline(existing, disposition, newNotes);
+            await crmdb.markFirstContact(existing.customer_id);
+            if (disposition) {
+                await runCrmRules('call_logged', {
+                    entity_type: 'interaction', entity_id: existing.id, customer_id: existing.customer_id,
+                    disposition, direction: existing.direction, agent_id: agentId,
+                }, 'call:' + existing.id + ':' + disposition);
+            }
+            return res.json({ ok: true, id: existing.id, updated: true });
+        }
         const customerId = parseInt(b.customer_id, 10);
         if (!Number.isFinite(customerId)) return res.status(400).json({ error: 'customer_id required' });
         const dir = ['inbound','outbound','manual'].indexOf(String(b.direction||'inbound')) !== -1 ? String(b.direction||'inbound') : 'inbound';
-        const followUp = b.follow_up_at ? String(b.follow_up_at).replace('T',' ').slice(0,19) : null;
+        const disposition = dispEnabled ? (b.disposition_code ? String(b.disposition_code) : null) : null;
+        if (dispRequired && !disposition) return res.status(400).json({ error: 'a disposition is required' });
         const agentExt = b.agent_ext ? String(b.agent_ext) : (req.crmAuth && req.crmAuth.agent_ext ? req.crmAuth.agent_ext : null);
         const agentName = b.agent_name ? String(b.agent_name) : (req.crmAuth && req.crmAuth.agent_name ? req.crmAuth.agent_name : null);
         const [r] = await crmdb.pool.execute(
             'INSERT INTO crm_interactions (customer_id, agent_ext, agent_name, cdr_uniqueid, direction, channel, disposition_code, notes, follow_up_at) VALUES (?,?,?,?,?,?,?,?,?)',
             [customerId, agentExt, agentName,
              b.cdr_uniqueid ? String(b.cdr_uniqueid) : null, dir, b.channel ? String(b.channel) : 'call',
-             b.disposition_code ? String(b.disposition_code) : null, b.notes ? String(b.notes) : null,
+             disposition, b.notes ? String(b.notes) : null,
              followUp || null]
         );
         await crmdb.timeline({
             customer_id: customerId, kind: 'call',
             title: (dir === 'outbound' ? 'Outgoing call' : dir === 'manual' ? 'Logged contact' : 'Incoming call')
                 + (agentName ? ' · ' + agentName : agentExt ? ' · ext ' + agentExt : '')
-                + (b.disposition_code ? ' · ' + String(b.disposition_code) : ''),
+                + (disposition ? ' · ' + disposition : ''),
             detail: b.notes ? String(b.notes) : null,
             ref_type: 'interaction', ref_id: r.insertId,
             actor_label: agentName || null,
         });
+        if (followUp) await crmCreateFollowupTask(r.insertId, customerId, agentId, followUp);
         await crmdb.markFirstContact(customerId);
         await runCrmRules('call_logged', {
             entity_type: 'interaction', entity_id: r.insertId, customer_id: customerId,
-            disposition: b.disposition_code || null, direction: dir,
-        }, 'call:' + r.insertId);
+            disposition, direction: dir, agent_id: agentId,
+        }, 'call:' + r.insertId + (disposition ? ':' + disposition : ''));
         res.status(201).json({ ok: true, id: r.insertId });
     } catch (e) {
         res.status(500).json({ error: e.message });
+    }
+});
+
+// The wrap-up card's data: the customer's latest auto-logged call that
+// still has no outcome, with its real CDR details.
+app.get('/api/crm/customers/:id/pending-call', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        const [rows] = await crmdb.pool.execute(
+            "SELECT * FROM crm_interactions WHERE customer_id = ? AND channel = 'call' AND cdr_uniqueid IS NOT NULL "
+            + 'AND disposition_code IS NULL AND notes IS NULL AND follow_up_at IS NULL '
+            + 'AND created_at >= NOW() - INTERVAL 24 HOUR ORDER BY id DESC LIMIT 1', [id]);
+        const settings = await crmdb.getSettings();
+        let pending = null;
+        if (rows.length) {
+            const it = rows[0];
+            let duration_s = 0, calldate = it.created_at, has_recording = false;
+            try {
+                const [cdr] = await db.pool.execute(
+                    'SELECT billsec, calldate, recordingfile FROM asteriskcdrdb.cdr WHERE uniqueid = ? OR linkedid = ? ORDER BY billsec DESC LIMIT 1',
+                    [it.cdr_uniqueid, it.cdr_uniqueid]);
+                if (cdr.length) {
+                    duration_s = Number(cdr[0].billsec || 0);
+                    calldate = cdr[0].calldate;
+                    has_recording = !!cdr[0].recordingfile;
+                }
+            } catch (e) { /* CDR unavailable — the card still renders */ }
+            pending = {
+                interaction_id: it.id, direction: it.direction,
+                agent_name: it.agent_name, agent_ext: it.agent_ext,
+                duration_s, calldate, has_recording,
+            };
+        }
+        res.json({
+            ok: true, pending,
+            settings: {
+                dispositions_enabled: settings.dispositions_enabled,
+                dispositions_required: settings.dispositions_required,
+            },
+        });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Stream the recording of one logged call (CRM auth: supervisors, or
+// the agent whose call it is).
+app.get('/api/crm/interactions/:id/recording', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        const [rows] = await crmdb.pool.execute('SELECT * FROM crm_interactions WHERE id = ? LIMIT 1', [id]);
+        if (!rows.length) return res.status(404).json({ error: 'interaction not found' });
+        const it = rows[0];
+        const isAgent = req.crmAuth && req.crmAuth.role === 'agent';
+        const isSup = !isAgent || !!(req.crmAuth && req.crmAuth.is_supervisor);
+        const ownCall = req.crmAuth && req.crmAuth.agent_ext && String(req.crmAuth.agent_ext) === String(it.agent_ext || '');
+        if (!isSup && !ownCall) return res.status(403).json({ error: 'not your call' });
+        if (!it.cdr_uniqueid) return res.status(404).json({ error: 'no linked call' });
+        const [cdr] = await db.pool.execute(
+            "SELECT calldate, recordingfile FROM asteriskcdrdb.cdr WHERE (uniqueid = ? OR linkedid = ?) AND recordingfile IS NOT NULL AND recordingfile <> '' ORDER BY billsec DESC LIMIT 1",
+            [it.cdr_uniqueid, it.cdr_uniqueid]);
+        if (!cdr.length) return res.status(404).json({ error: 'no recording for this call' });
+        const full = recordingPathFor(cdr[0].calldate, cdr[0].recordingfile);
+        if (!full) return res.status(404).json({ error: 'the recording file is not on disk' });
+        const stat = fs.statSync(full);
+        const ext = path.extname(full).toLowerCase();
+        const type = ext === '.mp3' ? 'audio/mpeg' : ext === '.ogg' ? 'audio/ogg' : ext === '.gsm' ? 'audio/gsm' : 'audio/wav';
+        res.setHeader('Content-Type', type);
+        res.setHeader('Accept-Ranges', 'bytes');
+        const range = String(req.headers.range || '');
+        const m = range.match(/bytes=(\d*)-(\d*)/);
+        if (m && (m[1] || m[2])) {
+            const start = m[1] ? parseInt(m[1], 10) : 0;
+            const end = m[2] ? Math.min(parseInt(m[2], 10), stat.size - 1) : stat.size - 1;
+            if (start > end || start >= stat.size) {
+                res.setHeader('Content-Range', 'bytes */' + stat.size);
+                return res.status(416).end();
+            }
+            res.status(206);
+            res.setHeader('Content-Range', 'bytes ' + start + '-' + end + '/' + stat.size);
+            res.setHeader('Content-Length', String(end - start + 1));
+            return fs.createReadStream(full, { start, end }).pipe(res);
+        }
+        res.setHeader('Content-Length', String(stat.size));
+        fs.createReadStream(full).pipe(res);
+    } catch (e) {
+        if (!res.headersSent) res.status(500).json({ error: e.message });
     }
 });
 
@@ -1436,6 +1717,12 @@ app.put('/api/crm/settings', async (req, res) => {
             if (!Number.isFinite(s) || s < 5 || s > 120) return res.status(400).json({ error: 'ring seconds out of range' });
             await crmdb.setSetting('owner_ring_seconds', s);
         }
+        if (b.dispositions_enabled !== undefined) {
+            await crmdb.setSetting('dispositions_enabled', b.dispositions_enabled ? 1 : 0);
+        }
+        if (b.dispositions_required !== undefined) {
+            await crmdb.setSetting('dispositions_required', b.dispositions_required ? 1 : 0);
+        }
         for (const k of ['kpi_w_results', 'kpi_w_activity', 'kpi_w_pipeline', 'kpi_w_speed', 'kpi_w_quality']) {
             if (b[k] !== undefined) {
                 const v = parseInt(b[k], 10);
@@ -1551,6 +1838,7 @@ async function crmRuleAction(rule, act, ctx) {
         if (!ctx.customer_id) return;
         let assignee = null;
         if (act.assign === 'agent') assignee = parseInt(act.agent_id, 10) || null;
+        else if (act.assign === 'caller') assignee = parseInt(ctx.agent_id, 10) || null;
         else if (act.assign === 'owner') {
             if (ctx.ticket && ctx.ticket.assigned_agent_id) assignee = ctx.ticket.assigned_agent_id;
             else {
@@ -1611,15 +1899,24 @@ async function crmRuleAction(rule, act, ctx) {
             ref_type: 'deal', ref_id: r.insertId,
         });
     } else if (act.type === 'move_deal_stage') {
-        if (!ctx.deal || !ctx.deal.id) return;
         const stage = ['New', 'Qualified', 'Proposal', 'Negotiation', 'Won', 'Lost'].indexOf(String(act.stage)) !== -1 ? String(act.stage) : null;
         if (!stage) return;
+        let dealId = ctx.deal && ctx.deal.id ? ctx.deal.id : null;
+        if (!dealId && ctx.customer_id) {
+            // No deal in context (e.g. a call_logged rule): move the
+            // customer's most recent open deal.
+            const [drows] = await cp.execute(
+                "SELECT id FROM crm_deals WHERE customer_id = ? AND stage NOT IN ('Won', 'Lost') ORDER BY updated_at DESC, id DESC LIMIT 1",
+                [ctx.customer_id]);
+            if (drows.length) dealId = drows[0].id;
+        }
+        if (!dealId) return;
         const closed = (stage === 'Won' || stage === 'Lost') ? ', closed_at = NOW()' : ', closed_at = NULL';
-        await cp.execute('UPDATE crm_deals SET stage = ?' + closed + ' WHERE id = ?', [stage, ctx.deal.id]);
+        await cp.execute('UPDATE crm_deals SET stage = ?' + closed + ' WHERE id = ?', [stage, dealId]);
         await crmdb.timeline({
             customer_id: ctx.customer_id, kind: 'deal',
             title: 'Deal moved by rule · ' + rule.name, detail: '→ ' + stage,
-            ref_type: 'deal', ref_id: ctx.deal.id,
+            ref_type: 'deal', ref_id: dealId,
         });
     }
 }
@@ -5828,7 +6125,7 @@ async function crmSlaSweep() {
         crmSlaSweepBusy = false;
     }
 }
-setInterval(() => { crmSlaSweep().catch(() => {}); crmLeadSweep().catch(() => {}); crmTaskOverdueSweep().catch(() => {}); }, 60000);
+setInterval(() => { crmSlaSweep().catch(() => {}); crmLeadSweep().catch(() => {}); crmTaskOverdueSweep().catch(() => {}); crmAutoLogCalls().catch(() => {}); }, 60000);
 
 // Automation sweep trigger: open tasks past their due time fire once
 // per (task, due_at) — moving the due date re-arms them.
@@ -5853,6 +6150,100 @@ async function crmTaskOverdueSweep() {
 // the owner are told; the FIRST breach hands the lead to the next agent
 // per the strategy; later breaches only notify (the clock restarts each
 // time so nobody is spammed every minute).
+// Call auto-log: a answered call must land in the customer's file even
+// if the agent never touches the Log Call form. The CDR is the source
+// of truth (the AMI state machine is too fragile to hook), scanned
+// every minute over a sliding window; crm_interactions.cdr_uniqueid
+// dedupes against both earlier scans and pop-saved logs. Only calls
+// matched to an EXISTING customer are logged — an unknown number never
+// spawns a record on its own.
+function crmExtFromChannel(channel) {
+    const m = String(channel || '').match(/(?:PJSIP|SIP)\/(\d+)/i);
+    return m ? m[1] : '';
+}
+
+function broadcastCrmCallLogged(agentId, payload) {
+    if (!adminSessions || !adminSessions.size) return;
+    const msg = JSON.stringify(Object.assign({ type: 'crm_call_logged', time: now() }, payload));
+    for (const entry of adminSessions) {
+        if (!entry.ws || entry.ws.readyState !== 1) continue;
+        if (entry.agent_id && String(entry.agent_id) === String(agentId)) {
+            try { entry.ws.send(msg); } catch (e) {}
+        }
+    }
+}
+
+async function crmAutoLogCalls() {
+    try {
+        const [rows] = await db.pool.execute(
+            'SELECT calldate, src, cnum, dst, channel, dstchannel, dcontext, billsec, duration, uniqueid, linkedid, recordingfile '
+            + 'FROM asteriskcdrdb.cdr WHERE calldate >= NOW() - INTERVAL 12 MINUTE AND billsec > 0 ORDER BY calldate ASC');
+        if (!rows.length) return;
+        const [agents] = await crmdb.pool.execute(
+            'SELECT id, username, agent_name, sip_extension FROM ' + crmdb.AGENTS + ' WHERE sip_extension IS NOT NULL AND sip_extension <> \'\'');
+        const agentByExt = new Map();
+        for (const a of agents) agentByExt.set(String(a.sip_extension), a);
+        const queueNums = new Set();
+        try {
+            const qn = await db.queueNames();
+            for (const k of Object.keys(qn || {})) queueNums.add(String(k));
+        } catch (e) {}
+        // One candidate per linked call: among the legs that identify an
+        // agent, the one with the most talk time.
+        const groups = new Map();
+        for (const r of rows) {
+            const key = String(r.linkedid || r.uniqueid || '');
+            if (!key) continue;
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(r);
+        }
+        const settings = await crmdb.getSettings();
+        for (const legs of groups.values()) {
+            let best = null, bestExt = '';
+            for (const r of legs) {
+                const ext = crmExtFromChannel(r.dstchannel) || crmExtFromChannel(r.channel);
+                if (!ext || !agentByExt.has(ext)) continue;
+                if (!best || Number(r.billsec || 0) > Number(best.billsec || 0)) { best = r; bestExt = ext; }
+            }
+            if (!best) continue;
+            const agent = agentByExt.get(bestExt);
+            const isQueue = String(best.dcontext || '') === 'ext-queues' || queueNums.has(String(best.dst));
+            const agentIsCaller = String(best.cnum || best.src || '') === bestExt;
+            const direction = isQueue ? 'inbound' : (agentIsCaller ? 'outbound' : 'inbound');
+            const other = direction === 'outbound' ? String(best.dst || '') : String(best.cnum || best.src || '');
+            const otherDigits = other.replace(/\D+/g, '');
+            if (otherDigits.length < 5) continue;
+            if (agentByExt.has(other) || agentByExt.has(otherDigits)) continue;
+            if (queueNums.has(other)) continue;
+            const uid = String(best.uniqueid || '');
+            const lid = String(best.linkedid || '');
+            const [dupe] = await crmdb.pool.execute(
+                'SELECT id FROM crm_interactions WHERE cdr_uniqueid IN (?, ?) LIMIT 1', [uid, lid]);
+            if (dupe.length) continue;
+            const cust = await crmdb.findCustomerByPhone(other);
+            if (!cust) continue;
+            const agentName = String(agent.agent_name || '').trim() || String(agent.username || '');
+            const [ins] = await crmdb.pool.execute(
+                "INSERT INTO crm_interactions (customer_id, agent_ext, agent_name, cdr_uniqueid, direction, channel, disposition_code, notes) VALUES (?, ?, ?, ?, ?, 'call', NULL, NULL)",
+                [cust.id, bestExt, agentName, uid, direction]);
+            const marker = settings.dispositions_enabled && settings.dispositions_required ? ' · no outcome yet' : '';
+            await crmdb.timeline({
+                customer_id: cust.id, kind: 'call',
+                title: (direction === 'outbound' ? 'Outgoing call' : 'Incoming call') + ' · ' + agentName + ' · ' + crmFmtDur(best.billsec) + marker,
+                ref_type: 'interaction', ref_id: ins.insertId,
+                actor_label: agentName || null,
+            });
+            await crmdb.markFirstContact(cust.id);
+            broadcastCrmCallLogged(agent.id, {
+                customer_id: cust.id, customer_name: cust.full_name,
+                interaction_id: ins.insertId, direction,
+                duration_s: Number(best.billsec || 0),
+            });
+            console.log('[crm] auto-logged ' + direction + ' call ext ' + bestExt + ' -> customer ' + cust.id + ' (' + crmFmtDur(best.billsec) + ')');
+        }
+    } catch (e) { console.warn('crm auto-log calls: ' + e.message); }
+}
+
 function broadcastCrmLeadBreach(cust, breaches, reassignedTo) {
     if (!adminSessions || !adminSessions.size) return;
     const msg = JSON.stringify({
