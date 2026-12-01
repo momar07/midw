@@ -653,6 +653,7 @@
             <div id="crm-custom-fields" class="row g-2 mt-1"></div>
             <div class="small text-muted mt-1" id="crm-profile-msg"></div>
             </div>
+            <div id="crm-edit-extras" style="display:none"><div id="crm-edit-phones"></div></div>
             <details class="mt-2 admin-only supervisor-ok" id="crm-field-defs-wrap">
               <summary class="small fw-semibold" style="cursor:pointer">Custom fields — manage (admin)</summary>
               <div id="crm-field-defs-list" class="mt-2"></div>
@@ -684,7 +685,7 @@
         </div>
 
         <div id="crm-profile-bottom">
-          <div class="card mb-2">
+          <div class="card mb-2" id="crm-log-card" style="display:none">
             <div class="card-header py-2 d-flex justify-content-between align-items-center" style="cursor:pointer" onclick="crmToggleLogCall()"><strong>Log Call / Interaction</strong><span class="small text-muted" id="crm-logcall-chev">▸ expand</span></div>
             <div class="card-body crm-form-compact" id="crm-logcall-body" style="display:none">
               <div class="row g-2">
@@ -3189,6 +3190,14 @@ function crmToggleEditForm(force) {
   w.style.display = open ? '' : 'none';
   const sv = el('crm-save-customer-btn'); if (sv) sv.style.display = open ? '' : 'none';
   const tg = el('crm-edit-toggle'); if (tg) tg.textContent = open ? '✎ Close editor' : '✎ Edit profile';
+  // Editing-only extras (phones & tags card + custom-field manager) live
+  // with the editor: they appear only while Edit profile is open.
+  const ex = el('crm-edit-extras');
+  if (ex) {
+    const fd = el('crm-field-defs-wrap');
+    if (fd && fd.parentNode !== ex) ex.appendChild(fd);
+    ex.style.display = open ? '' : 'none';
+  }
 }
 function crmToggleLogCall(force) {
   const b = el('crm-logcall-body'); if (!b) return;
@@ -3242,6 +3251,10 @@ const CRM360_KIND_META = {
 async function renderCrm360(id) {
   const wrap = el('crm-360-wrap');
   if (!wrap || !id) return;
+  // Rescue the Log Call card before any rebuild wipes the wrap's content.
+  const logCardEl = el('crm-log-card');
+  const logHome = el('crm-profile-bottom');
+  if (logCardEl && logHome && logCardEl.parentNode !== logHome) logHome.insertBefore(logCardEl, logHome.firstChild);
   const data = await apiJson('api/crm/customers/' + id + '/profile').catch(() => null);
   if (!data || !data.customer || String(crmSelectedId) !== String(id)) return;
   const c = data.customer;
@@ -3257,7 +3270,7 @@ async function renderCrm360(id) {
   const cfBadges = (crmFieldDefs || []).filter(d => Number(d.is_active) === 1 && cfVals[d.field_key] !== undefined && cfVals[d.field_key] !== '' && cfVals[d.field_key] !== null)
     .map(d => '<span class="badge bg-light text-dark border me-1">' + escapeHtml(d.label) + ': ' + escapeHtml(String(cfVals[d.field_key])) + '</span>').join('');
   const cfRow = cfBadges ? '<div class="mt-1">' + cfBadges + '</div>' : '';
-  const stat = (label, val) => '<div class="col"><div class="border rounded p-2 text-center h-100"><div class="fs-5 fw-semibold">' + (val == null ? 0 : val) + '</div><div class="small text-muted">' + label + '</div></div></div>';
+  const stat = (label, val, kind) => '<div class="col"><div class="border rounded p-2 text-center h-100' + (kind && crm360Kind === kind ? ' border-primary' : '') + '"' + (kind ? ' role="button" title="Show ' + label + '" onclick="crm360SetKind(\'' + kind + '\')"' : '') + '><div class="fs-5 fw-semibold">' + (val == null ? 0 : val) + '</div><div class="small text-muted">' + label + '</div></div></div>';
   const tickets = (data.open_tickets || []).map(t =>
     '<div class="d-flex justify-content-between align-items-center border-bottom py-1"><a href="#" class="small text-decoration-none" onclick="openTicketWorkspace(' + t.id + ');return false;"><span class="mono">' + escapeHtml(t.ticket_number || ('#' + t.id)) + '</span> · ' + escapeHtml(t.subject || '') + '</a>'
     + '<span class="badge bg-warning text-dark">' + escapeHtml(t.status || '') + '</span></div>').join('')
@@ -3268,6 +3281,32 @@ async function renderCrm360(id) {
     + '<span class="badge ' + dealBadge(dl.stage) + '">' + escapeHtml(dl.stage || '') + '</span></div>'
     + '<div class="small text-muted">' + crmMoney(dl.value) + (dl.expected_close ? ' · close ' + escapeHtml(String(dl.expected_close).slice(0, 10)) : '') + (dl.owner_name ? ' · ' + escapeHtml(dl.owner_name) : '') + '</div></div>').join('')
     || '<div class="small text-muted py-1">No deals yet.</div>';
+  const tasksHtml = (data.open_tasks || []).map(tk =>
+    '<div class="border-bottom py-1 d-flex justify-content-between align-items-center gap-2"><div><div class="small fw-semibold">' + escapeHtml(tk.title || '') + '</div>'
+    + '<div class="small text-muted">' + (tk.due_at ? 'due ' + escapeHtml(String(tk.due_at).slice(0, 16).replace('T', ' ')) + ' · ' : '') + escapeHtml(tk.priority || 'Normal') + (tk.assigned_agent_name ? ' · ' + escapeHtml(tk.assigned_agent_name) : '') + '</div></div>'
+    + '<button type="button" class="btn btn-sm btn-outline-success" onclick="crm360TaskDone(' + tk.id + ')">Done</button></div>').join('')
+    || '<div class="small text-muted py-1">No open tasks.</div>';
+  // The right column is contextual: it follows the active timeline tab.
+  const openDealsValue = (data.deals || []).filter(dl => ['Won', 'Lost'].indexOf(dl.stage) === -1).reduce((s, dl) => s + Number(dl.value || 0), 0);
+  const sumRow = (kind, icon, label, val) => '<div class="d-flex justify-content-between align-items-center border-bottom py-2" role="button" onclick="crm360SetKind(\'' + kind + '\')"><span>' + icon + ' ' + label + '</span><span class="fw-bold">' + val + '</span></div>';
+  const summaryHtml = '<div class="card"><div class="card-body py-2"><div class="fw-semibold mb-1">At a glance</div>'
+    + sumRow('ticket', '🎫', 'Open tickets', st.open_tickets || 0)
+    + sumRow('deal', '💰', 'Open deals', (st.open_deals || 0) + ' · ' + crmMoney(openDealsValue))
+    + sumRow('task', '✔', 'Open tasks', st.open_tasks || 0)
+    + sumRow('call', '📞', 'Calls', st.calls || 0)
+    + '<div class="small text-muted mt-2">This panel follows the timeline tabs — pick one above.</div></div></div>';
+  const ticketsCard = '<div class="card"><div class="card-body py-2"><div class="fw-semibold mb-1">Open tickets</div>' + tickets + '</div></div>';
+  const dealsCard = '<div class="card"><div class="card-body py-2"><div class="fw-semibold mb-1">Deals</div>' + dealsHtml
+    + '<div class="d-flex gap-1 mt-2"><input class="form-control form-control-sm" id="crm360-deal-title" placeholder="New deal title…" style="flex:2"><input type="number" min="0" step="any" class="form-control form-control-sm" id="crm360-deal-value" placeholder="Value" style="max-width:110px"><select class="form-select form-select-sm" id="crm360-deal-stage" style="width:auto"><option>New</option><option>Qualified</option><option>Proposal</option><option>Negotiation</option></select><button type="button" class="btn btn-sm btn-primary" onclick="crm360AddDeal()">Add</button></div>'
+    + '</div></div>';
+  const tasksCard = '<div class="card"><div class="card-body py-2"><div class="fw-semibold mb-1">Open tasks</div>' + tasksHtml
+    + '<div class="d-flex gap-1 mt-2"><input class="form-control form-control-sm" id="crm360-task-title" placeholder="New task for this customer…"><button type="button" class="btn btn-sm btn-primary" onclick="crm360AddTask()">Add</button></div>'
+    + '</div></div>';
+  let sideHtml = summaryHtml;
+  if (crm360Kind === 'ticket') sideHtml = ticketsCard;
+  else if (crm360Kind === 'deal') sideHtml = dealsCard;
+  else if (crm360Kind === 'task') sideHtml = tasksCard;
+  else if (crm360Kind === 'call') sideHtml = '<div id="crm360-log-slot"></div>';
   const phones = (data.phones || []).map(p =>
     '<div class="small py-1 border-bottom"><span class="mono">' + escapeHtml(p.phone || '') + '</span> <span class="text-muted">' + escapeHtml(p.label || '') + (p.is_primary ? ' · primary' : '') + '</span></div>').join('')
     || '<div class="small text-muted py-1">No extra numbers.</div>';
@@ -3287,8 +3326,8 @@ async function renderCrm360(id) {
     + '<button type="button" class="btn btn-sm btn-outline-secondary" onclick="crm360OpenTasks()">✔ Tasks</button>'
     + '</div></div></div></div>'
     + '<div class="row g-2 mb-2">'
-    + stat('Calls', st.calls) + stat('WhatsApp events', st.whatsapp_events) + stat('Open tickets', st.open_tickets)
-    + stat('Open tasks', st.open_tasks) + stat('Open deals', st.open_deals)
+    + stat('Calls', st.calls, 'call') + stat('WhatsApp events', st.whatsapp_events, 'whatsapp') + stat('Open tickets', st.open_tickets, 'ticket')
+    + stat('Open tasks', st.open_tasks, 'task') + stat('Open deals', st.open_deals, 'deal')
     + '<div class="col"><div class="border rounded p-2 text-center h-100"><div class="fw-semibold" style="font-size:15px;padding-top:4px">' + crm360Fmt(st.last_interaction) + '</div><div class="small text-muted">Last interaction</div></div></div>'
     + '</div>'
     + '<div class="row g-2"><div class="col-md-7"><div class="card h-100"><div class="card-body py-2">'
@@ -3297,15 +3336,25 @@ async function renderCrm360(id) {
     + '<div id="crm360-events"><div class="text-muted small">Loading…</div></div>'
     + '<div class="text-center mt-1"><button type="button" class="btn btn-sm btn-link" id="crm360-more-btn" onclick="crm360LoadMore()">Load more</button></div>'
     + '</div></div></div>'
-    + '<div class="col-md-5"><div class="card mb-2"><div class="card-body py-2"><div class="fw-semibold mb-1">Open tickets</div>' + tickets + '</div></div>'
-    + '<div class="card mb-2"><div class="card-body py-2"><div class="fw-semibold mb-1">Deals</div>' + dealsHtml
-    + '<div class="d-flex gap-1 mt-2"><input class="form-control form-control-sm" id="crm360-deal-title" placeholder="New deal title…" style="flex:2"><input type="number" min="0" step="any" class="form-control form-control-sm" id="crm360-deal-value" placeholder="Value" style="max-width:110px"><select class="form-select form-select-sm" id="crm360-deal-stage" style="width:auto"><option>New</option><option>Qualified</option><option>Proposal</option><option>Negotiation</option></select><button type="button" class="btn btn-sm btn-primary" onclick="crm360AddDeal()">Add</button></div>'
-    + '</div></div>'
-    + '<div class="card"><div class="card-body py-2"><div class="fw-semibold mb-1">Phones &amp; tags</div>' + phones
+    + '<div class="col-md-5">' + sideHtml + '</div></div>';
+  // Phones & tags are editing tools now: they render into the edit extras,
+  // visible only while Edit profile is open.
+  const phonesSlot = el('crm-edit-phones');
+  if (phonesSlot) phonesSlot.innerHTML = '<div class="card mt-2"><div class="card-body py-2"><div class="fw-semibold mb-1">Phones &amp; tags</div>' + phones
     + '<div class="d-flex gap-1 mt-2"><input class="form-control form-control-sm" id="crm360-phone" placeholder="Add a phone number…"><button type="button" class="btn btn-sm btn-outline-primary" onclick="crm360AddPhone()">Add</button></div>'
     + '<div class="d-flex gap-1 mt-2"><input class="form-control form-control-sm" id="crm360-tag-name" placeholder="New tag name…"><button type="button" class="btn btn-sm btn-outline-secondary" onclick="crm360AddTag()">+ Tag</button></div>'
     + '<div class="small text-muted mt-1">Existing tags: <span id="crm360-all-tags">…</span></div>'
-    + '</div></div></div></div>';
+    + '</div></div>';
+  // The Log Call card lives in the side column only under the Calls tab.
+  const lc2 = el('crm-log-card');
+  if (lc2) {
+    if (crm360Kind === 'call') {
+      const slot = el('crm360-log-slot');
+      if (slot) slot.appendChild(lc2);
+      lc2.style.display = '';
+      crmToggleLogCall(true);
+    } else { lc2.style.display = 'none'; }
+  }
   crm360Events = [];
   loadCrm360Timeline(id, false);
   loadCrm360AllTags(id, data.tags || []);
@@ -3364,6 +3413,23 @@ function crm360OpenTasks() {
   showView('crm-my-tasks');
 }
 
+async function crm360TaskDone(taskId) {
+  try {
+    await apiJson('/api/crm/tasks/' + taskId, { method: 'PATCH', body: JSON.stringify({ status: 'Done' }) });
+    if (crmSelectedId) renderCrm360(crmSelectedId);
+  } catch (e) { showCrmToast(e.message || 'Task update failed', 'danger'); }
+}
+async function crm360AddTask() {
+  const t = el('crm360-task-title');
+  const title = t ? t.value.trim() : '';
+  if (!crmSelectedId) return;
+  if (!title) { showCrmToast('Task title is required', 'danger'); return; }
+  try {
+    await apiJson('/api/crm/tasks', { method: 'POST', body: JSON.stringify({ customer_id: crmSelectedId, title: title }) });
+    renderCrm360(crmSelectedId);
+    showCrmToast('Task added', 'success');
+  } catch (e) { showCrmToast(e.message || 'Task add failed', 'danger'); }
+}
 async function crm360AddDeal() {
   const t = el('crm360-deal-title');
   const v = el('crm360-deal-value');
@@ -3413,7 +3479,11 @@ function setCrmLogContext(agentExt, uniqueid) {
   crmLogContext = { cdr_uniqueid: uniqueid || '', agent_ext: agentExt || (currentAgent && currentAgent.extension) || '' };
   if (el('crm-log-uid')) el('crm-log-uid').textContent = crmLogContext.cdr_uniqueid || '—';
   if (el('crm-log-agent')) el('crm-log-agent').textContent = crmLogContext.agent_ext || '—';
-  if (uniqueid) crmToggleLogCall(true);
+  if (uniqueid) {
+    // A live call forces the Calls context so the log form is right there.
+    if (crmSelectedId) { crm360Kind = 'call'; renderCrm360(crmSelectedId); }
+    else { const lc = el('crm-log-card'); if (lc) lc.style.display = ''; crmToggleLogCall(true); }
+  }
 }
 
 async function selectCrmCustomer(id) {
