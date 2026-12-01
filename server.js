@@ -1711,6 +1711,53 @@ app.put('/api/crm/rules/:id', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Fixture cleanup for the self-tests (backend script + the in-dashboard
+// frontend walk): deletes ONLY rows whose names carry a fixture prefix
+// (TEST-<run> / FE-<run>), plus everything hanging off those customers.
+app.post('/api/crm/selftest/cleanup', async (req, res) => {
+    try {
+        if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
+        const prefix = String((req.body || {}).prefix || '');
+        if (!/^(FE|TEST)-[A-Z0-9]{4,}$/.test(prefix)) {
+            return res.status(400).json({ error: 'a fixture prefix (FE-… or TEST-…) is required' });
+        }
+        const like = prefix + '%';
+        const cp = crmdb.pool;
+        const counts = { customers: 0, tickets: 0, deals: 0, tasks: 0, rules: 0 };
+        const [custs] = await cp.execute('SELECT id FROM crm_customers WHERE full_name LIKE ?', [like]);
+        const ids = custs.map(c => c.id);
+        counts.customers = ids.length;
+        if (ids.length) {
+            const inList = ids.map(() => '?').join(',');
+            await cp.execute('DELETE FROM crm_ticket_comments WHERE ticket_id IN (SELECT id FROM crm_tickets WHERE customer_id IN (' + inList + '))', ids);
+            await cp.execute('DELETE FROM crm_ticket_logs WHERE ticket_id IN (SELECT id FROM crm_tickets WHERE customer_id IN (' + inList + '))', ids);
+            const [dt] = await cp.execute('DELETE FROM crm_tickets WHERE customer_id IN (' + inList + ')', ids);
+            counts.tickets = dt.affectedRows;
+            const [dd] = await cp.execute('DELETE FROM crm_deals WHERE customer_id IN (' + inList + ')', ids);
+            counts.deals = dd.affectedRows;
+            const [dk] = await cp.execute('DELETE FROM crm_tasks WHERE customer_id IN (' + inList + ')', ids);
+            counts.tasks = dk.affectedRows;
+            await cp.execute('DELETE FROM crm_interactions WHERE customer_id IN (' + inList + ')', ids);
+            await cp.execute('DELETE FROM crm_timeline WHERE customer_id IN (' + inList + ')', ids);
+            await cp.execute('DELETE FROM crm_customer_tags WHERE customer_id IN (' + inList + ')', ids);
+            await cp.execute('DELETE FROM crm_customer_phones WHERE customer_id IN (' + inList + ')', ids);
+            await cp.execute('DELETE FROM crm_customers WHERE id IN (' + inList + ')', ids);
+        }
+        const [rules] = await cp.execute('SELECT id FROM crm_rules WHERE name LIKE ?', [like]);
+        for (const r of rules) await cp.execute('DELETE FROM crm_rule_runs WHERE rule_id = ?', [r.id]);
+        if (rules.length) {
+            const [dr] = await cp.execute('DELETE FROM crm_rules WHERE name LIKE ?', [like]);
+            counts.rules = dr.affectedRows;
+        }
+        await cp.execute('DELETE FROM crm_segments WHERE name LIKE ?', [like]);
+        await cp.execute('DELETE FROM crm_ticket_templates WHERE name LIKE ?', [like]);
+        await cp.execute('DELETE FROM crm_tags WHERE name LIKE ?', [like]);
+        await cp.execute('DELETE FROM crm_field_defs WHERE label LIKE ?', [like]);
+        await cp.execute('DELETE FROM crm_companies WHERE name LIKE ?', [like]);
+        res.json({ ok: true, counts });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.delete('/api/crm/rules/:id', async (req, res) => {
     try {
         if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });

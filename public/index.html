@@ -762,6 +762,19 @@
     </div>
   </div>
 
+  <div class="view" id="view-crm-selftest">
+    <div class="card mb-2">
+      <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <strong>Frontend self-test — CRM screens</strong>
+        <button type="button" class="btn btn-sm btn-primary" id="fe-run-btn" onclick="runFeSelftest()">▶ Run the walk</button>
+      </div>
+      <div class="card-body">
+        <p class="small text-muted mb-2">Walks every CRM screen in this browser with throwaway <code>FE-…</code> fixtures: opens each view, checks the fixture data actually renders, switches the 360 tabs, moves a deal on the board, tries global search, and listens for JavaScript errors the whole time. Fixtures are deleted at the end. The screens will flip while it runs — that is the test working. Takes about a minute.</p>
+        <div id="fe-results"><div class="text-muted small">Not run yet.</div></div>
+      </div>
+    </div>
+  </div>
+
   <div class="view" id="view-crm-automation">
     <div class="card mb-2">
       <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
@@ -1203,6 +1216,7 @@ function showView(name) {
     if (name === 'crm-settings') { initCrmSettings(); applyCrmDeepLinkLayout(); }
     if (name === 'crm-scorecard') { initScorecard(); applyCrmDeepLinkLayout(); }
     if (name === 'crm-automation') { initAutomation(); applyCrmDeepLinkLayout(); }
+    if (name === 'crm-selftest') { applyCrmDeepLinkLayout(); }
     if (name === 'crm-sales') { initDealsBoard(); }
     if (name === 'crm-sales') { applyCrmDeepLinkLayout(); }
     if (name === 'crm-reports') { applyCrmDeepLinkLayout(); initTicketReport(); }
@@ -5202,6 +5216,193 @@ async function crmRuleDelete(id) {
     await apiJson('/api/crm/rules/' + id, { method: 'DELETE' });
     loadCrmRules();
   } catch (e) { showCrmToast(e.message || 'Delete failed', 'danger'); }
+}
+
+// Frontend self-test: an in-browser walk over every CRM screen with
+// FE-<run> fixtures (created through the real API, removed at the end
+// via /api/crm/selftest/cleanup). Assertions are on rendered DOM, and
+// window errors / unhandled rejections during the walk fail the run.
+let feRunning = false;
+let feErrors = [];
+let feLines = [];
+
+function feOnError(e) { feErrors.push('error: ' + (e.message || 'unknown')); }
+function feOnRejection(e) { feErrors.push('unhandled rejection: ' + ((e.reason && e.reason.message) || e.reason || 'unknown')); }
+function feCheck(name, cond, detail) {
+  feLines.push({ name, pass: !!cond, detail: cond ? '' : (detail || '') });
+}
+async function feStep(name, fn) {
+  try { await fn(); } catch (e) { feCheck(name + ' (exception)', false, e.message); }
+}
+function feWaitFor(desc, fn, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const deadline = Date.now() + (timeoutMs || 9000);
+    const tick = () => {
+      let v = false;
+      try { v = fn(); } catch (e) { /* keep waiting */ }
+      if (v) return resolve(true);
+      if (Date.now() > deadline) return reject(new Error('timeout: ' + desc));
+      setTimeout(tick, 200);
+    };
+    tick();
+  });
+}
+function feText(id) { const n = el(id); return n ? (n.textContent || '') : ''; }
+
+async function runFeSelftest() {
+  if (feRunning) return;
+  feRunning = true;
+  feErrors = [];
+  feLines = [];
+  window.addEventListener('error', feOnError);
+  window.addEventListener('unhandledrejection', feOnRejection);
+  const btn = el('fe-run-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Running…'; }
+  const TAG = 'FE-' + Date.now().toString(36).toUpperCase();
+  const fx = {};
+  try {
+    // Fixtures through the real API.
+    const cust = await apiJson('/api/crm/customers', { method: 'POST', body: JSON.stringify({ full_name: TAG + ' Customer', primary_phone: '0100' + String(2000000 + (Date.now() % 700000)), city: TAG + ' City' }) });
+    fx.customerId = cust.id;
+    const comp = await apiJson('/api/crm/companies', { method: 'POST', body: JSON.stringify({ name: TAG + ' Company' }) });
+    const compList = await apiJson('/api/crm/companies');
+    const compRow = ((compList && compList.companies) || []).find(c => c.name === TAG + ' Company');
+    fx.companyId = compRow ? compRow.id : null;
+    const t1 = await apiJson('/api/crm/tickets', { method: 'POST', body: JSON.stringify({ customer_id: fx.customerId, subject: TAG + ' ticket one', priority: 'High' }) });
+    fx.ticketId = t1.id;
+    fx.ticketNumber = t1.ticket_number;
+    const t2 = await apiJson('/api/crm/tickets', { method: 'POST', body: JSON.stringify({ customer_id: fx.customerId, subject: TAG + ' ticket two', priority: 'Low' }) });
+    fx.ticket2Id = t2.id;
+    await apiJson('/api/crm/tickets/' + fx.ticket2Id + '/merge', { method: 'POST', body: JSON.stringify({ into_id: fx.ticketId }) });
+    const deal = await apiJson('/api/crm/deals', { method: 'POST', body: JSON.stringify({ customer_id: fx.customerId, title: TAG + ' deal', value: 3000, stage: 'New' }) });
+    fx.dealId = deal.id;
+    await apiJson('/api/crm/tasks', { method: 'POST', body: JSON.stringify({ customer_id: fx.customerId, title: TAG + ' task', priority: 'High' }) });
+    const rule = await apiJson('/api/crm/rules', { method: 'POST', body: JSON.stringify({ name: TAG + ' rule', trigger_type: 'customer_created', conditions: {}, actions: [{ type: 'notify_supervisor', message: TAG }] }) });
+    fx.ruleId = rule.id;
+    feCheck('fixtures created through the API', !!fx.customerId && !!fx.ticketId && !!fx.dealId, JSON.stringify(fx));
+
+    await feStep('static: every CRM view exists', async () => {
+      const views = ['view-crm', 'view-crm-tickets', 'view-crm-ticket', 'view-crm-my-tasks', 'view-crm-sales', 'view-crm-reports', 'view-crm-companies', 'view-crm-settings', 'view-crm-scorecard', 'view-crm-automation', 'view-crm-selftest'];
+      const missing = views.filter(v => !el(v));
+      feCheck('all 11 CRM views in the DOM', missing.length === 0, 'missing: ' + missing.join(', '));
+    });
+    await feStep('static: every onclick handler resolves', async () => {
+      const missing = {};
+      document.querySelectorAll('[onclick]').forEach(n => {
+        const m = String(n.getAttribute('onclick') || '').match(/^\s*([A-Za-z_$][\w$]*)\s*\(/);
+        if (!m) return;
+        let defined = typeof window[m[1]] === 'function';
+        if (!defined) { try { defined = typeof eval(m[1]) === 'function'; } catch (e) { defined = false; } }
+        if (!defined) missing[m[1]] = true;
+      });
+      const names = Object.keys(missing);
+      feCheck('all inline onclick handlers are defined functions', names.length === 0, 'missing: ' + names.join(', '));
+    });
+    await feStep('customers directory renders the fixture', async () => {
+      showView('crm');
+      await feWaitFor('directory fixture row', () => feText('crm-customer-list').includes(TAG + ' Customer'));
+      feCheck('directory lists the fixture customer', true);
+    });
+    await feStep('360 renders + contextual column follows the tabs', async () => {
+      await selectCrmCustomer(fx.customerId);
+      await feWaitFor('360 header', () => feText('crm-360-wrap').includes(TAG + ' Customer'));
+      feCheck('360 opens on the fixture customer', true);
+      crm360SetKind('deal');
+      await feWaitFor('360 deals card', () => feText('crm-360-wrap').includes(TAG + ' deal'));
+      feCheck('Deals tab shows the deals card with the fixture deal', true);
+      crm360SetKind('call');
+      await feWaitFor('360 log call card', () => {
+        const card = el('crm-log-card');
+        return card && card.offsetParent !== null;
+      });
+      feCheck('Calls tab surfaces the Log Call card', true);
+      crm360SetKind('task');
+      await feWaitFor('360 tasks card', () => feText('crm-360-wrap').includes('Open tasks'));
+      feCheck('Tasks tab shows the open-tasks card', true);
+      crm360SetKind('');
+    });
+    await feStep('tickets queue renders the fixture ticket', async () => {
+      showView('crm-tickets');
+      await feWaitFor('queue fixture row', () => feText('view-crm-tickets').includes(fx.ticketNumber));
+      feCheck('queue lists ' + fx.ticketNumber, true);
+    });
+    await feStep('ticket workspace renders + merged lineage card', async () => {
+      await openTicketWorkspace(fx.ticketId);
+      await feWaitFor('workspace subject', () => feText('tw-body').includes(TAG + ' ticket one'));
+      feCheck('workspace opens the fixture ticket', true);
+      feCheck('workspace shows the merged-from card', feText('tw-body').includes('Merged into this ticket'));
+    });
+    await feStep('tasks page renders the fixture task', async () => {
+      showView('crm-my-tasks');
+      await feWaitFor('tasks fixture row', () => feText('crm-mytasks-list').includes(TAG + ' task'));
+      feCheck('tasks page lists the fixture task', true);
+    });
+    await feStep('sales board renders + stage move works', async () => {
+      showView('crm-sales');
+      await feWaitFor('board fixture card', () => feText('crm-deals-board').includes(TAG + ' deal'));
+      feCheck('board shows the fixture deal', true);
+      await crmDealSetStage(fx.dealId, 'Won', true);
+      const board = await apiJson('/api/crm/deals/board?owner=all');
+      const wonCol = (board.stages || []).find(s => s.stage === 'Won');
+      feCheck('deal landed in the Won column', !!(wonCol && wonCol.deals.some(d => d.id === fx.dealId)));
+    });
+    await feStep('ticket reports render', async () => {
+      showView('crm-reports');
+      await feWaitFor('report body', () => feText('crm-rep-body').trim().length > 30);
+      feCheck('reports body has real content', true);
+    });
+    await feStep('companies page renders the fixture', async () => {
+      showView('crm-companies');
+      await feWaitFor('companies fixture row', () => feText('crm-companies-rows').includes(TAG + ' Company'));
+      feCheck('companies list shows the fixture company', true);
+    });
+    await feStep('CRM settings render the strategy control', async () => {
+      showView('crm-settings');
+      await feWaitFor('settings strategy select', () => { const s = el('crm-set-strategy'); return s && s.value; });
+      feCheck('strategy select populated (' + (el('crm-set-strategy') || {}).value + ')', true);
+    });
+    await feStep('scorecard renders agent rows', async () => {
+      showView('crm-scorecard');
+      await feWaitFor('scorecard rows', () => feText('crm-sc-body').trim().length > 0);
+      feCheck('scorecard body rendered', true);
+    });
+    await feStep('automation page lists the fixture rule + builder opens', async () => {
+      showView('crm-automation');
+      await feWaitFor('rules fixture row', () => feText('crm-rules-list').includes(TAG + ' rule'));
+      feCheck('automation lists the fixture rule', true);
+      crmRuleNew();
+      const trig = el('crm-rule-trigger');
+      feCheck('rule builder offers all 9 triggers', !!trig && trig.options.length === 9, 'options=' + (trig ? trig.options.length : 'none'));
+      crmRuleCancel();
+    });
+    await feStep('global search finds the fixture customer', async () => {
+      showView('crm');
+      const input = el('crm-global-search');
+      input.value = TAG;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await feWaitFor('search results', () => feText('crm-global-results').includes(TAG + ' Customer'));
+      feCheck('search dropdown shows the fixture customer', true);
+    });
+    feCheck('no JavaScript errors during the walk', feErrors.length === 0, feErrors.slice(0, 3).join(' | '));
+  } catch (e) {
+    feCheck('walk completed', false, e.message);
+  } finally {
+    try {
+      const c = await apiJson('/api/crm/selftest/cleanup', { method: 'POST', body: JSON.stringify({ prefix: TAG }) });
+      feCheck('fixtures cleaned up', !!(c && c.ok), JSON.stringify(c && c.counts));
+    } catch (e) { feCheck('fixtures cleaned up', false, e.message); }
+    window.removeEventListener('error', feOnError);
+    window.removeEventListener('unhandledrejection', feOnRejection);
+    feRunning = false;
+    showView('crm-selftest');
+    const failed = feLines.filter(l => !l.pass);
+    const wrap = el('fe-results');
+    if (wrap) {
+      wrap.innerHTML = '<div class="mb-2"><span class="badge ' + (failed.length ? 'bg-danger' : 'bg-success') + '">' + (feLines.length - failed.length) + ' / ' + feLines.length + ' passed</span></div>'
+        + feLines.map(l => '<div class="small py-1 border-bottom">' + (l.pass ? '✓ ' : '✗ ') + escapeHtml(l.name) + (l.detail ? ' <span class="text-danger">— ' + escapeHtml(l.detail) + '</span>' : '') + '</div>').join('');
+    }
+    if (btn) { btn.disabled = false; btn.textContent = '▶ Run the walk'; }
+  }
 }
 
 function handleCrmSlaBreach(msg) {
