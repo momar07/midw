@@ -1256,6 +1256,7 @@ module.exports = {
     ensureIssabelUsernameColumn,
     ensureIssabelUserIdColumn,
     ensureAgentNameColumn,
+    ensureSupervisorColumn,
     ensureDailyKpiSlColumns,
     sipSecret,
     sipInterface,
