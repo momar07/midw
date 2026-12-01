@@ -2119,6 +2119,8 @@ function openProv() {
     el('prov-password').value = provGenPassword();
     el('prov-result').innerHTML = '';
     el('prov-create').disabled = false;
+    el('prov-create').style.display = '';
+    el('prov-create').textContent = 'Create everything';
     provFillQueues(); provSyncBlocks();
     refreshListsThen(function () { provFillQueues(); });
     provXhr('GET', 'api/admin/provisioning/defaults', null, function (status, data) {
@@ -2149,10 +2151,15 @@ function submitProv() {
     const btn = el('prov-create'); btn.disabled = true; btn.textContent = 'Working…';
     el('prov-result').innerHTML = '<div class="text-muted mt-2">Creating the extension, the Issabel user and the agent…</div>';
     provXhr('POST', 'api/admin/provisioning/agents', body, function (status, data) {
-        btn.disabled = false; btn.textContent = 'Create everything';
-        if (status === 0) { el('prov-result').innerHTML = '<div class="text-danger">the middleware could not be reached</div>'; return; }
+        if (status === 0) { btn.disabled = false; btn.textContent = 'Create everything'; el('prov-result').innerHTML = '<div class="text-danger">the middleware could not be reached</div>'; return; }
         renderProvReport(el('prov-result'), data);
         loadAgents(); loadProvPanel();
+        // A finished run is final: on success the Create button goes
+        // away and only Close remains, so the same agent can never be
+        // created twice by a second click. Failures keep the button
+        // for a retry.
+        if (status === 200 && data && data.ok) { btn.style.display = 'none'; }
+        else { btn.disabled = false; btn.textContent = 'Create everything'; }
     });
 }
 function loadProvPanel() {
@@ -2198,16 +2205,19 @@ function openFullDelete(id) {
     el('prov-del-result').innerHTML = '';
     el('prov-del-text').textContent = 'Full delete of ' + (agent.agent_name || agent.username) + ' (' + agent.username + ', extension ' + agent.sip_extension + '): the agent is disabled, his Issabel user is deleted and the extension is removed from the PBX.';
     el('prov-del-confirm').disabled = false;
+    el('prov-del-confirm').style.display = '';
+    el('prov-del-confirm').textContent = 'Delete user + extension';
     bootstrap.Modal.getOrCreateInstance(document.getElementById('prov-del-modal')).show();
 }
 function submitFullDelete() {
     if (!provDelId) return;
     const btn = el('prov-del-confirm'); btn.disabled = true; btn.textContent = 'Deleting…';
     provXhr('POST', 'api/admin/agents/' + provDelId + '/full-delete', {}, function (status, data) {
-        btn.disabled = false; btn.textContent = 'Delete user + extension';
-        if (status !== 200) { el('prov-del-result').innerHTML = '<div class="text-danger">' + escapeHtml(data.error || ('failed (' + status + ')')) + '</div>'; return; }
+        if (status !== 200) { btn.disabled = false; btn.textContent = 'Delete user + extension'; el('prov-del-result').innerHTML = '<div class="text-danger">' + escapeHtml(data.error || ('failed (' + status + ')')) + '</div>'; return; }
         renderProvReport(el('prov-del-result'), data);
         loadAgents(); loadProvPanel();
+        // Done: the delete button goes away, only Close remains.
+        btn.style.display = 'none';
     });
 }
 
@@ -3245,7 +3255,7 @@ function crmCategoryLabel(code) {
 }
 
 async function initCrmView() {
-  try { await Promise.all([loadCrmDispositions(), loadCrmCategories(), loadCrmAgentsForSelects(), loadCrmCompaniesPicker(), loadCrmFieldDefs(), loadCrmSegments()]); } catch(e) {}
+  try { await Promise.all([loadCrmLogDispositions(), loadCrmCategories(), loadCrmAgentsForSelects(), loadCrmCompaniesPicker(), loadCrmFieldDefs(), loadCrmSegments()]); } catch(e) {}
   crmWireGlobalSearch();
   if (!crmCustomers.length) loadCrmCustomers();
 }
@@ -3255,7 +3265,10 @@ function debounceCrmSearch() {
   crmSearchTimer = setTimeout(function(){ crmPage = 1; loadCrmCustomers(); }, 300);
 }
 
-async function loadCrmDispositions() {
+// Fills the Log Call form's disposition select. Named distinctly from
+// the Settings manager's loadCrmDispositions() — a same-name collision
+// once shadowed this function entirely, leaving the select empty.
+async function loadCrmLogDispositions() {
   if (!token() && !issabelSso) return;
   const data = await apiJson('api/crm/dispositions').catch(()=>({rows:[]}));
   crmDispositions = data.rows || [];
@@ -3396,6 +3409,10 @@ function crmToggleLogCall(force) {
   const open = typeof force === 'boolean' ? force : (b.style.display === 'none');
   b.style.display = open ? '' : 'none';
   const ch = el('crm-logcall-chev'); if (ch) ch.textContent = open ? '▾ collapse' : '▸ expand';
+  // Opening the form always refreshes the disposition list + the
+  // master-switch visibility, so the field can never be stale or stuck
+  // hidden after the switch was flipped in Settings.
+  if (open) loadCrmLogDispositions();
 }
 
 function clearCrmProfile(prefillPhone) {
@@ -3494,11 +3511,24 @@ async function renderCrm360(id) {
   const tasksCard = '<div class="card"><div class="card-body py-2"><div class="fw-semibold mb-1">Open tasks</div>' + tasksHtml
     + '<div class="d-flex gap-1 mt-2"><input class="form-control form-control-sm" id="crm360-task-title" placeholder="New task for this customer…"><button type="button" class="btn btn-sm btn-primary" onclick="crm360AddTask()">Add</button></div>'
     + '</div></div>';
+  const noteCard = '<div class="card"><div class="card-body py-2"><div class="fw-semibold mb-1">Add a note</div>'
+    + '<div class="d-flex gap-1"><input class="form-control form-control-sm" id="crm360-note" placeholder="Write a note…"><button type="button" class="btn btn-sm btn-primary" onclick="crm360AddNote()">Add</button></div>'
+    + '<div class="small text-muted mt-1">The note lands here and on the All timeline.</div></div></div>';
+  const waPhones = (data.phones && data.phones.length) ? data.phones : (c.primary_phone ? [{ phone: c.primary_phone, label: 'Primary' }] : []);
+  const waCard = '<div class="card"><div class="card-body py-2"><div class="fw-semibold mb-1">Message on WhatsApp</div>'
+    + (waPhones.map(p => '<div class="d-flex justify-content-between align-items-center border-bottom py-1"><span class="small mono">' + escapeHtml(p.phone || '') + '</span><span class="badge bg-light text-dark border">' + escapeHtml(p.label || 'phone') + '</span></div>').join('') || '<div class="small text-muted py-1">No phone on file.</div>')
+    + '<button type="button" class="btn btn-sm btn-success mt-2" onclick="window.open(\'/wa/\',\'_blank\')">💬 Open the WhatsApp module</button>'
+    + '<div class="small text-muted mt-1">His conversations are listed on the left — click one to open it in the module, where sending respects the queue, the guardrails and the 24h window.</div></div></div>';
   let sideHtml = summaryHtml;
   if (crm360Kind === 'ticket') sideHtml = ticketsCard;
   else if (crm360Kind === 'deal') sideHtml = dealsCard;
   else if (crm360Kind === 'task') sideHtml = tasksCard;
   else if (crm360Kind === 'call') sideHtml = '<div id="crm360-log-slot"></div>';
+  else if (crm360Kind === 'note') sideHtml = noteCard;
+  else if (crm360Kind === 'whatsapp') sideHtml = waCard;
+  // All tab: the column shows everything open for this customer as
+  // real clickable rows (tickets, deals, tasks), not just counts.
+  else sideHtml = '<div class="d-flex flex-column gap-2">' + ticketsCard + dealsCard + tasksCard + '</div>';
   const phones = (data.phones || []).map(p =>
     '<div class="small py-1 border-bottom"><span class="mono">' + escapeHtml(p.phone || '') + '</span> <span class="text-muted">' + escapeHtml(p.label || '') + (p.is_primary ? ' · primary' : '') + '</span></div>').join('')
     || '<div class="small text-muted py-1">No extra numbers.</div>';
@@ -3531,7 +3561,6 @@ async function renderCrm360(id) {
     + '</div>'
     + '<div class="row g-2"><div class="col-md-7"><div class="card h-100"><div class="card-body py-2">'
     + '<div class="fw-semibold mb-1">Activity timeline</div><div>' + chips + '</div>'
-    + '<div class="d-flex gap-1 mb-2"><input class="form-control form-control-sm" id="crm360-note" placeholder="Write a note…"><button type="button" class="btn btn-sm btn-primary" onclick="crm360AddNote()">Add</button></div>'
     + '<div id="crm360-events"><div class="text-muted small">Loading…</div></div>'
     + '<div class="text-center mt-1"><button type="button" class="btn btn-sm btn-link" id="crm360-more-btn" onclick="crm360LoadMore()">Load more</button></div>'
     + '</div></div></div>'
@@ -3556,7 +3585,8 @@ async function renderCrm360(id) {
   }
   if (crm360Kind === 'call') loadCrmWrapup(id);
   crm360Events = [];
-  loadCrm360Timeline(id, false);
+  if (crm360Kind === 'whatsapp') loadCrm360Whatsapp(id);
+  else loadCrm360Timeline(id, false);
   loadCrm360AllTags(id, data.tags || []);
 }
 
@@ -3604,6 +3634,32 @@ async function loadCrm360Timeline(id, append) {
   }
 }
 function crm360SetKind(k) { crm360Kind = k || ''; if (crmSelectedId) renderCrm360(crmSelectedId); }
+
+// WhatsApp tab: the customer's real conversations, pulled live from
+// the WhatsApp module through the middleware. Clicking one opens it
+// in the module itself (option A) — the CRM never sends directly.
+async function loadCrm360Whatsapp(customerId) {
+  const box = el('crm360-events');
+  if (!box) return;
+  const more = el('crm360-more-btn');
+  if (more) more.style.display = 'none';
+  box.innerHTML = '<div class="text-muted small">Loading conversations…</div>';
+  const data = await apiJson('api/crm/customers/' + customerId + '/whatsapp').catch(() => null);
+  if (String(crmSelectedId) !== String(customerId) || crm360Kind !== 'whatsapp') return;
+  if (!data) { box.innerHTML = '<div class="text-muted small">The WhatsApp module could not be reached.</div>'; return; }
+  const rows = data.tickets || [];
+  if (!rows.length) {
+    box.innerHTML = '<div class="text-muted small">' + (data.wa_available ? 'No WhatsApp conversations for this customer\u2019s numbers yet.' : 'The WhatsApp module is not answering right now.') + '</div>';
+    return;
+  }
+  const badge = (s) => ({ new: 'bg-info text-dark', open: 'bg-success', pending: 'bg-warning text-dark', closed: 'bg-secondary' }[String(s || '').toLowerCase()] || 'bg-secondary');
+  box.innerHTML = rows.map(t =>
+    '<div class="border-bottom py-2" role="button" onclick="window.open(\'/wa/#ticket=' + Number(t.id) + '\',\'_blank\')" title="Open in the WhatsApp module">'
+    + '<div class="d-flex justify-content-between align-items-center gap-2"><span class="small fw-semibold">#' + Number(t.id) + ' · ' + escapeHtml(t.account_name || 'WhatsApp') + (t.queue_name ? ' · ' + escapeHtml(t.queue_name) : '') + '</span>'
+    + '<span class="badge ' + badge(t.status) + '">' + escapeHtml(t.status || '') + '</span></div>'
+    + (t.last_body ? '<div class="small">' + escapeHtml(String(t.last_body).slice(0, 120)) + '</div>' : '')
+    + '<div class="small text-muted">' + (t.assigned_username ? '@' + escapeHtml(t.assigned_username) + ' · ' : '') + crm360Fmt(t.last_at || t.updated_at) + '</div></div>').join('');
+}
 function crm360LoadMore() { if (crmSelectedId) loadCrm360Timeline(crmSelectedId, true); }
 function crm360Call() { const b = el('crm-call-primary'); if (b) b.click(); }
 function crm360OpenTasks() {
@@ -5126,6 +5182,10 @@ async function saveCrmDispositions() {
     }
     if (el('crm-disp-msg')) el('crm-disp-msg').textContent = 'Saved ' + new Date().toLocaleTimeString();
     showCrmToast('Dispositions saved', 'success');
+    // The master switch applies to the Log Call form immediately,
+    // without waiting for a page reload.
+    const dw = el('crm-log-disp-wrap');
+    if (dw) dw.style.display = (el('crm-disp-enabled') && el('crm-disp-enabled').checked) ? '' : 'none';
     loadCrmDispositions();
   } catch (e) { showCrmToast(e.message || 'Save failed', 'danger'); }
 }
@@ -5478,10 +5538,20 @@ async function runFeSelftest() {
         return slot && card && slot.contains(card) && card.style.display !== 'none';
       });
       feCheck('Calls tab surfaces the Log Call card', true);
+      await feWaitFor('log disposition options', () => { const s = el('crm-log-disposition'); return s && s.options.length > 1; });
+      feCheck('Log Call disposition select is filled', true);
       crm360SetKind('task');
       await feWaitFor('360 tasks card', () => !!el('crm360-task-title') && feText('crm-360-wrap').includes('Open tasks'));
       feCheck('Tasks tab shows the open-tasks card', true);
+      crm360SetKind('note');
+      await feWaitFor('360 note composer', () => !!el('crm360-note'));
+      feCheck('Notes tab shows the add-note card in the side column', true);
+      crm360SetKind('whatsapp');
+      await feWaitFor('360 whatsapp conversations', () => { const b = el('crm360-events'); return b && !b.textContent.includes('Loading conversations'); }, 15000);
+      feCheck('WhatsApp tab loads the conversations panel', true);
       crm360SetKind('');
+      await feWaitFor('360 all-tab open rows', () => { const w = el('crm-360-wrap'); return w && w.querySelector('a[onclick*="openTicketWorkspace(' + fx.ticketId + ')"]'); });
+      feCheck('All tab side column lists the open ticket as a row', true);
     });
     await feStep('tickets queue renders the fixture ticket', async () => {
       showView('crm-tickets');

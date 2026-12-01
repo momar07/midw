@@ -1363,6 +1363,34 @@ app.get('/api/crm/customers/:id/pending-call', async (req, res) => {
 
 // Stream the recording of one logged call (CRM auth: supervisors, or
 // the agent whose call it is).
+// GET /api/crm/customers/:id/whatsapp — the customer's WhatsApp
+// conversations, proxied live from the WA module's internal API
+// (matched by every phone on file). Degrades gracefully: when the
+// module is unreachable the tab says so instead of erroring.
+app.get('/api/crm/customers/:id/whatsapp', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        const [c] = await crmdb.pool.execute('SELECT primary_phone FROM crm_customers WHERE id = ?', [id]);
+        if (!c.length) return res.status(404).json({ error: 'not found' });
+        const [phones] = await crmdb.pool.execute('SELECT phone FROM crm_customer_phones WHERE customer_id = ?', [id]);
+        const all = new Set();
+        if (c[0].primary_phone) all.add(String(c[0].primary_phone));
+        for (const p of phones) if (p.phone) all.add(String(p.phone));
+        const byId = new Map();
+        let waAvailable = false;
+        for (const phone of all) {
+            const r = await waInternalGet('/internal/tickets/by-phone?phone=' + encodeURIComponent(phone), 5000);
+            if (r.ok && r.json && r.json.ok) {
+                waAvailable = true;
+                for (const t of (r.json.tickets || [])) byId.set(t.id, t);
+            }
+        }
+        const tickets = Array.from(byId.values())
+            .sort((a, b) => String(b.last_at || b.updated_at || '').localeCompare(String(a.last_at || a.updated_at || '')));
+        res.json({ ok: true, tickets, wa_available: waAvailable });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.get('/api/crm/interactions/:id/recording', async (req, res) => {
     try {
         const id = parseInt(req.params.id, 10);
