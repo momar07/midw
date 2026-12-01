@@ -27,6 +27,18 @@ async function findAgent(username, password) {
     return rows.length ? rows[0] : null;
 }
 
+async function findAgentById(id) {
+    const [rows] = await pool.execute(
+        'SELECT id, username, agent_name, sip_extension, issabel_username, issabel_user_id, is_supervisor FROM cc_agents '
+        + 'WHERE id = ? AND is_active = 1 LIMIT 1',
+        [id]);
+    return rows.length ? rows[0] : null;
+}
+
+async function setAgentSupervisor(id) {
+    await pool.execute('UPDATE cc_agents SET is_supervisor = 1 WHERE id = ?', [id]);
+}
+
 async function findAgentByIssabelUsername(issabelUsername) {
     if (!issabelUsername) return null;
     const [rows] = await pool.execute(
@@ -1257,6 +1269,8 @@ module.exports = {
     ensureIssabelUserIdColumn,
     ensureAgentNameColumn,
     ensureSupervisorColumn,
+    findAgentById,
+    setAgentSupervisor,
     ensureDailyKpiSlColumns,
     sipSecret,
     sipInterface,

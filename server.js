@@ -790,9 +790,38 @@ app.use('/api/crm', async (req, res, next) => {
             auth = { role: 'admin', issabel_user: auth.issabel_user, via: 'issabel_sso' };
         }
     }
+    if (auth.role === 'agent' && auth.agent_id && !auth.is_supervisor) {
+        // The agent-token path never carried the flag, and a hub save can
+        // miss it too — resolve it fresh, and self-heal from the WhatsApp
+        // profile (where the supervisor checkbox's truth lives).
+        try {
+            const row = await db.findAgentById(auth.agent_id);
+            if (row && row.is_supervisor) {
+                auth.is_supervisor = true;
+            } else if (row && row.issabel_user_id && await crmWaSupervisorCached(row.issabel_user_id)) {
+                auth.is_supervisor = true;
+                db.setAgentSupervisor(auth.agent_id).catch(() => {});
+            }
+        } catch (_) { /* best-effort: a plain agent session still works */ }
+    }
     req.crmAuth = auth;
     next();
 });
+
+// Cached WhatsApp-profile supervisor lookup (5 min per Issabel user).
+const crmWaSupCache = new Map();
+async function crmWaSupervisorCached(issabelUserId) {
+    const key = String(issabelUserId);
+    const hit = crmWaSupCache.get(key);
+    if (hit && (Date.now() - hit.ts) < 5 * 60 * 1000) return hit.sup;
+    let sup = false;
+    try {
+        const r = await waInternalGet('/internal/agents/' + issabelUserId, 4000);
+        if (r && r.ok && r.json && r.json.profile) sup = !!r.json.profile.is_supervisor;
+    } catch (_) { sup = false; }
+    crmWaSupCache.set(key, { sup: sup, ts: Date.now() });
+    return sup;
+}
 
 // Supervisor-only CRM actions: a plain agent is denied, but an agent
 // flagged supervisor in Manage Agents (cc_agents.is_supervisor) and
