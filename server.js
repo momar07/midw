@@ -1652,8 +1652,9 @@ app.get('/api/crm/customers/:id/profile', async (req, res) => {
             + '(SELECT COUNT(*) FROM crm_timeline WHERE customer_id = ? AND kind = \'whatsapp\') AS whatsapp_events, '
             + '(SELECT COUNT(*) FROM crm_tickets WHERE customer_id = ? AND status <> \'Closed\') AS open_tickets, '
             + '(SELECT COUNT(*) FROM crm_tasks WHERE customer_id = ? AND status = \'Open\') AS open_tasks, '
+            + '(SELECT COUNT(*) FROM crm_deals WHERE customer_id = ? AND stage NOT IN (\'Won\', \'Lost\')) AS open_deals, '
             + '(SELECT MAX(created_at) FROM crm_timeline WHERE customer_id = ?) AS last_interaction',
-            [id, id, id, id, id]);
+            [id, id, id, id, id, id]);
         const [openTickets] = await crmdb.pool.execute(
             'SELECT t.id, t.ticket_number, t.subject, t.category, t.priority, t.status, t.source, t.due_at, t.updated_at, '
             + 'a.username AS assigned_agent_name FROM crm_tickets t '
@@ -1664,10 +1665,15 @@ app.get('/api/crm/customers/:id/profile', async (req, res) => {
             + 'a.username AS assigned_agent_name FROM crm_tasks tk '
             + 'LEFT JOIN asterisk.cc_agents a ON a.id = tk.assigned_agent_id '
             + 'WHERE tk.customer_id = ? AND tk.status = \'Open\' ORDER BY (tk.due_at IS NULL), tk.due_at ASC, tk.id DESC LIMIT 20', [id]);
+        const [deals] = await crmdb.pool.execute(
+            'SELECT d.id, d.title, d.value, d.stage, d.expected_close, d.created_at, '
+            + 'COALESCE(a.agent_name, a.username) AS owner_name FROM crm_deals d '
+            + 'LEFT JOIN asterisk.cc_agents a ON a.id = d.owner_agent_id '
+            + 'WHERE d.customer_id = ? ORDER BY (d.stage IN (\'Won\', \'Lost\')), d.value DESC LIMIT 20', [id]);
         res.json({
             ok: true, customer, phones, tags,
-            stats: statRows[0] || { calls: 0, whatsapp_events: 0, open_tickets: 0, open_tasks: 0, last_interaction: null },
-            open_tickets: openTickets, open_tasks: openTasks,
+            stats: statRows[0] || { calls: 0, whatsapp_events: 0, open_tickets: 0, open_tasks: 0, open_deals: 0, last_interaction: null },
+            open_tickets: openTickets, open_tasks: openTasks, deals,
         });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });

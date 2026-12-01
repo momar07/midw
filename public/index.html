@@ -3236,7 +3236,7 @@ function crm360Initials(name) {
 }
 const CRM360_KIND_META = {
   call: ['📞', 'Call'], whatsapp: ['💬', 'WhatsApp'], ticket: ['🎫', 'Ticket'],
-  note: ['📝', 'Note'], task: ['✔', 'Task'], system: ['⚙', 'System']
+  note: ['📝', 'Note'], task: ['✔', 'Task'], system: ['⚙', 'System'], deal: ['💰', 'Deal']
 };
 
 async function renderCrm360(id) {
@@ -3262,10 +3262,16 @@ async function renderCrm360(id) {
     '<div class="d-flex justify-content-between align-items-center border-bottom py-1"><a href="#" class="small text-decoration-none" onclick="openTicketWorkspace(' + t.id + ');return false;"><span class="mono">' + escapeHtml(t.ticket_number || ('#' + t.id)) + '</span> · ' + escapeHtml(t.subject || '') + '</a>'
     + '<span class="badge bg-warning text-dark">' + escapeHtml(t.status || '') + '</span></div>').join('')
     || '<div class="small text-muted py-1">No open tickets.</div>';
+  const dealBadge = (stage) => ({ New: 'bg-secondary', Qualified: 'bg-info text-dark', Proposal: 'bg-primary', Negotiation: 'bg-warning text-dark', Won: 'bg-success', Lost: 'bg-danger' }[stage] || 'bg-secondary');
+  const dealsHtml = (data.deals || []).map(dl =>
+    '<div class="border-bottom py-1"><div class="d-flex justify-content-between align-items-center gap-2"><a href="#" class="small text-decoration-none fw-semibold" onclick="showView(\'crm-sales\');return false;">' + escapeHtml(dl.title || '') + '</a>'
+    + '<span class="badge ' + dealBadge(dl.stage) + '">' + escapeHtml(dl.stage || '') + '</span></div>'
+    + '<div class="small text-muted">' + crmMoney(dl.value) + (dl.expected_close ? ' · close ' + escapeHtml(String(dl.expected_close).slice(0, 10)) : '') + (dl.owner_name ? ' · ' + escapeHtml(dl.owner_name) : '') + '</div></div>').join('')
+    || '<div class="small text-muted py-1">No deals yet.</div>';
   const phones = (data.phones || []).map(p =>
     '<div class="small py-1 border-bottom"><span class="mono">' + escapeHtml(p.phone || '') + '</span> <span class="text-muted">' + escapeHtml(p.label || '') + (p.is_primary ? ' · primary' : '') + '</span></div>').join('')
     || '<div class="small text-muted py-1">No extra numbers.</div>';
-  const chips = [['', 'All'], ['call', 'Calls'], ['whatsapp', 'WhatsApp'], ['ticket', 'Tickets'], ['note', 'Notes'], ['task', 'Tasks']]
+  const chips = [['', 'All'], ['call', 'Calls'], ['whatsapp', 'WhatsApp'], ['ticket', 'Tickets'], ['note', 'Notes'], ['task', 'Tasks'], ['deal', 'Deals']]
     .map(([k, label]) => '<button type="button" class="btn btn-sm ' + (crm360Kind === k ? 'btn-primary' : 'btn-outline-secondary') + ' me-1 mb-1" onclick="crm360SetKind(\'' + k + '\')">' + label + '</button>').join('');
   wrap.innerHTML =
     '<div class="card mb-2"><div class="card-body py-2">'
@@ -3282,7 +3288,7 @@ async function renderCrm360(id) {
     + '</div></div></div></div>'
     + '<div class="row g-2 mb-2">'
     + stat('Calls', st.calls) + stat('WhatsApp events', st.whatsapp_events) + stat('Open tickets', st.open_tickets)
-    + stat('Open tasks', st.open_tasks)
+    + stat('Open tasks', st.open_tasks) + stat('Open deals', st.open_deals)
     + '<div class="col"><div class="border rounded p-2 text-center h-100"><div class="fw-semibold" style="font-size:15px;padding-top:4px">' + crm360Fmt(st.last_interaction) + '</div><div class="small text-muted">Last interaction</div></div></div>'
     + '</div>'
     + '<div class="row g-2"><div class="col-md-7"><div class="card h-100"><div class="card-body py-2">'
@@ -3292,6 +3298,9 @@ async function renderCrm360(id) {
     + '<div class="text-center mt-1"><button type="button" class="btn btn-sm btn-link" onclick="crm360LoadMore()">Load more</button></div>'
     + '</div></div></div>'
     + '<div class="col-md-5"><div class="card mb-2"><div class="card-body py-2"><div class="fw-semibold mb-1">Open tickets</div>' + tickets + '</div></div>'
+    + '<div class="card mb-2"><div class="card-body py-2"><div class="fw-semibold mb-1">Deals</div>' + dealsHtml
+    + '<div class="d-flex gap-1 mt-2"><input class="form-control form-control-sm" id="crm360-deal-title" placeholder="New deal title…" style="flex:2"><input type="number" min="0" step="any" class="form-control form-control-sm" id="crm360-deal-value" placeholder="Value" style="max-width:110px"><select class="form-select form-select-sm" id="crm360-deal-stage" style="width:auto"><option>New</option><option>Qualified</option><option>Proposal</option><option>Negotiation</option></select><button type="button" class="btn btn-sm btn-primary" onclick="crm360AddDeal()">Add</button></div>'
+    + '</div></div>'
     + '<div class="card"><div class="card-body py-2"><div class="fw-semibold mb-1">Phones &amp; tags</div>' + phones
     + '<div class="d-flex gap-1 mt-2"><input class="form-control form-control-sm" id="crm360-phone" placeholder="Add a phone number…"><button type="button" class="btn btn-sm btn-outline-primary" onclick="crm360AddPhone()">Add</button></div>'
     + '<div class="d-flex gap-1 mt-2"><input class="form-control form-control-sm" id="crm360-tag-name" placeholder="New tag name…"><button type="button" class="btn btn-sm btn-outline-secondary" onclick="crm360AddTag()">+ Tag</button></div>'
@@ -3347,6 +3356,19 @@ function crm360OpenTasks() {
   showView('crm-my-tasks');
 }
 
+async function crm360AddDeal() {
+  const t = el('crm360-deal-title');
+  const v = el('crm360-deal-value');
+  const s = el('crm360-deal-stage');
+  const title = t ? t.value.trim() : '';
+  if (!crmSelectedId) return;
+  if (!title) { showCrmToast('Deal title is required', 'danger'); return; }
+  try {
+    await apiJson('/api/crm/deals', { method: 'POST', body: JSON.stringify({ customer_id: crmSelectedId, title: title, value: Number((v && v.value) || 0), stage: s ? s.value : 'New' }) });
+    renderCrm360(crmSelectedId);
+    showCrmToast('Deal added', 'success');
+  } catch (e) { showCrmToast(e.message || 'Deal add failed', 'danger'); }
+}
 async function crm360AddNote() {
   const inp = el('crm360-note');
   const text = inp ? inp.value.trim() : '';
