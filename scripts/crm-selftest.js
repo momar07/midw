@@ -221,7 +221,7 @@ async function testApi() {
         custId = await makeCustomer(1);
         const p = await api('GET', '/api/crm/customers/' + custId + '/profile');
         check('360 profile payload', p.status === 200 && p.json && p.json.customer && p.json.customer.id === custId && !!p.json.stats, 'HTTP ' + p.status);
-        const wa = await req('GET', '/api/crm/customers/' + custId + '/whatsapp');
+        const wa = await api('GET', '/api/crm/customers/' + custId + '/whatsapp');
         check('360 whatsapp conversations endpoint answers with a list', wa.status === 200 && wa.json && Array.isArray(wa.json.tickets), 'HTTP ' + wa.status);
     });
     await step('customer create persists city + source', async () => {
