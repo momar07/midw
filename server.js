@@ -1680,9 +1680,10 @@ app.get('/api/crm/tasks', async (req, res) => {
             where.push('tk.status = ?'); vals.push(status);
         }
         const [rows] = await crmdb.pool.execute(
-            'SELECT tk.*, c.full_name AS customer_name, c.primary_phone AS customer_phone, '
+            'SELECT tk.*, c.full_name AS customer_name, c.primary_phone AS customer_phone, tkt.ticket_number AS ticket_number, '
             + 'a.username AS assigned_agent_name FROM crm_tasks tk '
             + 'LEFT JOIN crm_customers c ON c.id = tk.customer_id '
+            + 'LEFT JOIN crm_tickets tkt ON tkt.id = tk.ticket_id '
             + 'LEFT JOIN asterisk.cc_agents a ON a.id = tk.assigned_agent_id '
             + (where.length ? 'WHERE ' + where.join(' AND ') + ' ' : '')
             + 'ORDER BY (tk.due_at IS NULL), tk.due_at ASC, tk.id DESC LIMIT 200', vals);
@@ -1907,6 +1908,100 @@ app.delete('/api/crm/field-defs/:id', async (req, res) => {
         const [r] = await crmdb.pool.execute('UPDATE crm_field_defs SET is_active = 0 WHERE id = ?', [id]);
         if (!r.affectedRows) return res.status(404).json({ error: 'not found' });
         res.json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Global search across customers, tickets and companies.
+app.get('/api/crm/search', async (req, res) => {
+    try {
+        const q = String(req.query.q || '').trim();
+        if (q.length < 2) return res.json({ ok: true, customers: [], tickets: [], companies: [] });
+        const like = '%' + q + '%';
+        const digits = q.replace(/\D+/g, '');
+        const phoneLike = digits.length >= 4 ? '%' + digits.slice(-10) + '%' : null;
+        const custWhere = ['(c.full_name LIKE ? OR c.primary_phone LIKE ? OR c.email LIKE ? OR c.company LIKE ? OR co.name LIKE ?)'];
+        const custVals = [like, like, like, like, like];
+        if (phoneLike) {
+            custWhere.push('(c.phone_normalized LIKE ? OR EXISTS (SELECT 1 FROM crm_customer_phones p WHERE p.customer_id = c.id AND p.phone_normalized LIKE ?))');
+            custVals.push(phoneLike, phoneLike);
+        }
+        const [customers] = await crmdb.pool.execute(
+            'SELECT c.id, c.full_name, c.primary_phone, c.category_code, co.name AS company_name, c.company '
+            + 'FROM crm_customers c LEFT JOIN crm_companies co ON co.id = c.company_id WHERE ' + custWhere.join(' OR ') + ' ORDER BY c.full_name LIMIT 10', custVals);
+        const [tickets] = await crmdb.pool.execute(
+            'SELECT t.id, t.ticket_number, t.subject, t.status, t.priority, t.customer_id, c.full_name AS customer_name '
+            + 'FROM crm_tickets t LEFT JOIN crm_customers c ON c.id = t.customer_id '
+            + 'WHERE t.ticket_number LIKE ? OR t.subject LIKE ? ORDER BY t.id DESC LIMIT 10', [like, like]);
+        const [companies] = await crmdb.pool.execute(
+            'SELECT id, name, city FROM crm_companies WHERE name LIKE ? ORDER BY name LIMIT 10', [like]);
+        res.json({ ok: true, customers, tickets, companies });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Saved segments: named customer filter sets.
+function crmSegmentWhere(filters) {
+    const where = []; const vals = [];
+    const f = filters || {};
+    if (f.category) { where.push('c.category_code = ?'); vals.push(String(f.category)); }
+    if (f.tag_id) { where.push('EXISTS (SELECT 1 FROM crm_customer_tags ct WHERE ct.customer_id = c.id AND ct.tag_id = ?)'); vals.push(parseInt(f.tag_id, 10)); }
+    if (f.owner_id) { where.push('c.assigned_agent_id = ?'); vals.push(parseInt(f.owner_id, 10)); }
+    if (f.company_id) { where.push('c.company_id = ?'); vals.push(parseInt(f.company_id, 10)); }
+    if (f.city) { where.push('c.city LIKE ?'); vals.push('%' + String(f.city) + '%'); }
+    if (f.source) { where.push('c.source = ?'); vals.push(String(f.source)); }
+    if (f.has_open_ticket) { where.push("EXISTS (SELECT 1 FROM crm_tickets t WHERE t.customer_id = c.id AND t.status <> 'Closed')"); }
+    return { where, vals };
+}
+
+app.get('/api/crm/segments', async (req, res) => {
+    try {
+        const [rows] = await crmdb.pool.execute('SELECT id, name, filters, created_at FROM crm_segments ORDER BY name');
+        rows.forEach(r => { try { r.filters = r.filters ? JSON.parse(r.filters) : {}; } catch (_) { r.filters = {}; } });
+        res.json({ ok: true, segments: rows });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/crm/segments', async (req, res) => {
+    try {
+        const b = req.body || {};
+        const name = String(b.name || '').trim();
+        if (!name) return res.status(400).json({ error: 'name is required' });
+        const filters = (b.filters && typeof b.filters === 'object') ? b.filters : {};
+        const by = (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null;
+        const [r] = await crmdb.pool.execute('INSERT INTO crm_segments (name, filters, created_by_agent_id) VALUES (?,?,?)',
+            [name.slice(0, 120), JSON.stringify(filters), by]);
+        res.status(201).json({ ok: true, id: r.insertId });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.delete('/api/crm/segments/:id', async (req, res) => {
+    try {
+        if (req.crmAuth && req.crmAuth.role === 'agent') return res.status(403).json({ error: 'supervisors only' });
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
+        const [r] = await crmdb.pool.execute('DELETE FROM crm_segments WHERE id = ?', [id]);
+        if (!r.affectedRows) return res.status(404).json({ error: 'not found' });
+        res.json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/crm/segments/:id/customers', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
+        const [sRows] = await crmdb.pool.execute('SELECT id, name, filters FROM crm_segments WHERE id = ? LIMIT 1', [id]);
+        if (!sRows.length) return res.status(404).json({ error: 'not found' });
+        let filters = {};
+        try { filters = sRows[0].filters ? JSON.parse(sRows[0].filters) : {}; } catch (_) { filters = {}; }
+        const { where, vals } = crmSegmentWhere(filters);
+        const [rows] = await crmdb.pool.execute(
+            'SELECT c.id, c.full_name, c.primary_phone, c.company, co.name AS company_name, c.category_code, '
+            + 'a.username AS assigned_agent_name FROM crm_customers c '
+            + 'LEFT JOIN crm_companies co ON co.id = c.company_id '
+            + 'LEFT JOIN asterisk.cc_agents a ON a.id = c.assigned_agent_id '
+            + (where.length ? 'WHERE ' + where.join(' AND ') + ' ' : '')
+            + 'ORDER BY c.full_name LIMIT 500', vals);
+        rows.forEach(r => { if (!r.company && r.company_name) r.company = r.company_name; });
+        res.json({ ok: true, segment: { id: sRows[0].id, name: sRows[0].name }, customers: rows });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 

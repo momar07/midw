@@ -177,6 +177,7 @@
       <li class="nav-item admin-only"><a class="nav-link" href="#recordings" data-view="recordings" onclick="event.preventDefault();showView('recordings')">Recordings</a></li>
       <li class="nav-item"><a class="nav-link" href="#crm" data-view="crm" onclick="event.preventDefault();showView('crm')">CRM</a></li>
       <li class="nav-item"><a class="nav-link" href="#crm-companies" data-view="crm-companies" onclick="event.preventDefault();showView('crm-companies')">Companies</a></li>
+      <li class="nav-item"><a class="nav-link" href="#crm-my-tasks" data-view="crm-my-tasks" onclick="event.preventDefault();showView('crm-my-tasks')">My Tasks</a></li>
       <li class="nav-item agent-only"><a class="nav-link" href="#crm-tickets" data-view="crm-tickets" onclick="event.preventDefault();showView('crm-tickets')">Tickets Queue</a></li>
       <li class="nav-item admin-only"><a class="nav-link" href="#agents" data-view="agents" onclick="event.preventDefault();showView('agents')">Agents</a></li>
       <li class="nav-item admin-only"><a class="nav-link" href="#pauses" data-view="pauses" onclick="event.preventDefault();showView('pauses')">Pauses</a></li>
@@ -555,11 +556,16 @@
 
   <!-- CRM workspace -->
   <div class="view" id="view-crm">
+    <div class="position-relative mb-2" style="max-width:660px">
+      <input type="search" class="form-control" id="crm-global-search" placeholder="🔍 Search everything — customer, phone, ticket number, company…" autocomplete="off">
+      <div id="crm-global-results" class="card shadow position-absolute w-100" style="z-index:60;display:none;max-height:430px;overflow:auto"></div>
+    </div>
     <div class="crm-layout">
       <div class="card crm-left-card">
         <div class="card-header d-flex justify-content-between align-items-center gap-2">
           <strong>Customer Directory</strong>
           <span class="d-flex gap-1">
+            <button class="btn btn-sm btn-outline-secondary" onclick="showView('crm-my-tasks')">✔ Tasks</button>
             <button class="btn btn-sm btn-outline-secondary" onclick="showView('crm-companies')">🏢 Companies</button>
             <button class="btn btn-sm btn-primary" id="crm-new-btn">+ New</button>
           </span>
@@ -571,6 +577,26 @@
             <select class="form-select form-select-sm" id="crm-category-filter" style="width:auto;min-width:150px"><option value="">All Categories</option></select>
           </div>
           <input type="search" class="form-control" id="crm-search" placeholder="Search by name, phone, company...">
+          <div class="d-flex flex-wrap gap-1 align-items-center mt-2">
+            <select class="form-select form-select-sm" id="crm-segment-select" style="width:auto;min-width:150px" onchange="crmSegmentDeleteVisibility()"><option value="">Segments…</option></select>
+            <button class="btn btn-sm btn-outline-primary" type="button" onclick="crmApplySegment()">Apply</button>
+            <button class="btn btn-sm btn-outline-secondary d-none" type="button" id="crm-segment-clear" onclick="crmClearSegment()">Clear</button>
+            <button class="btn btn-sm btn-outline-secondary" type="button" onclick="crmToggleSegmentForm()">+ New</button>
+            <button class="btn btn-sm btn-outline-danger d-none" type="button" id="crm-segment-delete" onclick="crmDeleteSegment()">Delete</button>
+          </div>
+          <div class="small text-primary mt-1 d-none" id="crm-segment-active"></div>
+          <div id="crm-segment-form" class="border rounded p-2 mt-2" style="display:none">
+            <div class="row g-1 align-items-end">
+              <div class="col-12"><label class="form-label small mb-0">Segment name *</label><input class="form-control form-control-sm" id="crm-seg-name" placeholder="e.g. VIP with open tickets"></div>
+              <div class="col-md-4"><label class="form-label small mb-0">Category</label><select class="form-select form-select-sm" id="crm-seg-category"><option value="">Any</option></select></div>
+              <div class="col-md-4"><label class="form-label small mb-0">Tag</label><select class="form-select form-select-sm" id="crm-seg-tag"><option value="">Any</option></select></div>
+              <div class="col-md-4"><label class="form-label small mb-0">Owner</label><select class="form-select form-select-sm" id="crm-seg-owner"><option value="">Any</option></select></div>
+              <div class="col-md-4"><label class="form-label small mb-0">Company</label><select class="form-select form-select-sm" id="crm-seg-company"><option value="">Any</option></select></div>
+              <div class="col-md-4"><label class="form-label small mb-0">City contains</label><input class="form-control form-control-sm" id="crm-seg-city"></div>
+              <div class="col-md-4 d-flex align-items-center gap-2 pb-1"><label class="small mb-0"><input type="checkbox" id="crm-seg-openticket"> Has open ticket</label></div>
+              <div class="col-12 text-end"><button class="btn btn-sm btn-primary" type="button" onclick="crmSaveSegment()">Save segment</button></div>
+            </div>
+          </div>
         </div>
         <div class="list-group list-group-flush crm-list" id="crm-customer-list"></div>
         <div class="card-footer d-flex justify-content-between align-items-center gap-2" style="flex:0 0 auto;">
@@ -706,6 +732,30 @@
           <button class="btn btn-sm btn-outline-primary" onclick="showView('report-builder')">Open Report Builder</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <div class="view" id="view-crm-my-tasks">
+    <div class="card">
+      <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <strong>Tasks</strong>
+        <div class="d-flex flex-wrap gap-2 align-items-center">
+          <label class="small mb-0"><input type="checkbox" id="crm-mytasks-mine" onchange="loadMyTasks()"> Mine only</label>
+          <label class="small mb-0"><input type="checkbox" id="crm-mytasks-overdue" onchange="loadMyTasks()"> Overdue only</label>
+          <select class="form-select form-select-sm" id="crm-mytasks-status" style="width:auto" onchange="loadMyTasks()"><option value="Open">Open</option><option value="all">All</option><option value="Done">Done</option><option value="Cancelled">Cancelled</option></select>
+          <button class="btn btn-sm btn-outline-secondary" onclick="loadMyTasks()">Refresh</button>
+        </div>
+      </div>
+      <div class="card-body py-2 border-bottom">
+        <div class="d-flex flex-wrap gap-1">
+          <input class="form-control form-control-sm" id="crm-mytasks-title" placeholder="Quick task — title…" style="flex:1;min-width:220px">
+          <input type="date" class="form-control form-control-sm" id="crm-mytasks-due" style="width:150px;flex:none">
+          <select class="form-select form-select-sm" id="crm-mytasks-priority" style="width:auto"><option>Medium</option><option>High</option><option>Low</option></select>
+          <button class="btn btn-sm btn-primary" onclick="crmMyTaskAdd()">Add task</button>
+        </div>
+        <div class="small text-muted mt-1">Quick tasks are assigned to you. To attach a task to a customer or a ticket, add it from the customer profile or the ticket page.</div>
+      </div>
+      <div class="card-body p-0"><div id="crm-mytasks-list"><div class="text-muted small p-3">Loading…</div></div></div>
     </div>
   </div>
 
@@ -995,6 +1045,7 @@ function showView(name) {
     if (name === 'crm-tickets') { initCrmTicketsQueueView(); applyCrmDeepLinkLayout(); }
     if (name === 'crm-ticket' && crmWsTicketId) { loadTicketWorkspace(); }
     if (name === 'crm-companies') { loadCrmCompanies(); }
+    if (name === 'crm-my-tasks') { initMyTasks(); }
     if (name === 'crm-sales') { applyCrmDeepLinkLayout(); }
     if (name === 'crm-reports') { applyCrmDeepLinkLayout(); initTicketReport(); }
 }
@@ -2976,7 +3027,8 @@ function crmCategoryLabel(code) {
 }
 
 async function initCrmView() {
-  try { await Promise.all([loadCrmDispositions(), loadCrmCategories(), loadCrmAgentsForSelects(), loadCrmCompaniesPicker(), loadCrmFieldDefs()]); } catch(e) {}
+  try { await Promise.all([loadCrmDispositions(), loadCrmCategories(), loadCrmAgentsForSelects(), loadCrmCompaniesPicker(), loadCrmFieldDefs(), loadCrmSegments()]); } catch(e) {}
+  crmWireGlobalSearch();
   if (!crmCustomers.length) loadCrmCustomers();
 }
 
@@ -4014,6 +4066,204 @@ async function twMerge() {
     showCrmToast('Merged into ' + (r.into_number || target), 'success');
     if (r && r.into_id) openTicketWorkspace(r.into_id);
   } catch (e) { showCrmToast(e.message || 'Merge failed', 'danger'); }
+}
+
+// ----- Global search -----
+let crmGlobalTimer = null;
+function crmWireGlobalSearch() {
+  const input = el('crm-global-search');
+  if (!input || window.__crmGlobalSearchWired) return;
+  window.__crmGlobalSearchWired = true;
+  input.addEventListener('input', () => {
+    clearTimeout(crmGlobalTimer);
+    crmGlobalTimer = setTimeout(() => crmRunGlobalSearch(input.value), 250);
+  });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Escape') crmHideGlobalResults(); });
+  document.addEventListener('click', (e) => {
+    const panel = el('crm-global-results');
+    if (panel && !panel.contains(e.target) && e.target !== input) crmHideGlobalResults();
+  });
+}
+function crmHideGlobalResults() { const p = el('crm-global-results'); if (p) p.style.display = 'none'; }
+async function crmRunGlobalSearch(q) {
+  const panel = el('crm-global-results');
+  if (!panel) return;
+  q = String(q || '').trim();
+  if (q.length < 2) { crmHideGlobalResults(); return; }
+  const d = await apiJson('/api/crm/search?q=' + encodeURIComponent(q)).catch(() => null);
+  if (!d || !d.ok) { crmHideGlobalResults(); return; }
+  const sec = (title, rows) => rows.length ? '<div class="px-3 pt-2 pb-1 small fw-semibold text-muted">' + title + '</div>' + rows.join('') : '';
+  const cust = (d.customers || []).map(c =>
+    '<a href="#" class="d-flex justify-content-between align-items-center px-3 py-2 text-decoration-none border-top" onclick="crmGoCustomer(' + c.id + ');return false;">'
+    + '<span><span class="fw-semibold text-dark">' + escapeHtml(c.full_name || '') + '</span> <span class="small text-muted mono">' + escapeHtml(c.primary_phone || '') + '</span></span>'
+    + '<span class="small text-muted">' + escapeHtml(c.company_name || c.company || '') + '</span></a>').join('');
+  const tick = (d.tickets || []).map(t =>
+    '<a href="#" class="d-flex justify-content-between align-items-center px-3 py-2 text-decoration-none border-top" onclick="crmGoTicket(' + t.id + ');return false;">'
+    + '<span><span class="mono fw-semibold text-dark">' + escapeHtml(t.ticket_number || ('#' + t.id)) + '</span> <span class="text-dark">' + escapeHtml(t.subject || '') + '</span></span>'
+    + '<span class="badge bg-light text-dark border">' + escapeHtml(t.status || '') + '</span></a>').join('');
+  const comp = (d.companies || []).map(co =>
+    '<a href="#" class="d-flex justify-content-between align-items-center px-3 py-2 text-decoration-none border-top" onclick="crmGoCompany(' + co.id + ');return false;">'
+    + '<span class="fw-semibold text-dark">🏢 ' + escapeHtml(co.name || '') + '</span><span class="small text-muted">' + escapeHtml(co.city || '') + '</span></a>').join('');
+  const html = sec('Customers', cust ? [cust] : []) + sec('Tickets', tick ? [tick] : []) + sec('Companies', comp ? [comp] : '');
+  panel.innerHTML = html || '<div class="p-3 text-muted small">No results for “' + escapeHtml(q) + '”.</div>';
+  panel.style.display = '';
+}
+function crmGoCustomer(id) { crmHideGlobalResults(); showView('crm'); setCrmSubtab('profile'); selectCrmCustomer(id); }
+function crmGoTicket(id) { crmHideGlobalResults(); openTicketWorkspace(id); }
+function crmGoCompany(id) { crmHideGlobalResults(); showView('crm-companies'); loadCrmCompanyDetail(id); }
+
+// ----- Segments -----
+let crmSegments = [];
+let crmTagsCache = null;
+async function loadCrmSegments() {
+  const d = await apiJson('api/crm/segments').catch(() => null);
+  crmSegments = (d && d.segments) || [];
+  const sel = el('crm-segment-select');
+  if (sel) {
+    const cur = sel.value;
+    sel.innerHTML = '<option value="">Segments…</option>' + crmSegments.map(s => '<option value="' + s.id + '">' + escapeHtml(s.name) + '</option>').join('');
+    if (cur) sel.value = cur;
+    crmSegmentDeleteVisibility();
+  }
+}
+function crmSegmentDeleteVisibility() {
+  const del = el('crm-segment-delete');
+  const sel = el('crm-segment-select');
+  if (del) del.classList.toggle('d-none', !(sel && sel.value) || authMode === 'agent');
+}
+async function crmFillSegmentFormSelects() {
+  const cat = el('crm-seg-category');
+  if (cat && cat.options.length <= 1) cat.innerHTML = '<option value="">Any</option>' + (crmCategories || []).map(c => '<option value="' + escapeHtml(c.code) + '">' + escapeHtml(c.label || c.code) + '</option>').join('');
+  const own = el('crm-seg-owner');
+  if (own && own.options.length <= 1) own.innerHTML = '<option value="">Any</option>' + (crmAgentsList || []).map(a => '<option value="' + a.id + '">' + escapeHtml(a.agent_name || a.username || ('#' + a.id)) + '</option>').join('');
+  const comp = el('crm-seg-company');
+  if (comp && comp.options.length <= 1) {
+    if (!crmCompaniesCache) { try { await loadCrmCompaniesPicker(); } catch (e) {} }
+    comp.innerHTML = '<option value="">Any</option>' + (crmCompaniesCache || []).map(co => '<option value="' + co.id + '">' + escapeHtml(co.name || '') + '</option>').join('');
+  }
+  const tag = el('crm-seg-tag');
+  if (tag && tag.options.length <= 1) {
+    if (!crmTagsCache) { const d = await apiJson('api/crm/tags').catch(() => null); crmTagsCache = (d && (d.tags || d.rows)) || []; }
+    tag.innerHTML = '<option value="">Any</option>' + (crmTagsCache || []).map(t => '<option value="' + t.id + '">' + escapeHtml(t.name) + '</option>').join('');
+  }
+}
+function crmToggleSegmentForm() {
+  const f = el('crm-segment-form');
+  if (!f) return;
+  const open = f.style.display === 'none';
+  f.style.display = open ? '' : 'none';
+  if (open) crmFillSegmentFormSelects();
+}
+async function crmSaveSegment() {
+  const name = (el('crm-seg-name') && el('crm-seg-name').value || '').trim();
+  if (!name) { showCrmToast('Segment name is required', 'danger'); return; }
+  const filters = {};
+  const put = (key, v) => { if (v !== '' && v != null) filters[key] = v; };
+  put('category', el('crm-seg-category') && el('crm-seg-category').value);
+  put('tag_id', el('crm-seg-tag') && el('crm-seg-tag').value);
+  put('owner_id', el('crm-seg-owner') && el('crm-seg-owner').value);
+  put('company_id', el('crm-seg-company') && el('crm-seg-company').value);
+  put('city', (el('crm-seg-city') && el('crm-seg-city').value || '').trim());
+  if (el('crm-seg-openticket') && el('crm-seg-openticket').checked) filters.has_open_ticket = 1;
+  try {
+    await apiJson('/api/crm/segments', { method: 'POST', body: JSON.stringify({ name: name, filters: filters }) });
+    if (el('crm-seg-name')) el('crm-seg-name').value = '';
+    crmToggleSegmentForm();
+    await loadCrmSegments();
+    showCrmToast('Segment saved', 'success');
+  } catch (e) { showCrmToast(e.message || 'Segment save failed', 'danger'); }
+}
+async function crmApplySegment() {
+  const sel = el('crm-segment-select');
+  const id = sel ? parseInt(sel.value, 10) : NaN;
+  if (!Number.isFinite(id)) { showCrmToast('Pick a segment first', 'danger'); return; }
+  try {
+    const d = await apiJson('/api/crm/segments/' + id + '/customers');
+    if (!d || !d.ok) throw new Error('load failed');
+    crmCustomers = d.customers || [];
+    crmTotal = crmCustomers.length;
+    crmPage = 1;
+    renderCrmCustomerList();
+    const info = el('crm-page-info');
+    if (info) info.textContent = 'Segment: ' + (d.segment ? d.segment.name : '') + ' · ' + crmCustomers.length + ' customers';
+    const act = el('crm-segment-active');
+    if (act) { act.textContent = 'Showing segment: ' + (d.segment ? d.segment.name : '') + ' (' + crmCustomers.length + ')'; act.classList.remove('d-none'); }
+    const clr = el('crm-segment-clear'); if (clr) clr.classList.remove('d-none');
+    crmSegmentDeleteVisibility();
+  } catch (e) { showCrmToast(e.message || 'Segment load failed', 'danger'); }
+}
+function crmClearSegment() {
+  const act = el('crm-segment-active'); if (act) { act.classList.add('d-none'); act.textContent = ''; }
+  const clr = el('crm-segment-clear'); if (clr) clr.classList.add('d-none');
+  const sel = el('crm-segment-select'); if (sel) sel.value = '';
+  crmSegmentDeleteVisibility();
+  loadCrmCustomers();
+}
+async function crmDeleteSegment() {
+  const sel = el('crm-segment-select');
+  const id = sel ? parseInt(sel.value, 10) : NaN;
+  if (!Number.isFinite(id)) return;
+  if (!window.confirm('Delete this segment? (Customers are not affected.)')) return;
+  try {
+    await apiJson('/api/crm/segments/' + id, { method: 'DELETE' });
+    crmClearSegment();
+    await loadCrmSegments();
+    showCrmToast('Segment deleted', 'success');
+  } catch (e) { showCrmToast(e.message || 'Delete failed', 'danger'); }
+}
+
+// ----- My Tasks -----
+function initMyTasks() {
+  const mine = el('crm-mytasks-mine');
+  if (mine && authMode === 'agent') mine.checked = true;
+  loadMyTasks();
+}
+async function loadMyTasks() {
+  const wrap = el('crm-mytasks-list');
+  if (!wrap) return;
+  const status = (el('crm-mytasks-status') || {}).value || 'Open';
+  const mine = el('crm-mytasks-mine') && el('crm-mytasks-mine').checked;
+  const overdueOnly = el('crm-mytasks-overdue') && el('crm-mytasks-overdue').checked;
+  try {
+    const d = await apiJson('/api/crm/tasks?status=' + encodeURIComponent(status) + (mine ? '&mine=1' : ''));
+    let rows = (d && d.tasks) || [];
+    if (overdueOnly) rows = rows.filter(tk => tk.status === 'Open' && tk.due_at && new Date(String(tk.due_at).replace(' ', 'T')).getTime() < Date.now());
+    if (!rows.length) { wrap.innerHTML = '<div class="text-muted small p-3">No tasks match.</div>'; return; }
+    wrap.innerHTML = rows.map(tk => {
+      const overdue = tk.status === 'Open' && tk.due_at && new Date(String(tk.due_at).replace(' ', 'T')).getTime() < Date.now();
+      return '<div class="d-flex flex-wrap align-items-center gap-2 px-3 py-2 border-bottom">'
+        + '<span>' + (tk.status === 'Done' ? '☑' : '☐') + '</span>'
+        + '<span class="fw-semibold">' + escapeHtml(tk.title || '') + '</span>'
+        + (tk.priority && tk.priority !== 'Medium' ? '<span class="badge ' + (tk.priority === 'High' ? 'bg-danger' : 'bg-secondary') + '">' + escapeHtml(tk.priority) + '</span>' : '')
+        + (tk.customer_id ? '<a href="#" class="small" onclick="crmGoCustomer(' + tk.customer_id + ');return false;">' + escapeHtml(tk.customer_name || ('Customer #' + tk.customer_id)) + '</a>' : '')
+        + (tk.ticket_id ? '<a href="#" class="badge bg-info text-dark text-decoration-none" onclick="crmGoTicket(' + tk.ticket_id + ');return false;">' + escapeHtml(tk.ticket_number || ('Ticket #' + tk.ticket_id)) + '</a>' : '')
+        + '<span class="small ' + (overdue ? 'text-danger fw-bold' : 'text-muted') + '">' + (tk.due_at ? 'due ' + escapeHtml(crmFmtDate(tk.due_at)) + (overdue ? ' · overdue' : '') : 'no due date') + '</span>'
+        + (tk.assigned_agent_name ? '<span class="small text-muted">' + escapeHtml(tk.assigned_agent_name) + '</span>' : '')
+        + '<span class="flex-grow-1"></span>'
+        + (tk.status === 'Open' ? '<button class="btn btn-sm btn-outline-success" onclick="crmMyTaskSetStatus(' + tk.id + ', \'Done\')">Done</button>' : '')
+        + (tk.status === 'Done' ? '<button class="btn btn-sm btn-outline-secondary" onclick="crmMyTaskSetStatus(' + tk.id + ', \'Open\')">Reopen</button>' : '')
+        + '</div>';
+    }).join('');
+  } catch (e) {
+    wrap.innerHTML = '<div class="text-danger small p-3">' + escapeHtml(e.message || 'load failed') + '</div>';
+  }
+}
+async function crmMyTaskSetStatus(id, status) {
+  try { await apiJson('/api/crm/tasks/' + id, { method: 'PATCH', body: JSON.stringify({ status: status }) }); loadMyTasks(); }
+  catch (e) { showCrmToast(e.message || 'Task update failed', 'danger'); }
+}
+async function crmMyTaskAdd() {
+  const titleEl = el('crm-mytasks-title');
+  const dueEl = el('crm-mytasks-due');
+  const prioEl = el('crm-mytasks-priority');
+  const title = titleEl ? titleEl.value.trim() : '';
+  if (!title) { showCrmToast('Task title is required', 'danger'); return; }
+  try {
+    await apiJson('/api/crm/tasks', { method: 'POST', body: JSON.stringify({ title: title, priority: prioEl ? prioEl.value : 'Medium', due_at: dueEl && dueEl.value ? (dueEl.value + ' 23:59:59') : null }) });
+    if (titleEl) titleEl.value = '';
+    loadMyTasks();
+    showCrmToast('Task added', 'success');
+  } catch (e) { showCrmToast(e.message || 'Task add failed', 'danger'); }
 }
 
 // ----- Ticket Reports (T4) -----

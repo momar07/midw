@@ -236,6 +236,14 @@ const TABLES = [
     + 'sort INT DEFAULT 0, '
     + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP'
     + ')',
+    // Saved customer segments: a named filter set applied to the directory.
+    'CREATE TABLE IF NOT EXISTS crm_segments ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'name VARCHAR(120) NOT NULL, '
+    + 'filters TEXT NULL, '
+    + 'created_by_agent_id INT NULL, '
+    + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP'
+    + ')',
     'CREATE TABLE IF NOT EXISTS crm_sla_policies ('
     + 'priority VARCHAR(16) PRIMARY KEY, '
     + 'response_min INT NOT NULL, '
