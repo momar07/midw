@@ -963,17 +963,32 @@ app.post('/api/crm/customers', async (req, res) => {
         const primaryPhone = String(b.primary_phone || '').trim();
         if (!fullName || !primaryPhone) return res.status(400).json({ error: 'full_name and primary_phone are required' });
         const norm = normalizePhone(primaryPhone);
+        // Dedupe: a phone that already belongs to a customer — as its
+        // primary number or as one of its extra numbers — returns that
+        // customer instead of creating a duplicate record.
+        if (norm) {
+            const [dupe] = await crmdb.pool.execute(
+                'SELECT id FROM crm_customers WHERE phone_normalized = ? OR primary_phone = ? '
+                + 'UNION SELECT customer_id AS id FROM crm_customer_phones WHERE phone_normalized = ? LIMIT 1',
+                [norm, primaryPhone, norm]);
+            if (dupe.length) {
+                const [rows] = await crmdb.pool.execute(
+                    'SELECT c.*, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext FROM crm_customers c LEFT JOIN asterisk.cc_agents a ON a.id=c.assigned_agent_id WHERE c.id = ?', [dupe[0].id]);
+                return res.json({ ok: true, id: dupe[0].id, existing: true, customer: rows[0] || null });
+            }
+        }
         const category = String(b.category_code || (String(b.tag||'').toUpperCase()==='VIP'?'VIP':String(b.tag||'').toUpperCase()==='BLACKLIST'?'BLACKLIST':'NORMAL')).toUpperCase();
         const tag = crmCategoryToTag(category, b.tag);
         const assigned = (b.assigned_agent_id === null || b.assigned_agent_id === '' || b.assigned_agent_id === undefined) ? null : (parseInt(b.assigned_agent_id,10) || null);
         const cf = parseCustomFields(b.custom_fields);
         const companyId = parseInt(b.company_id, 10) || null;
         const [r] = await crmdb.pool.execute(
-            'INSERT INTO crm_customers (full_name, primary_phone, phone_normalized, secondary_phone, company, company_id, email, tag, address, custom_fields, assigned_agent_id, category_code) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+            'INSERT INTO crm_customers (full_name, primary_phone, phone_normalized, secondary_phone, company, company_id, email, tag, address, custom_fields, assigned_agent_id, category_code, city, source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
             [fullName, primaryPhone, norm, b.secondary_phone ? String(b.secondary_phone).trim() : null,
              b.company ? String(b.company).trim() : null, companyId, b.email ? String(b.email).trim() : null,
              tag, b.address ? String(b.address).trim() : null, cf ? JSON.stringify(cf) : null,
-             assigned, category || 'NORMAL']
+             assigned, category || 'NORMAL',
+             b.city ? String(b.city).trim() : null, b.source ? String(b.source).trim() : null]
         );
         try {
             await crmdb.pool.execute(

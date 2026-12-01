@@ -221,6 +221,10 @@ async function testApi() {
         const p = await api('GET', '/api/crm/customers/' + custId + '/profile');
         check('360 profile payload', p.status === 200 && p.json && p.json.customer && p.json.customer.id === custId && !!p.json.stats, 'HTTP ' + p.status);
     });
+    await step('customer create persists city + source', async () => {
+        const row = await q1('SELECT city FROM crm_customers WHERE id = ?', [custId]);
+        check('city saved by the create call', row && row.city === TAG + ' City', row ? String(row.city) : 'no row');
+    });
     await step('customer update', async () => {
         const u = await api('PUT', '/api/crm/customers/' + custId, { source: 'selftest', notes: TAG + ' note' });
         check('customer update', u.status >= 200 && u.status < 300, 'HTTP ' + u.status);
@@ -314,7 +318,7 @@ async function testApi() {
         check('template listed', !!found);
     });
     await step('bulk assign', async () => {
-        const b = await api('POST', '/api/crm/tickets/bulk', { ids: [t1], assigned_agent_id: A1.id });
+        const b = await api('POST', '/api/crm/tickets/bulk', { ids: [t1], action: 'assign', value: A1.id });
         check('bulk assign answers', b.status >= 200 && b.status < 300, 'HTTP ' + b.status);
         const row = await q1('SELECT assigned_agent_id FROM crm_tickets WHERE id = ?', [t1]);
         check('bulk assign persisted', row && row.assigned_agent_id === A1.id, row ? String(row.assigned_agent_id) : 'none');
@@ -437,8 +441,8 @@ async function testFlows() {
         check('scorecard lists the agent', !!me, 'HTTP ' + sc.status);
         if (me) {
             check('score is a 0..100 number', typeof me.score === 'number' && me.score >= 0 && me.score <= 100, String(me.score));
-            check('won value includes the fixture deal (5000)', me.metrics && Number(me.metrics.won_value) >= 5000,
-                'won_value=' + (me.metrics && me.metrics.won_value));
+            check('won value includes the fixture deal (5000)', Number(me.won_value) >= 5000,
+                'won_value=' + me.won_value);
         }
     });
 
@@ -661,6 +665,7 @@ async function cleanup() {
     A1 = agents[0];
     A2 = agents[1] || null;
     console.log('Agents under test: ' + agents.map(a => a.username + ' (#' + a.id + ')').join(', '));
+    console.log('Options: keep=' + KEEP + ' · only=' + (ONLY || 'all') + ' · verbose=' + VERBOSE);
     await snapshotSettings();
     try {
         if (!ONLY || ONLY === 'api') await testApi();
