@@ -1395,9 +1395,32 @@ app.get('/api/crm/tickets/:id/workspace', async (req, res) => {
             'SELECT tk.*, a.username AS assigned_agent_name FROM crm_tasks tk LEFT JOIN asterisk.cc_agents a ON a.id = tk.assigned_agent_id '
             + 'WHERE tk.ticket_id = ? ORDER BY (tk.status = \'Open\') DESC, (tk.due_at IS NULL), tk.due_at ASC, tk.id DESC', [id]);
         const [templates] = await crmdb.pool.execute('SELECT id, name, body FROM crm_ticket_templates WHERE is_active = 1 ORDER BY name');
+        // Merge lineage, read back from the merge audit notes.
+        const mergedFromNums = [];
+        let mergedIntoNum = null;
+        (logs || []).forEach(l => {
+            if (!l || l.action_type !== 'merge' || !l.note) return;
+            const m1 = String(l.note).match(/^Merged (\S+) into this ticket/);
+            if (m1) mergedFromNums.push(m1[1]);
+            const m2 = String(l.note).match(/^Merged into (\S+)/);
+            if (m2) mergedIntoNum = m2[1];
+        });
+        let merged_from = [];
+        if (mergedFromNums.length) {
+            const [mf] = await crmdb.pool.execute(
+                'SELECT id, ticket_number, subject, status, priority, description, created_at FROM crm_tickets WHERE ticket_number IN ('
+                + mergedFromNums.map(() => '?').join(',') + ')', mergedFromNums);
+            merged_from = mf;
+        }
+        let merged_into = null;
+        if (mergedIntoNum) {
+            const [mi] = await crmdb.pool.execute('SELECT id, ticket_number, subject, status FROM crm_tickets WHERE ticket_number = ? LIMIT 1', [mergedIntoNum]);
+            if (mi.length) merged_into = mi[0];
+        }
         res.json({
             ok: true, ticket, policy,
             customer: cRows[0] || null, tags, comments, logs, tasks, templates,
+            merged_from, merged_into,
         });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -1455,6 +1478,14 @@ app.post('/api/crm/tickets/:id/merge', async (req, res) => {
         const by = (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null;
         await crmdb.pool.execute('UPDATE crm_ticket_comments SET ticket_id = ? WHERE ticket_id = ?', [intoId, srcId]);
         await crmdb.pool.execute('UPDATE crm_tasks SET ticket_id = ? WHERE ticket_id = ?', [intoId, srcId]);
+        // The survivor's thread must tell the merged ticket's story too:
+        // one internal entry carrying its subject and original description.
+        const srcDesc = String(src.description || '').trim();
+        const mergeBody = 'Merged from ' + (src.ticket_number || ('#' + srcId)) + (src.subject ? ' · ' + src.subject : '')
+            + (srcDesc ? '\nOriginal description:\n' + srcDesc : '');
+        await crmdb.pool.execute(
+            'INSERT INTO crm_ticket_comments (ticket_id, kind, body, author_agent_id, author_label) VALUES (?,?,?,?,?)',
+            [intoId, 'internal', mergeBody, by, 'Merge']);
         if (src.first_response_at && (!dst.first_response_at || String(src.first_response_at) < String(dst.first_response_at))) {
             await crmdb.pool.execute('UPDATE crm_tickets SET first_response_at = ? WHERE id = ?', [src.first_response_at, intoId]);
         }

@@ -3731,8 +3731,14 @@ function renderTicketWorkspace() {
     + ((authMode !== 'agent' || window.crmIsSupervisor) && t.status !== 'Closed' ? '<button class="btn btn-sm btn-outline-secondary" onclick="twMerge()">Merge…</button>' : '')
     + (t.status !== 'Closed' ? '<button class="btn btn-sm btn-success" onclick="twPatch(\'status\', \'Closed\')">Close ticket</button>' : '')
     + '</div></div></div>'
+    + (crmWs.merged_into ? '<div class="alert alert-warning py-2 px-3 d-flex flex-wrap justify-content-between align-items-center gap-2"><span>⤵ This ticket was merged into <strong>' + escapeHtml(crmWs.merged_into.ticket_number || ('#' + crmWs.merged_into.id)) + '</strong> and closed — its comments and tasks live there now.</span><button class="btn btn-sm btn-primary" onclick="openTicketWorkspace(' + crmWs.merged_into.id + ')">Open ' + escapeHtml(crmWs.merged_into.ticket_number || 'the ticket') + '</button></div>' : '')
     + '<div class="row g-2"><div class="col-lg-8">'
     + '<div class="card mb-2"><div class="card-body py-3"><div class="fw-bold mb-1">Description</div><div style="white-space:pre-wrap">' + (t.description ? escapeHtml(t.description) : '<span class="text-muted">No description.</span>') + '</div></div></div>'
+    + ((crmWs.merged_from && crmWs.merged_from.length) ? '<div class="card mb-2 border-info"><div class="card-body py-3"><div class="fw-bold mb-1">⤴ Merged into this ticket</div>'
+      + crmWs.merged_from.map(mf => '<div class="border-top py-2"><div class="d-flex flex-wrap justify-content-between align-items-center gap-2"><span><span class="mono fw-semibold">' + escapeHtml(mf.ticket_number || ('#' + mf.id)) + '</span> · ' + escapeHtml(mf.subject || '') + '</span><span class="d-flex gap-1 align-items-center"><span class="badge bg-light text-dark border">' + escapeHtml(mf.priority || '') + '</span><span class="badge bg-secondary">' + escapeHtml(mf.status || '') + '</span><button class="btn btn-sm btn-outline-primary" onclick="openTicketWorkspace(' + mf.id + ')">Open</button></span></div>'
+        + '<div class="small text-muted">Opened ' + escapeHtml(crmFmtDate(mf.created_at)) + '</div>'
+        + (mf.description ? '<div class="small mt-1" style="white-space:pre-wrap">' + escapeHtml(mf.description) + '</div>' : '')
+        + '</div>').join('') + '</div></div>' : '')
     + '<div class="card mb-2"><div class="card-body py-3">'
     + '<div class="d-flex flex-wrap gap-1 align-items-center mb-2"><span class="fw-bold me-2">Conversation &amp; notes</span>'
     + '<button class="btn btn-sm rounded-pill' + (crmWsFilter === 'all' ? ' btn-primary' : ' btn-outline-secondary') + '" onclick="twSetFilter(\'all\')">All</button>'
