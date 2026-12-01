@@ -211,6 +211,22 @@ INSERT INTO menu (id, IdParent, Link, Name, Type, order_no) VALUES
 COMMIT;
 SQL
 
+# The CRM screens (Customers / Tickets / Sales / Reports) live in their own
+# CRM group in this Issabel's menu (not created by this script). When that
+# group exists, Tasks belongs there too, right under Tickets — move it and
+# shift the following siblings down one place.
+sqlite3 "$MENU_DB" <<SQL
+UPDATE menu SET order_no = order_no + 1
+ WHERE IdParent = (SELECT IdParent FROM menu WHERE Name = 'Tickets' AND Type = 'module' LIMIT 1)
+   AND order_no > (SELECT order_no FROM menu WHERE Name = 'Tickets' AND Type = 'module' LIMIT 1)
+   AND id <> 'cc_tasks'
+   AND EXISTS (SELECT 1 FROM menu WHERE Name = 'Tickets' AND Type = 'module' AND IdParent <> 'cc_parent');
+UPDATE menu SET IdParent = (SELECT IdParent FROM menu WHERE Name = 'Tickets' AND Type = 'module' LIMIT 1),
+       order_no = (SELECT order_no FROM menu WHERE Name = 'Tickets' AND Type = 'module' LIMIT 1) + 1
+ WHERE id = 'cc_tasks'
+   AND EXISTS (SELECT 1 FROM menu WHERE Name = 'Tickets' AND Type = 'module' AND IdParent <> 'cc_parent');
+SQL
+
 #-----------------------------------------------------------------------------
 # the permissions of the administrator
 #-----------------------------------------------------------------------------
