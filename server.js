@@ -1391,6 +1391,30 @@ app.get('/api/crm/customers/:id/whatsapp', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// GET /api/crm/whatsapp-link?ticket=<id> — a fresh SSO-signed /wa/
+// URL for the signed-in agent (minted by the WA module), so opening
+// WhatsApp from the CRM lands inside the module, on the customer's
+// conversation when a ticket is given, instead of "Session expired".
+app.get('/api/crm/whatsapp-link', async (req, res) => {
+    try {
+        const auth = req.crmAuth;
+        let issabelUserId = null;
+        if (auth && auth.agent_id) {
+            const a = await db.findAgentById(auth.agent_id).catch(() => null);
+            if (a && a.issabel_user_id) issabelUserId = Number(a.issabel_user_id);
+        }
+        if (!issabelUserId) return res.json({ ok: false, error: 'this dashboard session is not linked to a WhatsApp user' });
+        const r = await waInternalPost('/internal/sso-link', { issabel_user_id: issabelUserId }, 5000);
+        if (!r.ok || !r.json || !r.json.ok || !r.json.url) {
+            return res.json({ ok: false, error: (r.json && r.json.error) || r.error || 'the WhatsApp module did not answer' });
+        }
+        let url = r.json.url;
+        const ticket = parseInt(req.query.ticket, 10);
+        if (Number.isInteger(ticket) && ticket > 0) url += '&ticket=' + ticket;
+        res.json({ ok: true, url });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.get('/api/crm/interactions/:id/recording', async (req, res) => {
     try {
         const id = parseInt(req.params.id, 10);

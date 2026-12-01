@@ -3439,6 +3439,20 @@ function clearCrmProfile(prefillPhone) {
 
 // ---- Customer 360 (CRM v2): header, stats, unified timeline, tasks, tags --
 let crm360Kind = '';
+let crm360WaFirstOpen = null;
+
+// Open WhatsApp the signed-in way: the middleware mints a fresh
+// SSO link for this agent (a bare /wa/ tab has no token and lands on
+// "Session expired"). Opens a blank tab synchronously so popup
+// blockers stay happy, then points it at the signed URL — on the
+// customer's conversation when a ticket id is given.
+async function crmOpenWhatsapp(ticketId) {
+  const w = window.open('about:blank', '_blank');
+  const data = await apiJson('api/crm/whatsapp-link' + (ticketId ? '?ticket=' + encodeURIComponent(ticketId) : '')).catch(() => null);
+  const url = (data && data.ok && data.url) ? data.url : '/wa/';
+  if (w) w.location = url; else window.open(url, '_blank');
+  if (!data || !data.ok) showCrmToast('WhatsApp opened without a signed-in link — if it asks for sign-in, open WhatsApp Tickets from the Issabel menu.', 'warning');
+}
 let crm360Events = [];
 
 function crm360Fmt(ts) {
@@ -3517,7 +3531,7 @@ async function renderCrm360(id) {
   const waPhones = (data.phones && data.phones.length) ? data.phones : (c.primary_phone ? [{ phone: c.primary_phone, label: 'Primary' }] : []);
   const waCard = '<div class="card"><div class="card-body py-2"><div class="fw-semibold mb-1">Message on WhatsApp</div>'
     + (waPhones.map(p => '<div class="d-flex justify-content-between align-items-center border-bottom py-1"><span class="small mono">' + escapeHtml(p.phone || '') + '</span><span class="badge bg-light text-dark border">' + escapeHtml(p.label || 'phone') + '</span></div>').join('') || '<div class="small text-muted py-1">No phone on file.</div>')
-    + '<button type="button" class="btn btn-sm btn-success mt-2" onclick="window.open(\'/wa/\',\'_blank\')">💬 Open the WhatsApp module</button>'
+    + '<button type="button" class="btn btn-sm btn-success mt-2" onclick="crmOpenWhatsapp(crm360WaFirstOpen)">💬 Open his chat in WhatsApp</button>'
     + '<div class="small text-muted mt-1">His conversations are listed on the left — click one to open it in the module, where sending respects the queue, the guardrails and the 24h window.</div></div></div>';
   let sideHtml = summaryHtml;
   if (crm360Kind === 'ticket') sideHtml = ticketsCard;
@@ -3550,7 +3564,7 @@ async function renderCrm360(id) {
     + '<div class="small text-muted">' + meta + '</div>' + cfRow + '</div>'
     + '<div class="d-flex gap-1">'
     + '<button type="button" class="btn btn-sm btn-success" onclick="crm360Call()">📞 Call</button>'
-    + '<button type="button" class="btn btn-sm btn-outline-success" onclick="window.open(\'/wa/\',\'_blank\')">💬 WhatsApp</button>'
+    + '<button type="button" class="btn btn-sm btn-outline-success" onclick="crmOpenWhatsapp(crm360WaFirstOpen)">💬 WhatsApp</button>'
     + '<button type="button" class="btn btn-sm btn-outline-primary" onclick="setCrmSubtab(\'tickets\')">🎫 New Ticket</button>'
     + '<button type="button" class="btn btn-sm btn-outline-secondary" onclick="crm360OpenTasks()">✔ Tasks</button>'
     + '</div></div></div></div>'
@@ -3585,7 +3599,7 @@ async function renderCrm360(id) {
   }
   if (crm360Kind === 'call') loadCrmWrapup(id);
   crm360Events = [];
-  if (crm360Kind === 'whatsapp') loadCrm360Whatsapp(id);
+  if (crm360Kind === 'whatsapp') { crm360WaFirstOpen = null; loadCrm360Whatsapp(id); }
   else loadCrm360Timeline(id, false);
   loadCrm360AllTags(id, data.tags || []);
 }
@@ -3648,13 +3662,15 @@ async function loadCrm360Whatsapp(customerId) {
   if (String(crmSelectedId) !== String(customerId) || crm360Kind !== 'whatsapp') return;
   if (!data) { box.innerHTML = '<div class="text-muted small">The WhatsApp module could not be reached.</div>'; return; }
   const rows = data.tickets || [];
+  const firstOpen = rows.find(t => String(t.status || '').toLowerCase() !== 'closed');
+  crm360WaFirstOpen = firstOpen ? firstOpen.id : null;
   if (!rows.length) {
     box.innerHTML = '<div class="text-muted small">' + (data.wa_available ? 'No WhatsApp conversations for this customer\u2019s numbers yet.' : 'The WhatsApp module is not answering right now.') + '</div>';
     return;
   }
   const badge = (s) => ({ new: 'bg-info text-dark', open: 'bg-success', pending: 'bg-warning text-dark', closed: 'bg-secondary' }[String(s || '').toLowerCase()] || 'bg-secondary');
   box.innerHTML = rows.map(t =>
-    '<div class="border-bottom py-2" role="button" onclick="window.open(\'/wa/#ticket=' + Number(t.id) + '\',\'_blank\')" title="Open in the WhatsApp module">'
+    '<div class="border-bottom py-2" role="button" onclick="crmOpenWhatsapp(' + Number(t.id) + ')" title="Open in the WhatsApp module">'
     + '<div class="d-flex justify-content-between align-items-center gap-2"><span class="small fw-semibold">#' + Number(t.id) + ' · ' + escapeHtml(t.account_name || 'WhatsApp') + (t.queue_name ? ' · ' + escapeHtml(t.queue_name) : '') + '</span>'
     + '<span class="badge ' + badge(t.status) + '">' + escapeHtml(t.status || '') + '</span></div>'
     + (t.last_body ? '<div class="small">' + escapeHtml(String(t.last_body).slice(0, 120)) + '</div>' : '')
@@ -4141,7 +4157,7 @@ function renderTicketWorkspace() {
     + '<div class="d-flex justify-content-between border-bottom py-1"><span class="text-muted">Owner</span><span>' + escapeHtml(c.owner_name || '—') + '</span></div>'
     + '<div class="d-flex justify-content-between py-1"><span class="text-muted">Open tickets</span><span>' + (c.open_tickets != null ? c.open_tickets : '—') + '</span></div></div>'
     + '<div class="d-flex gap-1 mt-2"><button class="btn btn-sm btn-success flex-grow-1" onclick="crmClickToDial(\'' + escapeHtml(c.primary_phone || '') + '\')">📞 Call</button>'
-    + '<button class="btn btn-sm btn-outline-secondary flex-grow-1" onclick="window.open(\'/wa/\', \'_blank\')">💬 WhatsApp</button>'
+    + '<button class="btn btn-sm btn-outline-secondary flex-grow-1" onclick="crmOpenWhatsapp()">💬 WhatsApp</button>'
     + '<button class="btn btn-sm btn-outline-secondary flex-grow-1" onclick="twOpen360()">Open 360</button></div>'
     + '</div></div>'
     + '<div class="card mb-2"><div class="card-body py-3"><div class="fw-bold mb-1">Ticket details</div>'

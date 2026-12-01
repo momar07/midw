@@ -223,6 +223,8 @@ async function testApi() {
         check('360 profile payload', p.status === 200 && p.json && p.json.customer && p.json.customer.id === custId && !!p.json.stats, 'HTTP ' + p.status);
         const wa = await api('GET', '/api/crm/customers/' + custId + '/whatsapp');
         check('360 whatsapp conversations endpoint answers with a list', wa.status === 200 && wa.json && Array.isArray(wa.json.tickets), 'HTTP ' + wa.status);
+        const wl = await api('GET', '/api/crm/whatsapp-link');
+        check('whatsapp-link answers (signed link or a graceful reason)', wl.status === 200 && wl.json && typeof wl.json.ok === 'boolean', 'HTTP ' + wl.status);
     });
     await step('customer create persists city + source', async () => {
         const row = await q1('SELECT city FROM crm_customers WHERE id = ?', [custId]);
