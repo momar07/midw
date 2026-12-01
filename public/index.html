@@ -5312,8 +5312,9 @@ async function runFeSelftest() {
       feCheck('Deals tab shows the deals card with the fixture deal', true);
       crm360SetKind('call');
       await feWaitFor('360 log call card', () => {
+        const slot = el('crm360-log-slot');
         const card = el('crm-log-card');
-        return card && card.offsetParent !== null;
+        return slot && card && slot.contains(card) && card.style.display !== 'none';
       });
       feCheck('Calls tab surfaces the Log Call card', true);
       crm360SetKind('task');
