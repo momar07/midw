@@ -1,0 +1,682 @@
+#!/usr/bin/env node
+/*
+ * NELO CRM self-test — exercises every CRM function and workflow in the
+ * middleware over its real HTTP API, plus the minute-sweep workflows
+ * (ticket SLA risk/breach, first-contact SLA breach, task overdue,
+ * automation rules) by backdating fixture rows and waiting for a sweep.
+ *
+ * Run it ON the Issabel server (it reads /opt/middleware/.env itself):
+ *   node scripts/crm-selftest.js [--keep] [--only api|flows|auto] [--verbose]
+ *
+ * Safety: every fixture name carries a unique TEST-<run> prefix and all
+ * created ids are tracked; cleanup deletes exactly those rows and
+ * restores any global setting the run changed (distribution strategy,
+ * first-contact SLA minutes, SLA policies, KPI targets). It never
+ * touches pre-existing customers, tickets, deals or rules — assertions
+ * always filter by the fixture prefix, so rules the team already has
+ * (e.g. the five example rules) firing on fixtures do not disturb it.
+ *
+ * Note: a full run takes ~4-6 minutes (three sweep waits) and WILL pop
+ * supervisor toasts on the dashboard while the breach tests run.
+ */
+'use strict';
+
+const fs = require('fs');
+const http = require('http');
+const path = require('path');
+
+// ---------------------------------------------------------------- config
+const args = process.argv.slice(2);
+const KEEP = args.includes('--keep');
+const VERBOSE = args.includes('--verbose');
+const ONLY = (args.find(a => a.startsWith('--only=')) || '').split('=')[1]
+    || (args.includes('--only') ? args[args.indexOf('--only') + 1] : '');
+
+function loadEnv() {
+    const candidates = [
+        process.env.MIDW_ENV,
+        '/opt/middleware/.env',
+        path.join(__dirname, '..', '.env'),
+    ].filter(Boolean);
+    for (const p of candidates) {
+        try {
+            const text = fs.readFileSync(p, 'utf8');
+            const out = {};
+            for (const line of text.split(/\r?\n/)) {
+                const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/i);
+                if (m) out[m[1]] = m[2].replace(/^["']|["']$/g, '');
+            }
+            return out;
+        } catch (e) { /* try next */ }
+    }
+    return {};
+}
+const ENV = loadEnv();
+const TOKEN = ENV.ADMIN_TOKEN || '';
+const PORT = parseInt(ENV.PORT || '8080', 10);
+const BASE = 'http://127.0.0.1:' + PORT;
+
+const RUN = Date.now().toString(36).toUpperCase();
+const TAG = 'TEST-' + RUN;
+const phone = n => '0100' + String(1000000 + (Date.now() % 800000) + n * 137).slice(-7);
+
+// ---------------------------------------------------------------- harness
+const results = [];
+function check(name, cond, detail) {
+    results.push({ name, pass: !!cond });
+    console.log((cond ? '  ✓ ' : '  ✗ ') + name + (!cond && detail ? '  — ' + detail : ''));
+}
+function group(title) { console.log('\n== ' + title); }
+async function step(name, fn) {
+    try { await fn(); } catch (e) { check(name + ' (exception)', false, e.message); }
+}
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+async function waitFor(desc, fn, timeoutMs) {
+    const deadline = Date.now() + (timeoutMs || 120000);
+    for (;;) {
+        let v = null;
+        try { v = await fn(); } catch (e) { /* keep polling */ }
+        if (v) return v;
+        if (Date.now() > deadline) throw new Error('timeout waiting for: ' + desc);
+        await sleep(5000);
+    }
+}
+
+// ---------------------------------------------------------------- http api
+function api(method, p, body) {
+    return new Promise((resolve, reject) => {
+        const data = body === undefined ? null : JSON.stringify(body);
+        const req = http.request(BASE + p, {
+            method,
+            headers: {
+                'Authorization': 'Bearer ' + TOKEN,
+                'Content-Type': 'application/json',
+                ...(data ? { 'Content-Length': Buffer.byteLength(data) } : {}),
+            },
+            timeout: 30000,
+        }, res => {
+            const chunks = [];
+            res.on('data', c => chunks.push(c));
+            res.on('end', () => {
+                const text = Buffer.concat(chunks).toString('utf8');
+                let json = null;
+                try { json = JSON.parse(text); } catch (e) { /* leave null */ }
+                if (VERBOSE) console.log('    ' + method + ' ' + p + ' -> ' + res.statusCode);
+                resolve({ status: res.statusCode, json, text });
+            });
+        });
+        req.on('error', reject);
+        req.on('timeout', () => req.destroy(new Error('request timeout: ' + method + ' ' + p)));
+        if (data) req.write(data);
+        req.end();
+    });
+}
+
+// ---------------------------------------------------------------- database
+let pool = null;
+async function dbInit() {
+    const mysql = require('mysql2/promise');
+    const crmUser = ENV.CRM_DB_USER || '';
+    pool = mysql.createPool({
+        host: (crmUser ? (ENV.CRM_DB_HOST || 'localhost') : (ENV.DB_HOST || 'localhost')),
+        user: crmUser || ENV.DB_USER || 'cc_middleware',
+        password: crmUser ? (ENV.CRM_DB_PASSWORD || '') : (ENV.DB_PASSWORD || ''),
+        database: crmUser ? (ENV.CRM_DB_NAME || 'nelo_crm') : (ENV.DB_NAME || 'asterisk'),
+        port: parseInt(ENV.DB_PORT || '3306', 10),
+        waitForConnections: true,
+        connectionLimit: 3,
+        dateStrings: true,
+    });
+}
+async function q(sql, params) {
+    const [rows] = await pool.execute(sql, params || []);
+    return rows;
+}
+async function q1(sql, params) {
+    const rows = await q(sql, params);
+    return rows.length ? rows[0] : null;
+}
+
+// ---------------------------------------------------------------- fixtures
+const fx = {
+    customers: [], companies: [], tickets: [], deals: [], tasks: [],
+    rules: [], segments: [], tags: [], fieldDefs: [], interactions: [],
+};
+let A1 = null; // first active agent
+let A2 = null; // second active agent (may be null)
+const saved = { settings: null, slaPolicies: null, kpiTarget: null, crmSettingsRows: {} };
+
+async function makeCustomer(n, extra) {
+    const body = Object.assign({
+        full_name: TAG + ' Customer ' + n,
+        primary_phone: phone(n),
+        city: TAG + ' City',
+    }, extra || {});
+    const r = await api('POST', '/api/crm/customers', body);
+    if (r.status < 200 || r.status >= 300) throw new Error('customer create HTTP ' + r.status + ': ' + r.text.slice(0, 200));
+    const row = await q1('SELECT id FROM crm_customers WHERE primary_phone = ?', [body.primary_phone]);
+    if (!row) throw new Error('customer not found in DB after create');
+    fx.customers.push(row.id);
+    return row.id;
+}
+async function makeTicket(customerId, extra) {
+    const body = Object.assign({ customer_id: customerId, subject: TAG + ' ticket', priority: 'Medium' }, extra || {});
+    const r = await api('POST', '/api/crm/tickets', body);
+    if (r.status < 200 || r.status >= 300) throw new Error('ticket create HTTP ' + r.status + ': ' + r.text.slice(0, 200));
+    const row = await q1('SELECT id FROM crm_tickets WHERE customer_id = ? AND subject = ? ORDER BY id DESC LIMIT 1', [customerId, body.subject]);
+    if (!row) throw new Error('ticket not found in DB after create');
+    fx.tickets.push(row.id);
+    return row.id;
+}
+async function makeDeal(customerId, extra) {
+    const body = Object.assign({ customer_id: customerId, title: TAG + ' deal', value: 1000, stage: 'New' }, extra || {});
+    const r = await api('POST', '/api/crm/deals', body);
+    if (r.status < 200 || r.status >= 300) throw new Error('deal create HTTP ' + r.status + ': ' + r.text.slice(0, 200));
+    const row = await q1('SELECT id FROM crm_deals WHERE customer_id = ? AND title = ? ORDER BY id DESC LIMIT 1', [customerId, body.title]);
+    if (!row) throw new Error('deal not found in DB after create');
+    fx.deals.push(row.id);
+    return row.id;
+}
+async function makeTask(customerId, extra) {
+    const body = Object.assign({ customer_id: customerId, title: TAG + ' task' }, extra || {});
+    const r = await api('POST', '/api/crm/tasks', body);
+    if (r.status < 200 || r.status >= 300) throw new Error('task create HTTP ' + r.status + ': ' + r.text.slice(0, 200));
+    const row = await q1('SELECT id FROM crm_tasks WHERE customer_id = ? AND title = ? ORDER BY id DESC LIMIT 1', [customerId, body.title]);
+    if (!row) throw new Error('task not found in DB after create');
+    fx.tasks.push(row.id);
+    return row.id;
+}
+async function makeRule(name, trigger, conditions, actions) {
+    const r = await api('POST', '/api/crm/rules', { name: TAG + ' ' + name, trigger_type: trigger, conditions, actions });
+    if (r.status < 200 || r.status >= 300 || !r.json || !r.json.id) throw new Error('rule create HTTP ' + r.status + ': ' + r.text.slice(0, 200));
+    fx.rules.push(r.json.id);
+    return r.json.id;
+}
+
+// ---------------------------------------------------------------- API tests
+async function testApi() {
+    group('API · session & companies');
+    await step('session', async () => {
+        const r = await api('GET', '/api/crm/session');
+        check('GET /api/crm/session answers', r.status === 200 && r.json && r.json.ok !== false, 'HTTP ' + r.status);
+    });
+    await step('companies CRUD', async () => {
+        const r = await api('POST', '/api/crm/companies', { name: TAG + ' Company', city: TAG + ' City' });
+        check('company create', r.status >= 200 && r.status < 300, 'HTTP ' + r.status + ' ' + r.text.slice(0, 120));
+        const row = await q1('SELECT id FROM crm_companies WHERE name = ?', [TAG + ' Company']);
+        if (row) fx.companies.push(row.id);
+        check('company in DB', !!row);
+        if (row) {
+            const u = await api('PUT', '/api/crm/companies/' + row.id, { industry: 'Testing' });
+            check('company update', u.status >= 200 && u.status < 300, 'HTTP ' + u.status);
+            const d = await api('GET', '/api/crm/companies/' + row.id);
+            check('company detail', d.status === 200 && d.json && d.json.company && d.json.company.industry === 'Testing', 'HTTP ' + d.status);
+        }
+    });
+
+    group('API · customers, 360, phones, tags, custom fields');
+    let custId = null;
+    await step('customer create + profile', async () => {
+        custId = await makeCustomer(1);
+        const p = await api('GET', '/api/crm/customers/' + custId + '/profile');
+        check('360 profile payload', p.status === 200 && p.json && p.json.customer && p.json.customer.id === custId && !!p.json.stats, 'HTTP ' + p.status);
+    });
+    await step('customer update', async () => {
+        const u = await api('PUT', '/api/crm/customers/' + custId, { source: 'selftest', notes: TAG + ' note' });
+        check('customer update', u.status >= 200 && u.status < 300, 'HTTP ' + u.status);
+        const row = await q1('SELECT source FROM crm_customers WHERE id = ?', [custId]);
+        check('update persisted', row && row.source === 'selftest', row ? String(row.source) : 'no row');
+    });
+    await step('extra phone + find-or-create by extra phone', async () => {
+        const extra = phone(91);
+        const r = await api('POST', '/api/crm/customers/' + custId + '/phones', { phone: extra, label: 'Selftest' });
+        check('extra phone add', r.status >= 200 && r.status < 300, 'HTTP ' + r.status + ' ' + r.text.slice(0, 120));
+        const again = await api('POST', '/api/crm/customers', { full_name: TAG + ' Duplicate', primary_phone: extra });
+        const row = await q1('SELECT id FROM crm_customers WHERE primary_phone = ?', [extra]);
+        check('find-or-create matched the extra phone (no duplicate customer)', !row, row ? 'created customer ' + row.id : '');
+        check('duplicate create answered 2xx with the existing customer', again.status >= 200 && again.status < 300, 'HTTP ' + again.status);
+    });
+    await step('tags attach + show on profile', async () => {
+        const t = await api('POST', '/api/crm/tags', { name: TAG + ' Tag' });
+        check('tag create', t.status >= 200 && t.status < 300, 'HTTP ' + t.status);
+        const trow = await q1('SELECT id FROM crm_tags WHERE name = ?', [TAG + ' Tag']);
+        if (trow) fx.tags.push(trow.id);
+        const a = await api('POST', '/api/crm/customers/' + custId + '/tags', { tag_id: trow ? trow.id : 0 });
+        check('tag attach', a.status >= 200 && a.status < 300, 'HTTP ' + a.status);
+        const p = await api('GET', '/api/crm/customers/' + custId + '/profile');
+        const names = ((p.json && p.json.tags) || []).map(x => x.name || x);
+        check('tag visible on 360', names.indexOf(TAG + ' Tag') !== -1, names.join(','));
+    });
+    await step('custom field def + value round-trip', async () => {
+        const d = await api('POST', '/api/crm/field-defs', { label: TAG + ' Field', field_type: 'text' });
+        check('field def create', d.status >= 200 && d.status < 300, 'HTTP ' + d.status + ' ' + d.text.slice(0, 120));
+        const drow = await q1("SELECT id, field_key FROM crm_field_defs WHERE label = ?", [TAG + ' Field']);
+        if (drow) fx.fieldDefs.push(drow.id);
+        if (drow) {
+            const cf = {};
+            cf[drow.field_key] = 'hello-' + RUN;
+            const u = await api('PUT', '/api/crm/customers/' + custId, { custom_fields: cf });
+            check('custom field value save', u.status >= 200 && u.status < 300, 'HTTP ' + u.status);
+            const row = await q1('SELECT custom_fields FROM crm_customers WHERE id = ?', [custId]);
+            let parsed = {};
+            try { parsed = JSON.parse((row && row.custom_fields) || '{}'); } catch (e) {}
+            check('custom field value persisted', parsed[drow.field_key] === 'hello-' + RUN, JSON.stringify(parsed).slice(0, 120));
+        }
+    });
+    await step('global search finds the fixture customer', async () => {
+        const s = await api('GET', '/api/crm/search?q=' + encodeURIComponent(TAG));
+        const found = s.json && Array.isArray(s.json.customers) && s.json.customers.some(c => c.id === custId);
+        check('search by fixture tag', s.status === 200 && found, 'HTTP ' + s.status);
+    });
+    await step('segments', async () => {
+        const s = await api('POST', '/api/crm/segments', { name: TAG + ' Segment', filters: { city: TAG + ' City' } });
+        check('segment create', s.status >= 200 && s.status < 300, 'HTTP ' + s.status + ' ' + s.text.slice(0, 120));
+        const srow = await q1('SELECT id FROM crm_segments WHERE name = ?', [TAG + ' Segment']);
+        if (srow) fx.segments.push(srow.id);
+        if (srow) {
+            const list = await api('GET', '/api/crm/segments/' + srow.id + '/customers');
+            const found = list.json && Array.isArray(list.json.customers) && list.json.customers.some(c => c.id === custId);
+            check('segment customers include the fixture', list.status === 200 && !!found, 'HTTP ' + list.status);
+        }
+    });
+
+    group('API · tasks');
+    await step('task lifecycle', async () => {
+        const tid = await makeTask(custId, { assigned_agent_id: A1.id, priority: 'High' });
+        const list = await api('GET', '/api/crm/tasks?assigned_agent_id=' + A1.id);
+        const found = list.json && Array.isArray(list.json.tasks) && list.json.tasks.some(t => t.id === tid);
+        check('task listed for its assignee', list.status === 200 && !!found, 'HTTP ' + list.status);
+        const done = await api('PATCH', '/api/crm/tasks/' + tid, { status: 'Done' });
+        check('task done', done.status >= 200 && done.status < 300, 'HTTP ' + done.status);
+        const row = await q1('SELECT status, completed_at FROM crm_tasks WHERE id = ?', [tid]);
+        check('completed_at stamped', row && row.status === 'Done' && !!row.completed_at);
+    });
+
+    group('API · tickets, workspace, merge, reports');
+    let t1 = null;
+    let t2 = null;
+    await step('ticket create + workspace + comment stamps first response', async () => {
+        t1 = await makeTicket(custId, { priority: 'High' });
+        const row = await q1('SELECT ticket_number FROM crm_tickets WHERE id = ?', [t1]);
+        check('ticket number assigned', !!row && /^TCK-\d+$/.test(row.ticket_number || ''), row ? row.ticket_number : 'none');
+        const w = await api('GET', '/api/crm/tickets/' + t1 + '/workspace');
+        check('workspace payload', w.status === 200 && w.json && w.json.ticket && w.json.ticket.id === t1, 'HTTP ' + w.status);
+        const c = await api('POST', '/api/crm/tickets/' + t1 + '/comments', { kind: 'internal', body: TAG + ' internal note' });
+        check('comment add', c.status >= 200 && c.status < 300, 'HTTP ' + c.status + ' ' + c.text.slice(0, 120));
+        const after = await q1('SELECT first_response_at FROM crm_tickets WHERE id = ?', [t1]);
+        check('first_response_at stamped by the comment', !!(after && after.first_response_at));
+    });
+    await step('comment templates', async () => {
+        const t = await api('POST', '/api/crm/ticket-templates', { name: TAG + ' Template', body: 'Hello from ' + TAG });
+        check('template create', t.status >= 200 && t.status < 300, 'HTTP ' + t.status);
+        const list = await api('GET', '/api/crm/ticket-templates');
+        const found = list.json && Array.isArray(list.json.templates) && list.json.templates.some(x => x.name === TAG + ' Template');
+        check('template listed', !!found);
+    });
+    await step('bulk assign', async () => {
+        const b = await api('POST', '/api/crm/tickets/bulk', { ids: [t1], assigned_agent_id: A1.id });
+        check('bulk assign answers', b.status >= 200 && b.status < 300, 'HTTP ' + b.status);
+        const row = await q1('SELECT assigned_agent_id FROM crm_tickets WHERE id = ?', [t1]);
+        check('bulk assign persisted', row && row.assigned_agent_id === A1.id, row ? String(row.assigned_agent_id) : 'none');
+    });
+    await step('merge carries the source into the survivor', async () => {
+        t2 = await makeTicket(custId, { subject: TAG + ' ticket source', description: TAG + ' source description' });
+        const m = await api('POST', '/api/crm/tickets/' + t2 + '/merge', { into_id: t1 });
+        check('merge answers', m.status >= 200 && m.status < 300, 'HTTP ' + m.status + ' ' + m.text.slice(0, 160));
+        const src = await q1('SELECT status FROM crm_tickets WHERE id = ?', [t2]);
+        check('source ticket closed by merge', src && src.status === 'Closed', src ? src.status : 'none');
+        const w = await api('GET', '/api/crm/tickets/' + t1 + '/workspace');
+        const from = (w.json && w.json.merged_from) || [];
+        check('survivor workspace shows merged_from lineage', from.some(x => x.id === t2), JSON.stringify(from).slice(0, 160));
+    });
+    await step('ticket reports + SLA policies read', async () => {
+        const r = await api('GET', '/api/crm/tickets/report');
+        check('ticket report answers with totals', r.status === 200 && r.json && typeof r.json.created === 'number', 'HTTP ' + r.status);
+        const p = await api('GET', '/api/crm/sla-policies');
+        check('SLA policies list', p.status === 200 && p.json && Array.isArray(p.json.policies) && p.json.policies.length >= 4, 'HTTP ' + p.status);
+    });
+
+    group('API · deals & pipeline');
+    await step('deal lifecycle + board + timeline filter', async () => {
+        const did = await makeDeal(custId, { owner_agent_id: A1.id, value: 5000 });
+        const board = await api('GET', '/api/crm/deals/board?owner=all');
+        const newCol = board.json && Array.isArray(board.json.stages)
+            ? board.json.stages.find(s => s.stage === 'New') : null;
+        const inNew = !!(newCol && newCol.deals.some(d => d.id === did));
+        check('deal appears in the New column', board.status === 200 && !!inNew, 'HTTP ' + board.status);
+        const mv = await api('PATCH', '/api/crm/deals/' + did, { stage: 'Negotiation' });
+        check('deal stage move', mv.status >= 200 && mv.status < 300, 'HTTP ' + mv.status);
+        const won = await api('PATCH', '/api/crm/deals/' + did, { stage: 'Won' });
+        check('deal won', won.status >= 200 && won.status < 300, 'HTTP ' + won.status);
+        const row = await q1('SELECT stage, closed_at FROM crm_deals WHERE id = ?', [did]);
+        check('closed_at stamped on Won', row && row.stage === 'Won' && !!row.closed_at);
+        const tl = await api('GET', '/api/crm/customers/' + custId + '/timeline?kind=deal');
+        const onlyDeals = tl.json && Array.isArray(tl.json.events) && tl.json.events.length > 0
+            && tl.json.events.every(e => e.kind === 'deal');
+        check('timeline kind=deal returns ONLY deal events (+ total)', !!onlyDeals && typeof tl.json.total === 'number',
+            tl.json ? 'events=' + (tl.json.events || []).length + ' total=' + tl.json.total : 'HTTP ' + tl.status);
+        const prof = await api('GET', '/api/crm/customers/' + custId + '/profile');
+        const inProfile = prof.json && Array.isArray(prof.json.deals) && prof.json.deals.some(d => d.id === did);
+        check('deal visible on the 360 profile', !!inProfile);
+    });
+}
+
+// ---------------------------------------------------------------- flow tests
+async function snapshotSettings() {
+    const r = await api('GET', '/api/crm/settings');
+    if (r.status === 200 && r.json && r.json.settings) saved.settings = r.json.settings;
+    saved.slaPolicies = await q('SELECT priority, response_min, resolve_min FROM crm_sla_policies');
+    for (const k of ['first_contact_sla_minutes', 'first_contact_sla_enabled', 'distribution_strategy']) {
+        const row = await q1('SELECT svalue FROM crm_settings WHERE skey = ?', [k]);
+        saved.crmSettingsRows[k] = row ? row.svalue : null;
+    }
+}
+async function setSettings(patch) {
+    const r = await api('PUT', '/api/crm/settings', patch);
+    if (r.status < 200 || r.status >= 300) throw new Error('settings PUT HTTP ' + r.status + ': ' + r.text.slice(0, 160));
+}
+
+async function testFlows() {
+    group('Flows · distribution & ownership');
+    let pooledId = null;
+    await step('manual strategy leaves a new customer in the pool', async () => {
+        await setSettings({ distribution_strategy: 'manual' });
+        pooledId = await makeCustomer(2);
+        const row = await q1('SELECT assigned_agent_id FROM crm_customers WHERE id = ?', [pooledId]);
+        check('unassigned under manual', row && row.assigned_agent_id === null, row ? String(row.assigned_agent_id) : 'none');
+        const s = await api('GET', '/api/crm/settings');
+        check('pool count reflects the pooled lead', s.json && s.json.pool_count >= 1, 'pool_count=' + (s.json && s.json.pool_count));
+        const bad = await api('POST', '/api/crm/customers/distribute-pool', {});
+        check('distribute-pool refuses under manual (400)', bad.status === 400, 'HTTP ' + bad.status);
+    });
+    await step('least_loaded distributes the pool + opens the first-contact task', async () => {
+        await setSettings({ distribution_strategy: 'least_loaded', first_contact_sla_enabled: true, first_contact_sla_minutes: 120 });
+        const d = await api('POST', '/api/crm/customers/distribute-pool', {});
+        check('distribute-pool answers', d.status >= 200 && d.status < 300, 'HTTP ' + d.status + ' ' + d.text.slice(0, 120));
+        const row = await q1('SELECT assigned_agent_id, owner_assigned_at FROM crm_customers WHERE id = ?', [pooledId]);
+        check('pool lead got an owner + assignment clock', !!(row && row.assigned_agent_id && row.owner_assigned_at));
+        const t = await q1("SELECT id FROM crm_tasks WHERE customer_id = ? AND title LIKE 'First contact%' AND status = 'Open'", [pooledId]);
+        if (t) fx.tasks.push(t.id);
+        check('first-contact task opened', !!t);
+    });
+    await step('logging a call marks first contact + completes the task', async () => {
+        const r = await api('POST', '/api/crm/interactions', {
+            customer_id: pooledId, direction: 'outbound', disposition_code: 'SELFTEST', notes: TAG + ' call',
+        });
+        check('interaction log answers', r.status >= 200 && r.status < 300, 'HTTP ' + r.status + ' ' + r.text.slice(0, 120));
+        const irow = await q1('SELECT id FROM crm_interactions WHERE customer_id = ? AND disposition_code = ? ORDER BY id DESC LIMIT 1', [pooledId, 'SELFTEST']);
+        if (irow) fx.interactions.push(irow.id);
+        const row = await q1('SELECT first_contact_at FROM crm_customers WHERE id = ?', [pooledId]);
+        check('first_contact_at stamped', !!(row && row.first_contact_at));
+        const t = await q1("SELECT status FROM crm_tasks WHERE customer_id = ? AND title LIKE 'First contact%' ORDER BY id DESC LIMIT 1", [pooledId]);
+        check('first-contact task completed', t && t.status === 'Done', t ? t.status : 'none');
+    });
+    await step('round_robin assigns owners to new customers', async () => {
+        await setSettings({ distribution_strategy: 'round_robin' });
+        const c1 = await makeCustomer(3);
+        const c2 = await makeCustomer(4);
+        const r1 = await q1('SELECT assigned_agent_id FROM crm_customers WHERE id = ?', [c1]);
+        const r2 = await q1('SELECT assigned_agent_id FROM crm_customers WHERE id = ?', [c2]);
+        check('both customers owned', !!(r1 && r1.assigned_agent_id && r2 && r2.assigned_agent_id));
+        if (A2) check('round robin alternates owners', r1.assigned_agent_id !== r2.assigned_agent_id,
+            'both went to agent ' + (r1 && r1.assigned_agent_id));
+    });
+
+    group('Flows · scorecard');
+    await step('scorecard reflects targets + won deals', async () => {
+        const ym = new Date().toISOString().slice(0, 7);
+        const prev = await q1('SELECT won_value, activity_calls, deals_created FROM crm_kpi_targets WHERE agent_id = ? AND ym = ?', [A1.id, ym]);
+        saved.kpiTarget = { agent_id: A1.id, ym, prev };
+        const t = await api('PUT', '/api/crm/kpi-targets', { agent_id: A1.id, ym, won_value: 100000, activity_calls: 50, deals_created: 10 });
+        check('target save', t.status >= 200 && t.status < 300, 'HTTP ' + t.status);
+        const scCust = await makeCustomer(6);
+        const scDeal = await makeDeal(scCust, { owner_agent_id: A1.id, value: 5000 });
+        await api('PATCH', '/api/crm/deals/' + scDeal, { stage: 'Won' });
+        const sc = await api('GET', '/api/crm/scorecard?ym=' + ym);
+        const me = sc.json && Array.isArray(sc.json.agents) ? sc.json.agents.find(a => a.agent_id === A1.id) : null;
+        check('scorecard lists the agent', !!me, 'HTTP ' + sc.status);
+        if (me) {
+            check('score is a 0..100 number', typeof me.score === 'number' && me.score >= 0 && me.score <= 100, String(me.score));
+            check('won value includes the fixture deal (5000)', me.metrics && Number(me.metrics.won_value) >= 5000,
+                'won_value=' + (me.metrics && me.metrics.won_value));
+        }
+    });
+
+    group('Flows · internal WhatsApp escalation + owner lookup');
+    await step('internal ticket find-or-create + owner-by-phone', async () => {
+        const p = phone(55);
+        const r = await api('POST', '/internal/crm/tickets', { phone: p, name: TAG + ' WA Customer', subject: TAG + ' escalation' });
+        check('internal ticket create answers', r.status >= 200 && r.status < 300, 'HTTP ' + r.status + ' ' + r.text.slice(0, 160));
+        const cust = await q1('SELECT id FROM crm_customers WHERE primary_phone = ?', [p]);
+        if (cust && !fx.customers.includes(cust.id)) fx.customers.push(cust.id);
+        const tick = cust ? await q1("SELECT id, source FROM crm_tickets WHERE customer_id = ? AND subject = ? ORDER BY id DESC LIMIT 1", [cust.id, TAG + ' escalation']) : null;
+        if (tick) fx.tickets.push(tick.id);
+        check('escalation ticket exists with whatsapp source', !!tick && tick.source === 'whatsapp', tick ? String(tick.source) : 'none');
+        if (cust) {
+            const tl = await q1("SELECT id FROM crm_timeline WHERE customer_id = ? AND kind = 'whatsapp' LIMIT 1", [cust.id]);
+            check('whatsapp timeline event written', !!tl);
+        }
+        const owned = await q1('SELECT id, primary_phone FROM crm_customers WHERE id = ? AND assigned_agent_id IS NOT NULL', [pooledId]);
+        if (owned) {
+            const o = await api('GET', '/internal/crm/owner-by-phone?phone=' + encodeURIComponent(owned.primary_phone));
+            check('owner-by-phone returns the owner', o.status === 200 && o.json && !!o.json.owner_agent_id, 'HTTP ' + o.status + ' ' + o.text.slice(0, 120));
+        }
+    });
+}
+
+// ---------------------------------------------------------------- automation tests
+async function testAuto() {
+    group('Automation · instant triggers');
+    let custA = null;
+    await step('rule: customer_created -> create_task', async () => {
+        await makeRule('on-new-customer', 'customer_created', {}, [
+            { type: 'create_task', title: TAG + ' follow-up', assign: 'owner', due_hours: 24, priority: 'High' },
+        ]);
+        custA = await makeCustomer(7);
+        const t = await q1('SELECT id FROM crm_tasks WHERE customer_id = ? AND title = ?', [custA, TAG + ' follow-up']);
+        if (t) fx.tasks.push(t.id);
+        check('follow-up task created by the rule', !!t);
+        const tl = await q1("SELECT id FROM crm_timeline WHERE customer_id = ? AND kind = 'system' AND title LIKE 'Rule fired%'", [custA]);
+        check('Rule fired event on the timeline', !!tl);
+    });
+    await step('rule: deal_stage Won -> ticket + tag, and fires only once', async () => {
+        await makeRule('on-won', 'deal_stage', { to_stage: 'Won' }, [
+            { type: 'create_ticket', subject: TAG + ' fulfillment', priority: 'High' },
+            { type: 'add_tag', tag: TAG + ' WonTag' },
+        ]);
+        const did = await makeDeal(custA, { value: 7000 });
+        await api('PATCH', '/api/crm/deals/' + did, { stage: 'Won' });
+        const t = await q1('SELECT id FROM crm_tickets WHERE customer_id = ? AND subject = ?', [custA, TAG + ' fulfillment']);
+        if (t) fx.tickets.push(t.id);
+        check('fulfillment ticket created', !!t);
+        const tag = await q1('SELECT ct.customer_id FROM crm_customer_tags ct JOIN crm_tags tg ON tg.id = ct.tag_id WHERE ct.customer_id = ? AND tg.name = ?', [custA, TAG + ' WonTag']);
+        check('tag added by the rule', !!tag);
+        await api('PATCH', '/api/crm/deals/' + did, { stage: 'Negotiation' });
+        await api('PATCH', '/api/crm/deals/' + did, { stage: 'Won' });
+        const cnt = await q1('SELECT COUNT(*) AS n FROM crm_tickets WHERE customer_id = ? AND subject = ?', [custA, TAG + ' fulfillment']);
+        check('re-entering Won does NOT duplicate the ticket (dedupe)', cnt && cnt.n === 1, 'count=' + (cnt && cnt.n));
+    });
+    await step('rule: call_logged with a disposition -> create_deal', async () => {
+        await makeRule('on-interested', 'call_logged', { disposition: 'SELFTESTDEAL' }, [
+            { type: 'create_deal', title: TAG + ' from call', value: 0, stage: 'New' },
+        ]);
+        const r = await api('POST', '/api/crm/interactions', { customer_id: custA, direction: 'inbound', disposition_code: 'SELFTESTDEAL' });
+        check('interaction answers', r.status >= 200 && r.status < 300, 'HTTP ' + r.status);
+        const irow = await q1('SELECT id FROM crm_interactions WHERE customer_id = ? AND disposition_code = ? ORDER BY id DESC LIMIT 1', [custA, 'SELFTESTDEAL']);
+        if (irow) fx.interactions.push(irow.id);
+        const d = await q1('SELECT id FROM crm_deals WHERE customer_id = ? AND title = ?', [custA, TAG + ' from call']);
+        if (d) fx.deals.push(d.id);
+        check('deal created by the rule', !!d);
+    });
+    await step('rule: ticket_created (source condition) -> set_ticket_priority', async () => {
+        await makeRule('on-r4-ticket', 'ticket_created', { source: 'selftest-r4' }, [
+            { type: 'set_ticket_priority', priority: 'Urgent' },
+        ]);
+        const tid = await makeTicket(custA, { priority: 'Low', source: 'selftest-r4' });
+        const row = await q1('SELECT priority FROM crm_tickets WHERE id = ?', [tid]);
+        check('priority raised to Urgent by the rule', row && row.priority === 'Urgent', row ? row.priority : 'none');
+    });
+
+    group('Automation · sweep triggers (these wait for the minute sweep)');
+    await step('rule: task_overdue fires once', async () => {
+        const rid = await makeRule('on-overdue', 'task_overdue', {}, [
+            { type: 'notify_supervisor', message: TAG + ' overdue' },
+        ]);
+        const due = new Date(Date.now() - 2 * 3600000).toISOString().slice(0, 19).replace('T', ' ');
+        await makeTask(custA, { title: TAG + ' overdue task', due_at: due });
+        const run = await waitFor('task_overdue rule run', async () =>
+            q1('SELECT id FROM crm_rule_runs WHERE rule_id = ? LIMIT 1', [rid]), 150000);
+        check('overdue rule fired in the sweep', !!run);
+    });
+    await step('ticket SLA risk + breach rules fire in the sweep', async () => {
+        const riskRule = await makeRule('on-sla-risk', 'ticket_sla_risk', { priority: 'Medium', leg: 'response' }, [
+            { type: 'notify_supervisor', message: TAG + ' risk' },
+        ]);
+        const breachRule = await makeRule('on-sla-breach', 'ticket_sla_breached', { priority: 'Low', leg: 'response' }, [
+            { type: 'notify_supervisor', message: TAG + ' breach' },
+        ]);
+        const put = await api('PUT', '/api/crm/sla-policies', { policies: [
+            { priority: 'Medium', response_min: 10, resolve_min: 600 },
+            { priority: 'Low', response_min: 1, resolve_min: 600 },
+        ] });
+        check('test SLA policies saved', put.status >= 200 && put.status < 300, 'HTTP ' + put.status);
+        const riskTicket = await makeTicket(custA, { priority: 'Medium', subject: TAG + ' risk ticket' });
+        await q('UPDATE crm_tickets SET created_at = DATE_SUB(NOW(), INTERVAL 510 SECOND) WHERE id = ?', [riskTicket]);
+        const breachTicket = await makeTicket(custA, { priority: 'Low', subject: TAG + ' breach ticket' });
+        await q('UPDATE crm_tickets SET created_at = DATE_SUB(NOW(), INTERVAL 5 MINUTE) WHERE id = ?', [breachTicket]);
+        const riskRun = await waitFor('ticket_sla_risk rule run', async () =>
+            q1('SELECT id FROM crm_rule_runs WHERE rule_id = ? LIMIT 1', [riskRule]), 150000);
+        check('SLA risk rule fired', !!riskRun);
+        const flagged = await waitFor('breach flag on the ticket', async () => {
+            const row = await q1('SELECT sla_response_breached FROM crm_tickets WHERE id = ?', [breachTicket]);
+            return row && row.sla_response_breached ? row : null;
+        }, 150000);
+        check('breach flag stamped by the sweep', !!flagged);
+        const breachRun = await waitFor('ticket_sla_breached rule run', async () =>
+            q1('SELECT id FROM crm_rule_runs WHERE rule_id = ? LIMIT 1', [breachRule]), 60000);
+        check('SLA breach rule fired', !!breachRun);
+    });
+    await step('rule: first-contact SLA breach fires in the lead sweep', async () => {
+        const rid = await makeRule('on-lead-breach', 'lead_sla_breached', {}, [
+            { type: 'notify_supervisor', message: TAG + ' lead breach' },
+        ]);
+        await q("INSERT INTO crm_settings (skey, svalue) VALUES ('first_contact_sla_minutes', '1') "
+            + "ON DUPLICATE KEY UPDATE svalue = '1'");
+        await q("INSERT INTO crm_settings (skey, svalue) VALUES ('first_contact_sla_enabled', '1') "
+            + "ON DUPLICATE KEY UPDATE svalue = '1'");
+        const cust = await makeCustomer(8);
+        const u = await api('PUT', '/api/crm/customers/' + cust, { assigned_agent_id: A1.id });
+        check('owner assigned for the lead test', u.status >= 200 && u.status < 300, 'HTTP ' + u.status);
+        await q('UPDATE crm_customers SET owner_assigned_at = DATE_SUB(NOW(), INTERVAL 5 MINUTE), first_contact_at = NULL WHERE id = ?', [cust]);
+        const run = await waitFor('lead_sla_breached rule run', async () =>
+            q1('SELECT id FROM crm_rule_runs WHERE rule_id = ? LIMIT 1', [rid]), 200000);
+        check('lead breach rule fired', !!run);
+        const row = await q1('SELECT first_contact_breaches FROM crm_customers WHERE id = ?', [cust]);
+        check('breach counted on the customer', !!(row && row.first_contact_breaches >= 1), 'breaches=' + (row && row.first_contact_breaches));
+    });
+}
+
+// ---------------------------------------------------------------- cleanup
+async function cleanup() {
+    console.log('\n== Cleanup');
+    try {
+        for (const id of fx.rules) {
+            await api('DELETE', '/api/crm/rules/' + id);
+            await q('DELETE FROM crm_rule_runs WHERE rule_id = ?', [id]);
+        }
+        if (fx.customers.length) {
+            const inList = fx.customers.map(() => '?').join(',');
+            await q('DELETE FROM crm_ticket_comments WHERE ticket_id IN (SELECT id FROM crm_tickets WHERE customer_id IN (' + inList + '))', fx.customers);
+            await q('DELETE FROM crm_ticket_logs WHERE ticket_id IN (SELECT id FROM crm_tickets WHERE customer_id IN (' + inList + '))', fx.customers);
+            await q('DELETE FROM crm_tasks WHERE customer_id IN (' + inList + ')', fx.customers);
+            await q('DELETE FROM crm_tickets WHERE customer_id IN (' + inList + ')', fx.customers);
+            await q('DELETE FROM crm_deals WHERE customer_id IN (' + inList + ')', fx.customers);
+            await q('DELETE FROM crm_interactions WHERE customer_id IN (' + inList + ')', fx.customers);
+            await q('DELETE FROM crm_timeline WHERE customer_id IN (' + inList + ')', fx.customers);
+            await q('DELETE FROM crm_customer_tags WHERE customer_id IN (' + inList + ')', fx.customers);
+            await q('DELETE FROM crm_customer_phones WHERE customer_id IN (' + inList + ')', fx.customers);
+            await q('DELETE FROM crm_customers WHERE id IN (' + inList + ')', fx.customers);
+        }
+        for (const id of fx.tickets) {
+            await q('DELETE FROM crm_ticket_comments WHERE ticket_id = ?', [id]);
+            await q('DELETE FROM crm_ticket_logs WHERE ticket_id = ?', [id]);
+            await q('DELETE FROM crm_tickets WHERE id = ?', [id]);
+        }
+        for (const id of fx.companies) await q('DELETE FROM crm_companies WHERE id = ?', [id]);
+        for (const id of fx.segments) await q('DELETE FROM crm_segments WHERE id = ?', [id]);
+        for (const id of fx.fieldDefs) await q('DELETE FROM crm_field_defs WHERE id = ?', [id]);
+        for (const id of fx.tags) await q('DELETE FROM crm_tags WHERE id = ?', [id]);
+        await q("DELETE FROM crm_ticket_templates WHERE name LIKE ?", [TAG + '%']);
+        // Restore globals the run changed.
+        for (const k of Object.keys(saved.crmSettingsRows)) {
+            if (saved.crmSettingsRows[k] === null) await q('DELETE FROM crm_settings WHERE skey = ?', [k]);
+            else {
+                await q('INSERT INTO crm_settings (skey, svalue) VALUES (?, ?) ON DUPLICATE KEY UPDATE svalue = VALUES(svalue)',
+                    [k, saved.crmSettingsRows[k]]);
+            }
+        }
+        if (saved.settings) {
+            await api('PUT', '/api/crm/settings', {
+                distribution_strategy: saved.settings.distribution_strategy,
+                first_contact_sla_enabled: !!saved.settings.first_contact_sla_enabled,
+                first_contact_sla_minutes: Number(saved.settings.first_contact_sla_minutes) || 120,
+                owner_ring_seconds: Number(saved.settings.owner_ring_seconds) || 20,
+            }).catch(() => {});
+        }
+        if (Array.isArray(saved.slaPolicies)) {
+            for (const p of saved.slaPolicies) {
+                await q('INSERT INTO crm_sla_policies (priority, response_min, resolve_min, is_active) VALUES (?, ?, ?, 1) '
+                    + 'ON DUPLICATE KEY UPDATE response_min = VALUES(response_min), resolve_min = VALUES(resolve_min)',
+                    [p.priority, p.response_min, p.resolve_min]);
+            }
+        }
+        if (saved.kpiTarget) {
+            if (!saved.kpiTarget.prev) {
+                await q('DELETE FROM crm_kpi_targets WHERE agent_id = ? AND ym = ?', [saved.kpiTarget.agent_id, saved.kpiTarget.ym]);
+            } else {
+                await q('INSERT INTO crm_kpi_targets (agent_id, ym, won_value, activity_calls, deals_created) VALUES (?, ?, ?, ?, ?) '
+                    + 'ON DUPLICATE KEY UPDATE won_value = VALUES(won_value), activity_calls = VALUES(activity_calls), deals_created = VALUES(deals_created)',
+                    [saved.kpiTarget.agent_id, saved.kpiTarget.ym, saved.kpiTarget.prev.won_value, saved.kpiTarget.prev.activity_calls, saved.kpiTarget.prev.deals_created]);
+            }
+        }
+        console.log('  fixtures removed, settings restored');
+    } catch (e) {
+        console.log('  cleanup problem: ' + e.message + ' (fixtures carry the prefix ' + TAG + ' for manual removal)');
+    }
+}
+
+// ---------------------------------------------------------------- main
+(async () => {
+    console.log('NELO CRM self-test · run ' + RUN + ' · target ' + BASE);
+    if (!TOKEN) {
+        console.error('ADMIN_TOKEN not found — run this on the server, or set MIDW_ENV to the middleware .env path.');
+        process.exit(2);
+    }
+    await dbInit();
+    const agents = await q('SELECT id, username FROM asterisk.cc_agents WHERE is_active = 1 ORDER BY id LIMIT 2');
+    if (!agents.length) {
+        console.error('No active agents in cc_agents — distribution tests need at least one.');
+        process.exit(2);
+    }
+    A1 = agents[0];
+    A2 = agents[1] || null;
+    console.log('Agents under test: ' + agents.map(a => a.username + ' (#' + a.id + ')').join(', '));
+    await snapshotSettings();
+    try {
+        if (!ONLY || ONLY === 'api') await testApi();
+        if (!ONLY || ONLY === 'flows') await testFlows();
+        if (!ONLY || ONLY === 'auto') await testAuto();
+    } finally {
+        if (KEEP) console.log('\n(--keep: fixtures left in place, prefix ' + TAG + ')');
+        else await cleanup();
+    }
+    const failed = results.filter(r => !r.pass);
+    console.log('\n========================================');
+    console.log('Result: ' + (results.length - failed.length) + ' passed, ' + failed.length + ' failed, ' + results.length + ' checks');
+    for (const f of failed) console.log('  FAILED: ' + f.name);
+    if (pool) await pool.end();
+    process.exit(failed.length ? 1 : 0);
+})().catch(e => {
+    console.error('self-test crashed: ' + e.message);
+    process.exit(2);
+});
