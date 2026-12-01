@@ -762,6 +762,34 @@
     </div>
   </div>
 
+  <div class="view" id="view-crm-automation">
+    <div class="card mb-2">
+      <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <strong>Automation rules</strong>
+        <button type="button" class="btn btn-sm btn-primary" onclick="crmRuleNew()">＋ New rule</button>
+      </div>
+      <div class="card-body py-2">
+        <div id="crm-rules-list"><div class="text-muted small">Loading…</div></div>
+      </div>
+    </div>
+    <div class="card mb-2" id="crm-rule-editor" style="display:none">
+      <div class="card-header"><strong id="crm-rule-editor-title">New rule</strong></div>
+      <div class="card-body">
+        <div class="row g-2">
+          <div class="col-md-6"><label class="form-label">Rule name</label><input class="form-control" id="crm-rule-name" placeholder="e.g. Hot deal — tell the supervisor"></div>
+          <div class="col-md-6"><label class="form-label">When (trigger)</label><select class="form-select" id="crm-rule-trigger" onchange="crmRuleRenderConds()"></select></div>
+        </div>
+        <div class="mt-2"><label class="form-label">Conditions (all optional)</label><div class="d-flex flex-wrap gap-2 align-items-center" id="crm-rule-conds"></div></div>
+        <div class="mt-3"><label class="form-label">Then do (up to 3 actions)</label><div id="crm-rule-actions"></div></div>
+        <div class="mt-3 d-flex gap-2 align-items-center">
+          <button type="button" class="btn btn-primary" onclick="crmRuleSave()">Save rule</button>
+          <button type="button" class="btn btn-outline-secondary" onclick="crmRuleCancel()">Cancel</button>
+          <span class="small text-muted" id="crm-rule-msg"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="view" id="view-crm-scorecard">
     <div class="card mb-2">
       <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
@@ -1174,6 +1202,7 @@ function showView(name) {
     if (name === 'crm-my-tasks') { initTasksPage(); }
     if (name === 'crm-settings') { initCrmSettings(); applyCrmDeepLinkLayout(); }
     if (name === 'crm-scorecard') { initScorecard(); applyCrmDeepLinkLayout(); }
+    if (name === 'crm-automation') { initAutomation(); applyCrmDeepLinkLayout(); }
     if (name === 'crm-sales') { initDealsBoard(); }
     if (name === 'crm-sales') { applyCrmDeepLinkLayout(); }
     if (name === 'crm-reports') { applyCrmDeepLinkLayout(); initTicketReport(); }
@@ -2646,6 +2675,7 @@ function openSocket() {
       else if (msg.type === 'crm_ticket_assigned') handleCrmTicketAssigned(msg);
       else if (msg.type === 'crm_sla_breach') handleCrmSlaBreach(msg);
       else if (msg.type === 'crm_lead_breach') handleCrmLeadBreach(msg);
+      else if (msg.type === 'crm_rule_notify') showCrmToast('Rule · ' + (msg.rule || ''), msg.message || 'Automation fired');
     };
     socket.onclose = function () { wsConnected = false; socket = null; if (!token() && !issabelSso) { setStatus('unauthorized','text-danger'); return; } scheduleReconnect(); };
     socket.onerror = function () { /* close handler handles retry/status */ };
@@ -4991,6 +5021,186 @@ async function crmSaveTarget(agentId) {
     showCrmToast('Target saved', 'success');
     loadScorecard();
   } catch (e) { showCrmToast(e.message || 'Target save failed', 'danger'); }
+}
+
+const CRM_RULE_TRIGGER_LABELS = { customer_created: 'Customer created', deal_created: 'Deal created', deal_stage: 'Deal moved to a stage', ticket_created: 'Ticket created', ticket_sla_risk: 'Ticket SLA at risk', ticket_sla_breached: 'Ticket SLA breached', lead_sla_breached: 'First-contact SLA breached', call_logged: 'Call logged', task_overdue: 'Task overdue' };
+const CRM_RULE_ACTION_LABELS = { assign_owner: 'Assign owner / ticket assignee', create_task: 'Create a task', create_ticket: 'Create a ticket', set_ticket_priority: 'Set ticket priority', add_tag: 'Add a tag to the customer', notify_supervisor: 'Notify supervisors', move_deal_stage: 'Move the deal to a stage' };
+const CRM_RULE_COND_FIELDS = {
+  customer_created: [['source', 'Source', 'text'], ['category', 'Category', 'categories']],
+  deal_created: [['stage', 'Stage', 'stages'], ['min_value', 'Min value', 'number']],
+  deal_stage: [['to_stage', 'Moved to stage', 'stages'], ['min_value', 'Min value', 'number']],
+  ticket_created: [['priority', 'Priority', 'priorities'], ['source', 'Source', 'text']],
+  ticket_sla_risk: [['priority', 'Priority', 'priorities'], ['leg', 'Leg', 'legs']],
+  ticket_sla_breached: [['priority', 'Priority', 'priorities'], ['leg', 'Leg', 'legs']],
+  lead_sla_breached: [['min_breaches', 'Min breaches', 'number']],
+  call_logged: [['disposition', 'Disposition code', 'text'], ['direction', 'Direction', 'directions']],
+  task_overdue: [['priority', 'Priority', 'priorities']],
+};
+const CRM_RULE_ACT_FIELDS = {
+  assign_owner: [['agent_id', 'Agent', 'agents']],
+  create_task: [['title', 'Task title', 'text'], ['assign', 'Assign to', 'assignto'], ['agent_id', 'Agent (if specific)', 'agents'], ['due_hours', 'Due in hours', 'number'], ['priority', 'Priority', 'priorities']],
+  create_ticket: [['subject', 'Subject', 'text'], ['priority', 'Priority', 'priorities'], ['agent_id', 'Assign to (optional)', 'agents']],
+  set_ticket_priority: [['priority', 'Priority', 'priorities']],
+  add_tag: [['tag', 'Tag name', 'text']],
+  notify_supervisor: [['message', 'Message', 'text']],
+  move_deal_stage: [['stage', 'Move to stage', 'stages']],
+};
+let crmRules = [];
+let crmRuleEditingId = null;
+
+function crmRuleFieldHtml(idPrefix, field, value) {
+  const key = field[0];
+  const label = field[1];
+  const kind = field[2];
+  const id = idPrefix + key;
+  const v = value == null ? '' : value;
+  let input = '';
+  if (kind === 'text' || kind === 'number') {
+    input = '<input ' + (kind === 'number' ? 'type="number" ' : '') + 'class="form-control form-control-sm" id="' + id + '" value="' + escapeHtml(String(v)) + '" style="max-width:190px">';
+  } else {
+    let opts = [['', '— any —']];
+    if (kind === 'stages') opts = opts.concat(['New', 'Qualified', 'Proposal', 'Negotiation', 'Won', 'Lost'].map(s => [s, s]));
+    else if (kind === 'priorities') opts = opts.concat(['Low', 'Medium', 'High', 'Urgent'].map(s => [s, s]));
+    else if (kind === 'legs') opts = [['any', 'Any leg'], ['response', 'First response'], ['resolve', 'Resolution']];
+    else if (kind === 'directions') opts = opts.concat(['inbound', 'outbound', 'manual'].map(s => [s, s]));
+    else if (kind === 'categories') opts = opts.concat(['NORMAL', 'VIP', 'LEAD', 'PROSPECT', 'ACTIVE_CLIENT', 'BLACKLIST'].map(s => [s, s]));
+    else if (kind === 'agents') opts = [['', '— pick —']].concat((crmAgentsList || []).map(a => [a.id, a.agent_name || a.username || ('#' + a.id)]));
+    else if (kind === 'assignto') opts = [['owner', 'The owner'], ['agent', 'A specific agent'], ['none', 'Nobody']];
+    input = '<select class="form-select form-select-sm" id="' + id + '" style="width:auto">' + opts.map(o => '<option value="' + o[0] + '"' + (String(v) === String(o[0]) ? ' selected' : '') + '>' + escapeHtml(String(o[1])) + '</option>').join('') + '</select>';
+  }
+  return '<label class="small text-muted">' + escapeHtml(label) + '</label>' + input;
+}
+
+async function initAutomation() {
+  const sel = el('crm-rule-trigger');
+  if (sel && !sel.options.length) {
+    sel.innerHTML = Object.keys(CRM_RULE_TRIGGER_LABELS).map(k => '<option value="' + k + '">' + CRM_RULE_TRIGGER_LABELS[k] + '</option>').join('');
+  }
+  await loadCrmRules();
+}
+
+async function loadCrmRules() {
+  try {
+    const data = await apiJson('/api/crm/rules');
+    crmRules = (data && data.rules) || [];
+    renderCrmRules();
+  } catch (e) { showCrmToast(e.message || 'Rules load failed', 'danger'); }
+}
+
+function renderCrmRules() {
+  const wrap = el('crm-rules-list'); if (!wrap) return;
+  if (!crmRules.length) { wrap.innerHTML = '<div class="text-muted small">No rules yet — create the first one.</div>'; return; }
+  wrap.innerHTML = crmRules.map(r => {
+    const conds = Object.keys(r.conditions || {}).filter(k => r.conditions[k] !== '' && r.conditions[k] != null).map(k => k + ': ' + r.conditions[k]).join(' · ') || 'always';
+    const acts = (r.actions || []).map(a => CRM_RULE_ACTION_LABELS[a.type] || a.type).join(' + ');
+    return '<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 border-bottom py-2">'
+      + '<div><div class="fw-semibold">' + escapeHtml(r.name) + (r.is_active ? '' : ' <span class="badge bg-secondary">off</span>') + '</div>'
+      + '<div class="small text-muted">When: ' + escapeHtml(CRM_RULE_TRIGGER_LABELS[r.trigger_type] || r.trigger_type) + ' · If: ' + escapeHtml(conds) + '</div>'
+      + '<div class="small text-muted">Then: ' + escapeHtml(acts) + '</div></div>'
+      + '<div class="d-flex gap-1"><button type="button" class="btn btn-sm btn-outline-secondary" onclick="crmRuleToggle(' + r.id + ',' + (r.is_active ? 'false' : 'true') + ')">' + (r.is_active ? 'Pause' : 'Resume') + '</button>'
+      + '<button type="button" class="btn btn-sm btn-outline-primary" onclick="crmRuleEdit(' + r.id + ')">Edit</button>'
+      + '<button type="button" class="btn btn-sm btn-outline-danger" onclick="crmRuleDelete(' + r.id + ')">Delete</button></div></div>';
+  }).join('');
+}
+
+function crmRuleRenderConds(values) {
+  const trig = el('crm-rule-trigger') ? el('crm-rule-trigger').value : 'customer_created';
+  const wrap = el('crm-rule-conds'); if (!wrap) return;
+  wrap.innerHTML = (CRM_RULE_COND_FIELDS[trig] || []).map(f => crmRuleFieldHtml('crm-rule-cond-', f, values ? values[f[0]] : '')).join('');
+}
+
+function crmRuleRenderActRow(i, action) {
+  const wrap = el('crm-rule-act-' + i); if (!wrap) return;
+  let type = '';
+  let values = null;
+  if (action) { type = action.type || ''; values = action; }
+  else if (action === undefined) { const cur = el('crm-rule-act-type-' + i); type = cur ? cur.value : ''; }
+  const typeSel = '<select class="form-select form-select-sm" id="crm-rule-act-type-' + i + '" style="width:auto" onchange="crmRuleRenderActRow(' + i + ')">'
+    + '<option value="">— no action —</option>'
+    + Object.keys(CRM_RULE_ACTION_LABELS).map(k => '<option value="' + k + '"' + (type === k ? ' selected' : '') + '>' + CRM_RULE_ACTION_LABELS[k] + '</option>').join('') + '</select>';
+  let params = '';
+  if (type && CRM_RULE_ACT_FIELDS[type]) {
+    params = CRM_RULE_ACT_FIELDS[type].map(f => crmRuleFieldHtml('crm-rule-act-' + i + '-', f, values ? values[f[0]] : '')).join('');
+  }
+  wrap.innerHTML = '<div class="d-flex flex-wrap gap-2 align-items-center border rounded p-2 mb-2">' + typeSel + params + '</div>';
+}
+
+function crmRuleRenderActions(actions) {
+  const wrap = el('crm-rule-actions'); if (!wrap) return;
+  wrap.innerHTML = '<div id="crm-rule-act-0"></div><div id="crm-rule-act-1"></div><div id="crm-rule-act-2"></div>';
+  for (let i = 0; i < 3; i++) crmRuleRenderActRow(i, actions && actions[i] ? actions[i] : null);
+}
+
+function crmRuleNew() {
+  crmRuleEditingId = null;
+  if (el('crm-rule-editor-title')) el('crm-rule-editor-title').textContent = 'New rule';
+  if (el('crm-rule-name')) el('crm-rule-name').value = '';
+  if (el('crm-rule-editor')) el('crm-rule-editor').style.display = '';
+  crmRuleRenderConds(null);
+  crmRuleRenderActions(null);
+}
+
+function crmRuleEdit(id) {
+  const r = crmRules.find(x => x.id === id);
+  if (!r) return;
+  crmRuleEditingId = id;
+  if (el('crm-rule-editor-title')) el('crm-rule-editor-title').textContent = 'Edit rule';
+  if (el('crm-rule-name')) el('crm-rule-name').value = r.name || '';
+  if (el('crm-rule-trigger')) el('crm-rule-trigger').value = r.trigger_type;
+  if (el('crm-rule-editor')) el('crm-rule-editor').style.display = '';
+  crmRuleRenderConds(r.conditions || {});
+  crmRuleRenderActions(r.actions || []);
+}
+
+function crmRuleCancel() { if (el('crm-rule-editor')) el('crm-rule-editor').style.display = 'none'; crmRuleEditingId = null; }
+
+function crmRuleCollect() {
+  const trig = el('crm-rule-trigger').value;
+  const conditions = {};
+  (CRM_RULE_COND_FIELDS[trig] || []).forEach(f => {
+    const n = el('crm-rule-cond-' + f[0]);
+    if (n && n.value !== '') conditions[f[0]] = f[2] === 'number' ? Number(n.value) : n.value;
+  });
+  const actions = [];
+  for (let i = 0; i < 3; i++) {
+    const t = el('crm-rule-act-type-' + i);
+    if (!t || !t.value) continue;
+    const act = { type: t.value };
+    (CRM_RULE_ACT_FIELDS[t.value] || []).forEach(f => {
+      const n = el('crm-rule-act-' + i + '-' + f[0]);
+      if (n && n.value !== '') act[f[0]] = f[2] === 'number' ? Number(n.value) : (f[2] === 'agents' ? Number(n.value) : n.value);
+    });
+    actions.push(act);
+  }
+  return { name: el('crm-rule-name').value.trim(), trigger_type: trig, conditions, actions };
+}
+
+async function crmRuleSave() {
+  const payload = crmRuleCollect();
+  if (!payload.name) { showCrmToast('Rule name is required', 'danger'); return; }
+  if (!payload.actions.length) { showCrmToast('Pick at least one action', 'danger'); return; }
+  try {
+    if (crmRuleEditingId) await apiJson('/api/crm/rules/' + crmRuleEditingId, { method: 'PUT', body: JSON.stringify(payload) });
+    else await apiJson('/api/crm/rules', { method: 'POST', body: JSON.stringify(payload) });
+    showCrmToast('Rule saved', 'success');
+    crmRuleCancel();
+    loadCrmRules();
+  } catch (e) { showCrmToast(e.message || 'Rule save failed', 'danger'); }
+}
+
+async function crmRuleToggle(id, on) {
+  try {
+    await apiJson('/api/crm/rules/' + id, { method: 'PUT', body: JSON.stringify({ is_active: on }) });
+    loadCrmRules();
+  } catch (e) { showCrmToast(e.message || 'Toggle failed', 'danger'); }
+}
+
+async function crmRuleDelete(id) {
+  if (!confirm('Delete this rule?')) return;
+  try {
+    await apiJson('/api/crm/rules/' + id, { method: 'DELETE' });
+    loadCrmRules();
+  } catch (e) { showCrmToast(e.message || 'Delete failed', 'danger'); }
 }
 
 function handleCrmSlaBreach(msg) {

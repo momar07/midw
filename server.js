@@ -999,6 +999,10 @@ app.post('/api/crm/customers', async (req, res) => {
                 }
             }
         } catch (e) { console.warn('crm distribution on create: ' + e.message); }
+        await runCrmRules('customer_created', {
+            entity_type: 'customer', entity_id: r.insertId, customer_id: r.insertId,
+            customer: { source: b.source || null, category_code: category },
+        }, 'created:' + r.insertId);
         const [rows] = await crmdb.pool.execute(
             'SELECT c.*, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext FROM crm_customers c LEFT JOIN asterisk.cc_agents a ON a.id=c.assigned_agent_id WHERE c.id = ?', [r.insertId]
         );
@@ -1096,6 +1100,10 @@ app.post('/api/crm/interactions', async (req, res) => {
             actor_label: agentName || null,
         });
         await crmdb.markFirstContact(customerId);
+        await runCrmRules('call_logged', {
+            entity_type: 'interaction', entity_id: r.insertId, customer_id: customerId,
+            disposition: b.disposition_code || null, direction: dir,
+        }, 'call:' + r.insertId);
         res.status(201).json({ ok: true, id: r.insertId });
     } catch (e) {
         res.status(500).json({ error: e.message });
@@ -1421,6 +1429,268 @@ app.put('/api/crm/settings', async (req, res) => {
             }
         }
         res.json({ ok: true, settings: await crmdb.getSettings() });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Workflow automation (Phase 2): supervisor-built event rules.
+// trigger + conditions -> actions. Instant triggers hook the create /
+// update handlers; the SLA-risk, task-overdue and lead-breach triggers
+// ride the existing one-minute sweeps. crm_rule_runs is both the
+// dedupe (a sweep trigger fires once per entity+key) and the loop
+// guard: rule actions write through helpers that never re-enter the
+// rule engine.
+const CRM_RULE_TRIGGERS = ['customer_created', 'deal_created', 'deal_stage', 'ticket_created',
+    'ticket_sla_risk', 'ticket_sla_breached', 'lead_sla_breached', 'call_logged', 'task_overdue'];
+const CRM_RULE_ACTIONS = ['assign_owner', 'create_task', 'create_ticket', 'set_ticket_priority',
+    'add_tag', 'notify_supervisor', 'move_deal_stage'];
+let crmRulesCache = null;
+let crmRulesCacheAt = 0;
+
+async function crmActiveRules() {
+    if (crmRulesCache && Date.now() - crmRulesCacheAt < 30000) return crmRulesCache;
+    const [rows] = await crmdb.pool.execute(
+        'SELECT id, name, trigger_type, conditions, actions FROM crm_rules WHERE is_active = 1 ORDER BY id');
+    const out = rows.map(r => {
+        let conditions = {};
+        let actions = [];
+        try { conditions = JSON.parse(r.conditions || '{}') || {}; } catch (e) {}
+        try { actions = JSON.parse(r.actions || '[]') || []; } catch (e) {}
+        return { id: r.id, name: r.name, trigger_type: r.trigger_type, conditions, actions };
+    });
+    crmRulesCache = out;
+    crmRulesCacheAt = Date.now();
+    return out;
+}
+function crmInvalidateRulesCache() { crmRulesCache = null; }
+
+function crmRuleMatch(rule, ctx) {
+    const c = rule.conditions || {};
+    const eq = (a, b) => String(a == null ? '' : a).toLowerCase() === String(b == null ? '' : b).toLowerCase();
+    switch (rule.trigger_type) {
+        case 'customer_created':
+            if (c.source && !eq(ctx.customer && ctx.customer.source, c.source)) return false;
+            if (c.category && !eq(ctx.customer && ctx.customer.category_code, c.category)) return false;
+            return true;
+        case 'deal_created':
+            if (c.stage && !eq(ctx.deal && ctx.deal.stage, c.stage)) return false;
+            if (c.min_value != null && c.min_value !== '' && Number(ctx.deal && ctx.deal.value || 0) < Number(c.min_value)) return false;
+            return true;
+        case 'deal_stage':
+            if (c.to_stage && !eq(ctx.to_stage, c.to_stage)) return false;
+            if (c.min_value != null && c.min_value !== '' && Number(ctx.deal && ctx.deal.value || 0) < Number(c.min_value)) return false;
+            return true;
+        case 'ticket_created':
+            if (c.priority && !eq(ctx.ticket && ctx.ticket.priority, c.priority)) return false;
+            if (c.source && !eq(ctx.ticket && ctx.ticket.source, c.source)) return false;
+            return true;
+        case 'ticket_sla_risk':
+        case 'ticket_sla_breached':
+            if (c.priority && !eq(ctx.ticket && ctx.ticket.priority, c.priority)) return false;
+            if (c.leg && c.leg !== 'any' && !eq(ctx.leg, c.leg)) return false;
+            return true;
+        case 'lead_sla_breached':
+            if (c.min_breaches != null && c.min_breaches !== '' && Number(ctx.breaches || 0) < Number(c.min_breaches)) return false;
+            return true;
+        case 'call_logged':
+            if (c.disposition && !eq(ctx.disposition, c.disposition)) return false;
+            if (c.direction && !eq(ctx.direction, c.direction)) return false;
+            return true;
+        case 'task_overdue':
+            if (c.priority && !eq(ctx.task && ctx.task.priority, c.priority)) return false;
+            return true;
+        default:
+            return false;
+    }
+}
+
+function broadcastCrmRuleNotify(rule, ctx, message) {
+    if (!adminSessions || !adminSessions.size) return;
+    const msg = JSON.stringify({
+        type: 'crm_rule_notify', rule: rule.name,
+        message: message || '', customer_id: ctx.customer_id || null,
+        time: now(),
+    });
+    for (const entry of adminSessions) {
+        if (!entry.ws || entry.ws.readyState !== 1) continue;
+        if (entry.isAdmin || entry.role === 'admin' || entry.is_supervisor) {
+            try { entry.ws.send(msg); } catch (e) {}
+        }
+    }
+}
+
+async function crmRuleAction(rule, act, ctx) {
+    const cp = crmdb.pool;
+    if (act.type === 'assign_owner') {
+        const agentId = parseInt(act.agent_id, 10);
+        if (!agentId) return;
+        if (ctx.ticket && ctx.ticket.id) {
+            await cp.execute('UPDATE crm_tickets SET assigned_agent_id = ? WHERE id = ?', [agentId, ctx.ticket.id]);
+            await cp.execute(
+                'INSERT INTO crm_ticket_logs (ticket_id, action_type, from_agent_id, to_agent_id, old_status, new_status, note) VALUES (?,?,?,?,?,?,?)',
+                [ctx.ticket.id, 'rule', null, agentId, null, null, 'Assigned by rule "' + rule.name + '"']);
+            await crmNotifyTicketAssigned(ctx.ticket.id, agentId, { action: 'rule' });
+        } else if (ctx.customer_id) {
+            await crmdb.assignOwner(ctx.customer_id, agentId, 'rule · ' + rule.name, null, false);
+        }
+    } else if (act.type === 'create_task') {
+        if (!ctx.customer_id) return;
+        let assignee = null;
+        if (act.assign === 'agent') assignee = parseInt(act.agent_id, 10) || null;
+        else if (act.assign === 'owner') {
+            if (ctx.ticket && ctx.ticket.assigned_agent_id) assignee = ctx.ticket.assigned_agent_id;
+            else {
+                const [rows] = await cp.execute('SELECT assigned_agent_id FROM crm_customers WHERE id = ?', [ctx.customer_id]);
+                assignee = rows.length ? rows[0].assigned_agent_id : null;
+            }
+        }
+        const dueHours = Number(act.due_hours) || 0;
+        await cp.execute(
+            'INSERT INTO crm_tasks (customer_id, ticket_id, title, assigned_agent_id, priority, due_at) VALUES (?, ?, ?, ?, ?, '
+            + (dueHours > 0 ? 'DATE_ADD(NOW(), INTERVAL ? HOUR)' : 'NULL') + ')',
+            dueHours > 0
+                ? [ctx.customer_id, (ctx.ticket && ctx.ticket.id) || null, String(act.title || 'Follow up'), assignee, act.priority || 'Normal', dueHours]
+                : [ctx.customer_id, (ctx.ticket && ctx.ticket.id) || null, String(act.title || 'Follow up'), assignee, act.priority || 'Normal']);
+    } else if (act.type === 'create_ticket') {
+        if (!ctx.customer_id) return;
+        const priority = ['Low', 'Medium', 'High', 'Urgent'].indexOf(String(act.priority)) !== -1 ? String(act.priority) : 'Medium';
+        const agentId = parseInt(act.agent_id, 10) || null;
+        const [r] = await cp.execute(
+            'INSERT INTO crm_tickets (customer_id, subject, category, priority, status, created_by_agent_id, assigned_agent_id, description) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)',
+            [ctx.customer_id, String(act.subject || 'Follow up'), 'General', priority, 'Open', agentId, 'Created by rule "' + rule.name + '"']);
+        const ticketNumber = 'TCK-' + (1000 + r.insertId);
+        await cp.execute('UPDATE crm_tickets SET ticket_number = ?, source = ? WHERE id = ?', [ticketNumber, 'rule', r.insertId]);
+        await cp.execute(
+            'INSERT INTO crm_ticket_logs (ticket_id, action_type, from_agent_id, to_agent_id, old_status, new_status, note) VALUES (?,?,?,?,?,?,?)',
+            [r.insertId, 'created', null, agentId, null, 'Open', 'Created by rule "' + rule.name + '"']);
+        if (agentId) await crmNotifyTicketAssigned(r.insertId, agentId, { action: 'rule' });
+    } else if (act.type === 'set_ticket_priority') {
+        if (!ctx.ticket || !ctx.ticket.id) return;
+        const priority = ['Low', 'Medium', 'High', 'Urgent'].indexOf(String(act.priority)) !== -1 ? String(act.priority) : null;
+        if (!priority) return;
+        await cp.execute('UPDATE crm_tickets SET priority = ? WHERE id = ?', [priority, ctx.ticket.id]);
+        await cp.execute(
+            'INSERT INTO crm_ticket_logs (ticket_id, action_type, from_agent_id, to_agent_id, old_status, new_status, note) VALUES (?,?,?,?,?,?,?)',
+            [ctx.ticket.id, 'rule', null, null, null, null, 'Priority set to ' + priority + ' by rule "' + rule.name + '"']);
+    } else if (act.type === 'add_tag') {
+        if (!ctx.customer_id || !act.tag) return;
+        const tagName = String(act.tag).trim().slice(0, 64);
+        if (!tagName) return;
+        await cp.execute('INSERT IGNORE INTO crm_tags (name) VALUES (?)', [tagName]);
+        const [trows] = await cp.execute('SELECT id FROM crm_tags WHERE name = ? LIMIT 1', [tagName]);
+        if (trows.length) {
+            await cp.execute('INSERT IGNORE INTO crm_customer_tags (customer_id, tag_id) VALUES (?, ?)', [ctx.customer_id, trows[0].id]);
+        }
+    } else if (act.type === 'notify_supervisor') {
+        broadcastCrmRuleNotify(rule, ctx, String(act.message || ''));
+    } else if (act.type === 'move_deal_stage') {
+        if (!ctx.deal || !ctx.deal.id) return;
+        const stage = ['New', 'Qualified', 'Proposal', 'Negotiation', 'Won', 'Lost'].indexOf(String(act.stage)) !== -1 ? String(act.stage) : null;
+        if (!stage) return;
+        const closed = (stage === 'Won' || stage === 'Lost') ? ', closed_at = NOW()' : ', closed_at = NULL';
+        await cp.execute('UPDATE crm_deals SET stage = ?' + closed + ' WHERE id = ?', [stage, ctx.deal.id]);
+        await crmdb.timeline({
+            customer_id: ctx.customer_id, kind: 'deal',
+            title: 'Deal moved by rule · ' + rule.name, detail: '→ ' + stage,
+            ref_type: 'deal', ref_id: ctx.deal.id,
+        });
+    }
+}
+
+async function runCrmRules(trigger, ctx, firedKey) {
+    try {
+        const rules = (await crmActiveRules()).filter(r => r.trigger_type === trigger);
+        for (const rule of rules) {
+            if (!crmRuleMatch(rule, ctx)) continue;
+            const [ins] = await crmdb.pool.execute(
+                'INSERT IGNORE INTO crm_rule_runs (rule_id, entity_type, entity_id, fired_key) VALUES (?, ?, ?, ?)',
+                [rule.id, ctx.entity_type || '', ctx.entity_id || 0, String(firedKey || '')]);
+            if (!ins.affectedRows) continue; // already fired for this entity+key
+            for (const act of rule.actions) {
+                if (CRM_RULE_ACTIONS.indexOf(act.type) === -1) continue;
+                await crmRuleAction(rule, act, ctx).catch(e => console.warn('crm rule action: ' + e.message));
+            }
+            if (ctx.customer_id) {
+                await crmdb.timeline({
+                    customer_id: ctx.customer_id, kind: 'system',
+                    title: 'Rule fired · ' + rule.name,
+                });
+            }
+        }
+    } catch (e) { console.warn('crm rules: ' + e.message); }
+}
+
+app.get('/api/crm/rules', async (req, res) => {
+    try {
+        const [rows] = await crmdb.pool.execute(
+            'SELECT id, name, trigger_type, conditions, actions, is_active, created_at FROM crm_rules ORDER BY id');
+        res.json({
+            ok: true,
+            rules: rows.map(r => {
+                let conditions = {};
+                let actions = [];
+                try { conditions = JSON.parse(r.conditions || '{}') || {}; } catch (e) {}
+                try { actions = JSON.parse(r.actions || '[]') || []; } catch (e) {}
+                return { id: r.id, name: r.name, trigger_type: r.trigger_type, conditions, actions, is_active: !!r.is_active, created_at: r.created_at };
+            }),
+        });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+function crmRulePayload(b) {
+    const name = String((b && b.name) || '').trim().slice(0, 120);
+    const trigger = String((b && b.trigger_type) || '');
+    if (!name) return { error: 'name is required' };
+    if (CRM_RULE_TRIGGERS.indexOf(trigger) === -1) return { error: 'unknown trigger' };
+    const actions = Array.isArray(b.actions) ? b.actions.filter(a => a && CRM_RULE_ACTIONS.indexOf(a.type) !== -1).slice(0, 5) : [];
+    if (!actions.length) return { error: 'at least one action is required' };
+    const conditions = (b.conditions && typeof b.conditions === 'object' && !Array.isArray(b.conditions)) ? b.conditions : {};
+    return { name, trigger, conditions, actions };
+}
+
+app.post('/api/crm/rules', async (req, res) => {
+    try {
+        if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
+        const p = crmRulePayload(req.body || {});
+        if (p.error) return res.status(400).json({ error: p.error });
+        const [r] = await crmdb.pool.execute(
+            'INSERT INTO crm_rules (name, trigger_type, conditions, actions, is_active, created_by_agent_id) VALUES (?, ?, ?, ?, ?, ?)',
+            [p.name, p.trigger, JSON.stringify(p.conditions), JSON.stringify(p.actions),
+             (req.body && req.body.is_active === false) ? 0 : 1,
+             (req.crmAuth && req.crmAuth.agent_id) || null]);
+        crmInvalidateRulesCache();
+        res.status(201).json({ ok: true, id: r.insertId });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.put('/api/crm/rules/:id', async (req, res) => {
+    try {
+        if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
+        const b = req.body || {};
+        if (b.is_active !== undefined && b.name === undefined) {
+            await crmdb.pool.execute('UPDATE crm_rules SET is_active = ? WHERE id = ?', [b.is_active ? 1 : 0, id]);
+            crmInvalidateRulesCache();
+            return res.json({ ok: true });
+        }
+        const p = crmRulePayload(b);
+        if (p.error) return res.status(400).json({ error: p.error });
+        await crmdb.pool.execute(
+            'UPDATE crm_rules SET name = ?, trigger_type = ?, conditions = ?, actions = ?, is_active = ? WHERE id = ?',
+            [p.name, p.trigger, JSON.stringify(p.conditions), JSON.stringify(p.actions), b.is_active === false ? 0 : 1, id]);
+        crmInvalidateRulesCache();
+        res.json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.delete('/api/crm/rules/:id', async (req, res) => {
+    try {
+        if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
+        await crmdb.pool.execute('DELETE FROM crm_rules WHERE id = ?', [id]);
+        crmInvalidateRulesCache();
+        res.json({ ok: true });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -1834,6 +2104,10 @@ app.post('/api/crm/tickets', async (req, res) => {
             actor_agent_id: createdBy || null,
         });
         await crmdb.markFirstContact(customerId);
+        await runCrmRules('ticket_created', {
+            entity_type: 'ticket', entity_id: r.insertId, customer_id: customerId,
+            ticket: { id: r.insertId, priority: priority, source: b.source || null, assigned_agent_id: assigned },
+        }, 'ticket_created:' + r.insertId);
         const [rows] = await crmdb.pool.execute('SELECT t.*, c.full_name AS customer_name, c.primary_phone AS customer_phone, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id LEFT JOIN asterisk.cc_agents a ON a.id=t.assigned_agent_id WHERE t.id=? LIMIT 1', [r.insertId]);
         res.status(201).json({ ok:true, id:r.insertId, ticket_number: ticketNumber, ticket: rows[0] || null });
     } catch (e) { res.status(500).json({ error: e.message }); }
@@ -2460,6 +2734,10 @@ app.post('/api/crm/deals', async (req, res) => {
              (stage === 'Won' || stage === 'Lost') ? new Date() : null]);
         await crmdb.timeline({ customer_id: customerId, kind: 'deal', title: 'Deal created · ' + title, detail: stage + ' · ' + value, ref_type: 'deal', ref_id: r.insertId, actor_agent_id: by });
         await crmdb.markFirstContact(customerId);
+        await runCrmRules('deal_created', {
+            entity_type: 'deal', entity_id: r.insertId, customer_id: customerId,
+            deal: { id: r.insertId, stage: stage, value: value },
+        }, 'deal_created:' + r.insertId);
         res.status(201).json({ ok: true, id: r.insertId });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -2489,6 +2767,10 @@ app.patch('/api/crm/deals/:id', async (req, res) => {
         if (stageChange) {
             const by = (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null;
             await crmdb.timeline({ customer_id: cur[0].customer_id, kind: 'deal', title: 'Deal moved · ' + cur[0].title, detail: stageChange.from + ' → ' + stageChange.to, ref_type: 'deal', ref_id: id, actor_agent_id: by });
+            await runCrmRules('deal_stage', {
+                entity_type: 'deal', entity_id: id, customer_id: cur[0].customer_id,
+                deal: { id: id, stage: stageChange.to, value: cur[0].value }, to_stage: stageChange.to,
+            }, 'stage:' + id + ':' + stageChange.to + ':' + Date.now());
         }
         res.json({ ok: true });
     } catch (e) { res.status(500).json({ error: e.message }); }
@@ -5426,6 +5708,18 @@ async function crmSlaSweep() {
         for (const t of rows) {
             const sla = crmdb.slaStateFor(t, policies, nowMs);
             if (!sla) continue;
+            if (sla.response.state === 'risk') {
+                await runCrmRules('ticket_sla_risk', {
+                    entity_type: 'ticket', entity_id: t.id, customer_id: t.customer_id,
+                    ticket: { id: t.id, priority: t.priority, assigned_agent_id: t.assigned_agent_id }, leg: 'response',
+                }, 'risk:response:' + t.id);
+            }
+            if (sla.resolve.state === 'risk') {
+                await runCrmRules('ticket_sla_risk', {
+                    entity_type: 'ticket', entity_id: t.id, customer_id: t.customer_id,
+                    ticket: { id: t.id, priority: t.priority, assigned_agent_id: t.assigned_agent_id }, leg: 'resolve',
+                }, 'risk:resolve:' + t.id);
+            }
             if (sla.response.state === 'breached' && !t.sla_response_breached) {
                 await crmdb.pool.execute('UPDATE crm_tickets SET sla_response_breached = 1 WHERE id = ?', [t.id]);
                 broadcastCrmSlaBreach(t, 'response');
@@ -5434,6 +5728,10 @@ async function crmSlaSweep() {
                     title: 'SLA breached · first response · ' + (t.ticket_number || ('#' + t.id)),
                     ref_type: 'ticket', ref_id: t.id,
                 });
+                await runCrmRules('ticket_sla_breached', {
+                    entity_type: 'ticket', entity_id: t.id, customer_id: t.customer_id,
+                    ticket: { id: t.id, priority: t.priority, assigned_agent_id: t.assigned_agent_id }, leg: 'response',
+                }, 'breach:response:' + t.id);
             }
             if (sla.resolve.state === 'breached' && !t.sla_resolve_breached) {
                 await crmdb.pool.execute('UPDATE crm_tickets SET sla_resolve_breached = 1 WHERE id = ?', [t.id]);
@@ -5443,6 +5741,10 @@ async function crmSlaSweep() {
                     title: 'SLA breached · resolution · ' + (t.ticket_number || ('#' + t.id)),
                     ref_type: 'ticket', ref_id: t.id,
                 });
+                await runCrmRules('ticket_sla_breached', {
+                    entity_type: 'ticket', entity_id: t.id, customer_id: t.customer_id,
+                    ticket: { id: t.id, priority: t.priority, assigned_agent_id: t.assigned_agent_id }, leg: 'resolve',
+                }, 'breach:resolve:' + t.id);
             }
         }
     } catch (e) {
@@ -5451,7 +5753,25 @@ async function crmSlaSweep() {
         crmSlaSweepBusy = false;
     }
 }
-setInterval(() => { crmSlaSweep().catch(() => {}); crmLeadSweep().catch(() => {}); }, 60000);
+setInterval(() => { crmSlaSweep().catch(() => {}); crmLeadSweep().catch(() => {}); crmTaskOverdueSweep().catch(() => {}); }, 60000);
+
+// Automation sweep trigger: open tasks past their due time fire once
+// per (task, due_at) — moving the due date re-arms them.
+async function crmTaskOverdueSweep() {
+    try {
+        const [rows] = await crmdb.pool.execute(
+            "SELECT id, customer_id, ticket_id, title, priority, due_at, assigned_agent_id FROM crm_tasks "
+            + "WHERE status = 'Open' AND due_at IS NOT NULL AND due_at < NOW() ORDER BY due_at ASC LIMIT 100");
+        for (const t of rows) {
+            if (!t.customer_id) continue;
+            await runCrmRules('task_overdue', {
+                entity_type: 'task', entity_id: t.id, customer_id: t.customer_id,
+                ticket: t.ticket_id ? { id: t.ticket_id, assigned_agent_id: t.assigned_agent_id } : null,
+                task: t,
+            }, 'overdue:' + t.id + ':' + String(t.due_at));
+        }
+    } catch (e) { console.warn('crm task overdue sweep: ' + e.message); }
+}
 
 // Ownership: the first-contact sweep. A lead whose owner has not made
 // first contact inside the configured window breaches: supervisors and
@@ -5509,6 +5829,9 @@ async function crmLeadSweep() {
                 });
             }
             broadcastCrmLeadBreach(c, breaches, reassignedTo);
+            await runCrmRules('lead_sla_breached', {
+                entity_type: 'customer', entity_id: c.id, customer_id: c.id, breaches,
+            }, 'lead_breach:' + c.id + ':' + breaches);
         }
     } catch (e) {
         console.warn('crm lead sweep: ' + e.message);

@@ -292,6 +292,26 @@ const TABLES = [
     + 'deals_created INT DEFAULT 0, '
     + 'PRIMARY KEY (agent_id, ym)'
     + ')',
+    'CREATE TABLE IF NOT EXISTS crm_rules ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'name VARCHAR(120) NOT NULL, '
+    + 'trigger_type VARCHAR(32) NOT NULL, '
+    + 'conditions TEXT NULL, '
+    + 'actions TEXT NULL, '
+    + 'is_active TINYINT(1) DEFAULT 1, '
+    + 'created_by_agent_id INT NULL, '
+    + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP, '
+    + 'INDEX idx_rules_trigger (trigger_type, is_active)'
+    + ')',
+    'CREATE TABLE IF NOT EXISTS crm_rule_runs ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'rule_id INT NOT NULL, '
+    + 'entity_type VARCHAR(24) NOT NULL, '
+    + 'entity_id INT NOT NULL, '
+    + 'fired_key VARCHAR(120) NOT NULL, '
+    + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP, '
+    + 'UNIQUE KEY uq_rule_run (rule_id, entity_type, entity_id, fired_key)'
+    + ')',
 ];
 
 async function ensureSchema() {
