@@ -574,6 +574,7 @@
           <div class="d-flex flex-wrap gap-2 mb-2 align-items-center">
             <button class="crm-filter-pill active" id="crm-owner-all" type="button">All Customers</button>
             <button class="crm-filter-pill agent-only" id="crm-owner-mine" type="button">My Customers</button>
+            <button class="crm-filter-pill" id="crm-owner-pool" type="button">Lead pool</button>
             <select class="form-select form-select-sm" id="crm-category-filter" style="width:auto;min-width:150px"><option value="">All Categories</option></select>
           </div>
           <input type="search" class="form-control" id="crm-search" placeholder="Search by name, phone, company...">
@@ -756,6 +757,57 @@
         <div class="border-top mt-3 pt-2 d-flex justify-content-between align-items-center">
           <span class="small text-muted">Call and sales reporting lives in Reports / Report Builder.</span>
           <button class="btn btn-sm btn-outline-primary" onclick="showView('report-builder')">Open Report Builder</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="view" id="view-crm-settings">
+    <div class="card mb-2">
+      <div class="card-header"><strong>CRM Settings</strong></div>
+      <div class="card-body">
+        <div class="row g-3">
+          <div class="col-md-6">
+            <label class="form-label fw-semibold">Lead distribution strategy</label>
+            <select class="form-select" id="crm-set-strategy">
+              <option value="least_loaded">Least loaded — fewest open tickets + tasks + deals</option>
+              <option value="round_robin">Round robin — one by one in turn</option>
+              <option value="top_kpi">Top KPI — highest score (last 30 days)</option>
+              <option value="manual">Manual — new leads wait in the lead pool</option>
+            </select>
+            <div class="form-text">Applies when a customer is created with no owner, when the pool is distributed, and after a first-contact SLA breach.</div>
+          </div>
+          <div class="col-md-6">
+            <label class="form-label fw-semibold">First-contact SLA</label>
+            <div class="d-flex gap-2 align-items-center flex-wrap">
+              <div class="form-check form-switch">
+                <input class="form-check-input" type="checkbox" id="crm-set-sla-enabled">
+                <label class="form-check-label" for="crm-set-sla-enabled">Enabled</label>
+              </div>
+              <input type="number" class="form-control" id="crm-set-sla-minutes" min="5" max="10080" step="5" style="max-width:130px">
+              <span class="text-muted">minutes to first contact</span>
+            </div>
+            <div class="form-text">The owner gets a “First contact” task with this deadline. On breach: supervisors are told and the lead moves to the next agent (first breach only).</div>
+          </div>
+          <div class="col-md-6">
+            <label class="form-label fw-semibold">Owner-first routing window</label>
+            <div class="d-flex gap-2 align-items-center">
+              <input type="number" class="form-control" id="crm-set-ring-seconds" min="5" max="120" step="5" style="max-width:130px">
+              <span class="text-muted">seconds a new WhatsApp chat waits for the owner before the queue</span>
+            </div>
+          </div>
+          <div class="col-md-6">
+            <label class="form-label fw-semibold">Lead pool</label>
+            <div class="d-flex gap-2 align-items-center">
+              <span class="badge bg-secondary" id="crm-set-pool-count">…</span>
+              <button type="button" class="btn btn-sm btn-outline-primary" id="crm-set-distribute-btn" onclick="crmDistributePool()">Distribute pool now</button>
+            </div>
+            <div class="form-text">Customers with no owner. You can also assign them one by one from Customers → Lead pool.</div>
+          </div>
+        </div>
+        <div class="mt-3 d-flex gap-2 align-items-center">
+          <button type="button" class="btn btn-primary" onclick="saveCrmSettings()">Save settings</button>
+          <span class="small text-muted" id="crm-set-msg"></span>
         </div>
       </div>
     </div>
@@ -1084,6 +1136,7 @@ function showView(name) {
     if (name === 'crm-ticket' && crmWsTicketId) { loadTicketWorkspace(); }
     if (name === 'crm-companies') { loadCrmCompanies(); }
     if (name === 'crm-my-tasks') { initTasksPage(); }
+    if (name === 'crm-settings') { initCrmSettings(); applyCrmDeepLinkLayout(); }
     if (name === 'crm-sales') { initDealsBoard(); }
     if (name === 'crm-sales') { applyCrmDeepLinkLayout(); }
     if (name === 'crm-reports') { applyCrmDeepLinkLayout(); initTicketReport(); }
@@ -2555,6 +2608,7 @@ function openSocket() {
       if (msg.event === 'supervisor_update') { if (authMode !== 'agent') applyState(msg.agents||[], msg.queues, msg.kpis); }
       else if (msg.type === 'crm_ticket_assigned') handleCrmTicketAssigned(msg);
       else if (msg.type === 'crm_sla_breach') handleCrmSlaBreach(msg);
+      else if (msg.type === 'crm_lead_breach') handleCrmLeadBreach(msg);
     };
     socket.onclose = function () { wsConnected = false; socket = null; if (!token() && !issabelSso) { setStatus('unauthorized','text-danger'); return; } scheduleReconnect(); };
     socket.onerror = function () { /* close handler handles retry/status */ };
@@ -3149,11 +3203,18 @@ function renderCrmCustomerList() {
       const active = String(c.id) === String(crmSelectedId) ? ' active' : '';
       const cat = c.category_code || c.tag || 'Normal';
       const owner = c.assigned_agent_name ? (' · ' + escapeHtml(c.assigned_agent_name)) : '';
-      return '<button type="button" class="list-group-item list-group-item-action crm-item'+active+'" onclick="selectCrmCustomer('+c.id+')">'
-        + '<div class="d-flex justify-content-between align-items-start gap-2"><div><div class="crm-name">'+escapeHtml(c.full_name||'')+'</div>'
+      const head = '<div class="d-flex justify-content-between align-items-start gap-2"><div><div class="crm-name">'+escapeHtml(c.full_name||'')+'</div>'
         + '<div class="small text-muted mono">'+escapeHtml(c.primary_phone||'')+'</div>'
         + '<div class="small text-muted">'+escapeHtml(c.company||'')+owner+'</div></div>'
-        + '<span class="badge '+crmTagClass(cat)+'">'+escapeHtml(crmCategoryLabel(cat))+'</span></div></button>';
+        + '<span class="badge '+crmTagClass(cat)+'">'+escapeHtml(crmCategoryLabel(cat))+'</span></div>';
+      if (crmOwnerFilter === 'unassigned') {
+        // Lead pool rows carry their own assign control.
+        const opts = (crmAgentsList || []).map(a => '<option value="' + a.id + '">' + escapeHtml(a.agent_name || a.username || ('#' + a.id)) + '</option>').join('');
+        return '<div class="list-group-item crm-item' + active + '"><div role="button" onclick="selectCrmCustomer(' + c.id + ')">' + head + '</div>'
+          + '<div class="d-flex gap-1 mt-2"><select class="form-select form-select-sm" id="crm-pool-agent-' + c.id + '"><option value="">Assign to…</option>' + opts + '</select>'
+          + '<button type="button" class="btn btn-sm btn-primary" onclick="crmPoolAssign(' + c.id + ', \'crm-pool-agent-' + c.id + '\')">Assign</button></div></div>';
+      }
+      return '<button type="button" class="list-group-item list-group-item-action crm-item'+active+'" onclick="selectCrmCustomer('+c.id+')">' + head + '</button>';
     }).join('');
   }
   const info = el('crm-page-info');
@@ -3170,7 +3231,19 @@ function setCrmOwnerFilter(owner) {
   crmOwnerFilter = owner || 'all';
   if (el('crm-owner-all')) el('crm-owner-all').classList.toggle('active', crmOwnerFilter === 'all');
   if (el('crm-owner-mine')) el('crm-owner-mine').classList.toggle('active', crmOwnerFilter === 'mine');
+  if (el('crm-owner-pool')) el('crm-owner-pool').classList.toggle('active', crmOwnerFilter === 'unassigned');
   crmPage = 1; loadCrmCustomers();
+}
+
+async function crmPoolAssign(customerId, selectId) {
+  const sel = el(selectId);
+  const agentId = sel ? parseInt(sel.value, 10) : NaN;
+  if (!Number.isFinite(agentId) || !agentId) { showCrmToast('Pick an agent first', 'danger'); return; }
+  try {
+    await apiJson('/api/crm/customers/' + customerId, { method: 'PUT', body: JSON.stringify({ assigned_agent_id: agentId }) });
+    showCrmToast('Lead assigned', 'success');
+    loadCrmCustomers();
+  } catch (e) { showCrmToast(e.message || 'Assign failed', 'danger'); }
 }
 
 function setCrmSubtab(tab) {
@@ -4774,6 +4847,45 @@ async function crmQSaveSla() {
   if (r && r.ok) { showCrmToast('SLA targets saved', r.saved + ' policy(ies) updated.'); loadTicketsQueue(); }
   else showCrmToast('SLA save failed', (r && r.error) || 'Unknown error');
 }
+function handleCrmLeadBreach(msg) {
+  const c = (msg && msg.customer) || {};
+  showCrmToast('First-contact SLA breached', (c.full_name || 'Lead') + (msg.reassigned_to ? (' · moved to ' + msg.reassigned_to) : ' · still no first contact'));
+}
+
+async function initCrmSettings() {
+  try {
+    const data = await apiJson('/api/crm/settings');
+    const s = (data && data.settings) || {};
+    if (el('crm-set-strategy')) el('crm-set-strategy').value = s.distribution_strategy || 'least_loaded';
+    if (el('crm-set-sla-enabled')) el('crm-set-sla-enabled').checked = !!s.first_contact_sla_enabled;
+    if (el('crm-set-sla-minutes')) el('crm-set-sla-minutes').value = s.first_contact_sla_minutes || 120;
+    if (el('crm-set-ring-seconds')) el('crm-set-ring-seconds').value = s.owner_ring_seconds || 20;
+    if (el('crm-set-pool-count')) el('crm-set-pool-count').textContent = (data && data.pool_count != null) ? (data.pool_count + ' waiting') : '—';
+  } catch (e) { showCrmToast(e.message || 'Settings load failed', 'danger'); }
+}
+
+async function saveCrmSettings() {
+  try {
+    await apiJson('/api/crm/settings', { method: 'PUT', body: JSON.stringify({
+      distribution_strategy: el('crm-set-strategy') ? el('crm-set-strategy').value : 'least_loaded',
+      first_contact_sla_enabled: el('crm-set-sla-enabled') ? el('crm-set-sla-enabled').checked : true,
+      first_contact_sla_minutes: Number(el('crm-set-sla-minutes') ? el('crm-set-sla-minutes').value : 120),
+      owner_ring_seconds: Number(el('crm-set-ring-seconds') ? el('crm-set-ring-seconds').value : 20),
+    }) });
+    if (el('crm-set-msg')) el('crm-set-msg').textContent = 'Saved ' + new Date().toLocaleTimeString();
+    showCrmToast('CRM settings saved', 'success');
+    initCrmSettings();
+  } catch (e) { showCrmToast(e.message || 'Save failed', 'danger'); }
+}
+
+async function crmDistributePool() {
+  try {
+    const data = await apiJson('/api/crm/customers/distribute-pool', { method: 'POST', body: JSON.stringify({}) });
+    showCrmToast('Pool distributed', (data.assigned || 0) + ' assigned' + (data.remaining ? (' · ' + data.remaining + ' left') : ''), 'success');
+    initCrmSettings();
+  } catch (e) { showCrmToast(e.message || 'Distribute failed', 'danger'); }
+}
+
 function handleCrmSlaBreach(msg) {
   const t = (msg && msg.ticket) || {};
   showCrmToast('SLA breached', (t.ticket_number || 'Ticket') + ' · ' + (msg.breach === 'resolve' ? 'resolution' : 'first response') + ' · ' + (t.subject || '') + (t.customer_name ? (' · ' + t.customer_name) : ''));
@@ -4850,6 +4962,7 @@ function initCrmUiHandlers() {
   if (el('crm-simulate-btn')) el('crm-simulate-btn').addEventListener('click', simulateCrmPop);
   if (el('crm-owner-all')) el('crm-owner-all').addEventListener('click', function(){ setCrmOwnerFilter('all'); });
   if (el('crm-owner-mine')) el('crm-owner-mine').addEventListener('click', function(){ setCrmOwnerFilter('mine'); });
+  if (el('crm-owner-pool')) el('crm-owner-pool').addEventListener('click', function(){ setCrmOwnerFilter('unassigned'); });
   if (el('crm-category-filter')) el('crm-category-filter').addEventListener('change', function(){ crmCategoryFilter = el('crm-category-filter').value || ''; crmPage = 1; loadCrmCustomers(); });
   if (el('crm-create-ticket-btn')) el('crm-create-ticket-btn').addEventListener('click', createCrmTicket);
   if (el('crm-transfer-confirm')) el('crm-transfer-confirm').addEventListener('click', confirmCrmTransfer);

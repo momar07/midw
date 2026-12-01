@@ -984,6 +984,21 @@ app.post('/api/crm/customers', async (req, res) => {
             customer_id: r.insertId, kind: 'system', title: 'Customer created',
             actor_agent_id: (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null,
         });
+        // Ownership: a chosen assignee is stamped as the owner; with no
+        // assignee the configured distribution strategy picks one (or
+        // the lead waits in the supervisor pool when strategy=manual).
+        try {
+            const actorId = (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null;
+            if (assigned) {
+                await crmdb.assignOwner(r.insertId, assigned, 'manual', actorId, false);
+            } else {
+                const cset = await crmdb.getSettings();
+                if (cset.distribution_strategy !== 'manual') {
+                    const picked = await crmdb.pickDistAgent(cset.distribution_strategy, null);
+                    if (picked) await crmdb.assignOwner(r.insertId, picked, 'auto · ' + cset.distribution_strategy, actorId, false);
+                }
+            }
+        } catch (e) { console.warn('crm distribution on create: ' + e.message); }
         const [rows] = await crmdb.pool.execute(
             'SELECT c.*, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext FROM crm_customers c LEFT JOIN asterisk.cc_agents a ON a.id=c.assigned_agent_id WHERE c.id = ?', [r.insertId]
         );
@@ -1031,9 +1046,23 @@ app.put('/api/crm/customers/:id', async (req, res) => {
         }
         if (b.custom_fields !== undefined) { const cf = parseCustomFields(b.custom_fields); fields.push('custom_fields = ?'); vals.push(cf ? JSON.stringify(cf) : null); }
         if (!fields.length) return res.status(400).json({ error: 'no fields' });
+        let prevOwner = null;
+        if (b.assigned_agent_id !== undefined) {
+            const [cur] = await crmdb.pool.execute('SELECT assigned_agent_id FROM crm_customers WHERE id = ?', [id]);
+            prevOwner = cur.length ? cur[0].assigned_agent_id : null;
+        }
         vals.push(id);
         const [r] = await crmdb.pool.execute('UPDATE crm_customers SET ' + fields.join(', ') + ' WHERE id = ?', vals);
         if (!r.affectedRows) return res.status(404).json({ error: 'not found' });
+        if (b.assigned_agent_id !== undefined) {
+            const newAssigned = (b.assigned_agent_id === null || b.assigned_agent_id === '' || b.assigned_agent_id === 0 || b.assigned_agent_id === '0') ? null : (parseInt(b.assigned_agent_id, 10) || null);
+            if (newAssigned && newAssigned !== prevOwner) {
+                try {
+                    await crmdb.assignOwner(id, newAssigned, 'manual',
+                        (req.crmAuth && req.crmAuth.agent_id) || null, false);
+                } catch (e) { console.warn('crm assignOwner on update: ' + e.message); }
+            }
+        }
         const [rows] = await crmdb.pool.execute('SELECT c.*, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext FROM crm_customers c LEFT JOIN asterisk.cc_agents a ON a.id=c.assigned_agent_id WHERE c.id = ?', [id]);
         res.json({ ok: true, customer: rows[0] || null });
     } catch (e) {
@@ -1066,6 +1095,7 @@ app.post('/api/crm/interactions', async (req, res) => {
             ref_type: 'interaction', ref_id: r.insertId,
             actor_label: agentName || null,
         });
+        await crmdb.markFirstContact(customerId);
         res.status(201).json({ ok: true, id: r.insertId });
     } catch (e) {
         res.status(500).json({ error: e.message });
@@ -1348,6 +1378,95 @@ app.put('/api/crm/sla-policies', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// CRM settings (Phase 2): distribution strategy, first-contact SLA and
+// the owner ring window — the owner's Settings page in the sidebar.
+app.get('/api/crm/settings', async (req, res) => {
+    try {
+        const settings = await crmdb.getSettings();
+        const [poolRows] = await crmdb.pool.execute(
+            'SELECT COUNT(*) AS c FROM crm_customers WHERE assigned_agent_id IS NULL');
+        res.json({ ok: true, settings, pool_count: poolRows.length ? poolRows[0].c : 0 });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.put('/api/crm/settings', async (req, res) => {
+    try {
+        if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
+        const b = req.body || {};
+        if (b.distribution_strategy !== undefined) {
+            const s = String(b.distribution_strategy);
+            if (['least_loaded', 'round_robin', 'top_kpi', 'manual'].indexOf(s) === -1) {
+                return res.status(400).json({ error: 'unknown strategy' });
+            }
+            await crmdb.setSetting('distribution_strategy', s);
+        }
+        if (b.first_contact_sla_enabled !== undefined) {
+            await crmdb.setSetting('first_contact_sla_enabled', b.first_contact_sla_enabled ? 1 : 0);
+        }
+        if (b.first_contact_sla_minutes !== undefined) {
+            const m = parseInt(b.first_contact_sla_minutes, 10);
+            if (!Number.isFinite(m) || m < 5 || m > 10080) return res.status(400).json({ error: 'sla minutes out of range' });
+            await crmdb.setSetting('first_contact_sla_minutes', m);
+        }
+        if (b.owner_ring_seconds !== undefined) {
+            const s = parseInt(b.owner_ring_seconds, 10);
+            if (!Number.isFinite(s) || s < 5 || s > 120) return res.status(400).json({ error: 'ring seconds out of range' });
+            await crmdb.setSetting('owner_ring_seconds', s);
+        }
+        res.json({ ok: true, settings: await crmdb.getSettings() });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Run the configured strategy over every unowned customer (the pool).
+app.post('/api/crm/customers/distribute-pool', async (req, res) => {
+    try {
+        if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
+        const settings = await crmdb.getSettings();
+        if (settings.distribution_strategy === 'manual') {
+            return res.status(400).json({ error: 'strategy is Manual — assign from the pool instead' });
+        }
+        const [rows] = await crmdb.pool.execute(
+            'SELECT id FROM crm_customers WHERE assigned_agent_id IS NULL ORDER BY created_at ASC LIMIT 500');
+        let assignedCount = 0;
+        for (const row of rows) {
+            const picked = await crmdb.pickDistAgent(settings.distribution_strategy, null);
+            if (!picked) break;
+            await crmdb.assignOwner(row.id, picked, 'pool · ' + settings.distribution_strategy,
+                (req.crmAuth && req.crmAuth.agent_id) || null, false);
+            assignedCount++;
+        }
+        res.json({ ok: true, assigned: assignedCount, remaining: rows.length - assignedCount });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Owner lookup for other modules (WhatsApp owner-first assignment).
+app.get('/internal/crm/owner-by-phone', async (req, res) => {
+    if (!config.adminToken) return res.status(404).json({ error: 'the admin hook is off' });
+    const header = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    if (header !== config.adminToken) return res.status(401).json({ error: 'unauthorized' });
+    try {
+        const norm = normalizePhone(String(req.query.phone || ''));
+        if (!norm) return res.status(400).json({ error: 'phone is required' });
+        const last10 = norm.slice(-10);
+        const [rows] = await crmdb.pool.execute(
+            'SELECT c.id AS customer_id, c.assigned_agent_id AS owner_agent_id, '
+            + 'a.issabel_user_id AS owner_issabel_user_id, COALESCE(a.agent_name, a.username) AS owner_name '
+            + 'FROM crm_customers c LEFT JOIN asterisk.cc_agents a ON a.id = c.assigned_agent_id '
+            + 'WHERE c.phone_normalized LIKE ? OR EXISTS (SELECT 1 FROM crm_customer_phones p WHERE p.customer_id = c.id AND p.phone_normalized LIKE ?) '
+            + 'LIMIT 1', ['%' + last10, '%' + last10]);
+        if (!rows.length) return res.json({ ok: true, found: false });
+        const r = rows[0];
+        const settings = await crmdb.getSettings();
+        res.json({
+            ok: true, found: true, customer_id: r.customer_id,
+            owner_agent_id: r.owner_agent_id || null,
+            owner_issabel_user_id: r.owner_issabel_user_id || null,
+            owner_name: r.owner_name || null,
+            owner_ring_seconds: settings.owner_ring_seconds,
+        });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // Ticketing T3: canned templates, the ticket workspace payload, comments.
 app.get('/api/crm/ticket-templates', async (req, res) => {
     try {
@@ -1548,6 +1667,7 @@ app.post('/api/crm/tickets', async (req, res) => {
             detail: desc || null, ref_type: 'ticket', ref_id: r.insertId,
             actor_agent_id: createdBy || null,
         });
+        await crmdb.markFirstContact(customerId);
         const [rows] = await crmdb.pool.execute('SELECT t.*, c.full_name AS customer_name, c.primary_phone AS customer_phone, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id LEFT JOIN asterisk.cc_agents a ON a.id=t.assigned_agent_id WHERE t.id=? LIMIT 1', [r.insertId]);
         res.status(201).json({ ok:true, id:r.insertId, ticket_number: ticketNumber, ticket: rows[0] || null });
     } catch (e) { res.status(500).json({ error: e.message }); }
@@ -2173,6 +2293,7 @@ app.post('/api/crm/deals', async (req, res) => {
              b.notes ? String(b.notes) : null, by,
              (stage === 'Won' || stage === 'Lost') ? new Date() : null]);
         await crmdb.timeline({ customer_id: customerId, kind: 'deal', title: 'Deal created · ' + title, detail: stage + ' · ' + value, ref_type: 'deal', ref_id: r.insertId, actor_agent_id: by });
+        await crmdb.markFirstContact(customerId);
         res.status(201).json({ ok: true, id: r.insertId });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -4024,6 +4145,7 @@ app.post('/internal/crm/tickets', async (req, res) => {
             title: 'WhatsApp escalation · Ticket ' + ticketNumber + ' created · ' + subject,
             detail: desc || null, ref_type: 'ticket', ref_id: r.insertId,
         });
+        await crmdb.markFirstContact(customerId);
         res.status(201).json({ ok: true, id: r.insertId, ticket_number: ticketNumber, customer_id: customerId, customer_created: customerCreated });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -5163,7 +5285,71 @@ async function crmSlaSweep() {
         crmSlaSweepBusy = false;
     }
 }
-setInterval(() => { crmSlaSweep().catch(() => {}); }, 60000);
+setInterval(() => { crmSlaSweep().catch(() => {}); crmLeadSweep().catch(() => {}); }, 60000);
+
+// Ownership: the first-contact sweep. A lead whose owner has not made
+// first contact inside the configured window breaches: supervisors and
+// the owner are told; the FIRST breach hands the lead to the next agent
+// per the strategy; later breaches only notify (the clock restarts each
+// time so nobody is spammed every minute).
+function broadcastCrmLeadBreach(cust, breaches, reassignedTo) {
+    if (!adminSessions || !adminSessions.size) return;
+    const msg = JSON.stringify({
+        type: 'crm_lead_breach',
+        customer: { id: cust.id, full_name: cust.full_name, owner_agent_id: cust.assigned_agent_id },
+        breaches, reassigned_to: reassignedTo || null,
+        time: now(),
+    });
+    for (const entry of adminSessions) {
+        if (!entry.ws || entry.ws.readyState !== 1) continue;
+        const isAdmin = entry.isAdmin || entry.role === 'admin';
+        const isOwner = cust.assigned_agent_id && entry.agent_id
+            && String(entry.agent_id) === String(cust.assigned_agent_id);
+        if (isAdmin || isOwner) { try { entry.ws.send(msg); } catch (e) {} }
+    }
+}
+
+let crmLeadSweepBusy = false;
+async function crmLeadSweep() {
+    if (crmLeadSweepBusy) return;
+    crmLeadSweepBusy = true;
+    try {
+        const settings = await crmdb.getSettings();
+        if (!settings.first_contact_sla_enabled) return;
+        const [rows] = await crmdb.pool.execute(
+            'SELECT id, full_name, assigned_agent_id, first_contact_breaches FROM crm_customers '
+            + 'WHERE assigned_agent_id IS NOT NULL AND first_contact_at IS NULL AND owner_assigned_at IS NOT NULL '
+            + 'AND owner_assigned_at < DATE_SUB(NOW(), INTERVAL ? MINUTE)',
+            [settings.first_contact_sla_minutes]);
+        for (const c of rows) {
+            const breaches = (c.first_contact_breaches || 0) + 1;
+            let reassignedTo = null;
+            if (breaches === 1 && settings.distribution_strategy !== 'manual') {
+                const next = await crmdb.pickDistAgent(settings.distribution_strategy, c.assigned_agent_id);
+                if (next && next !== c.assigned_agent_id) {
+                    reassignedTo = await crmdb.assignOwner(c.id, next, 'first-contact SLA breach', null, true);
+                    await crmdb.pool.execute(
+                        'UPDATE crm_customers SET first_contact_breaches = ? WHERE id = ?', [breaches, c.id]);
+                }
+            }
+            if (!reassignedTo) {
+                // Notify-only: restart the window so it re-fires per period.
+                await crmdb.pool.execute(
+                    'UPDATE crm_customers SET first_contact_breaches = ?, owner_assigned_at = NOW() WHERE id = ?',
+                    [breaches, c.id]);
+                await crmdb.timeline({
+                    customer_id: c.id, kind: 'system',
+                    title: 'First contact SLA breached · no contact yet (x' + breaches + ')',
+                });
+            }
+            broadcastCrmLeadBreach(c, breaches, reassignedTo);
+        }
+    } catch (e) {
+        console.warn('crm lead sweep: ' + e.message);
+    } finally {
+        crmLeadSweepBusy = false;
+    }
+}
 db.ensureProvisioningTables().catch((e) => console.error('provisioning tables init failed: ' + e.message));
 if (db.ensureDailyKpiSlColumns) db.ensureDailyKpiSlColumns().catch((e) => console.error('daily kpi sl init failed: ' + e.message));
 db.ensureCallRatingsTable().catch((e) => console.error('call ratings init failed: ' + e.message));

@@ -280,6 +280,10 @@ const TABLES = [
     + 'PRIMARY KEY (customer_id, tag_id), '
     + 'INDEX idx_ct_tag (tag_id)'
     + ')',
+    'CREATE TABLE IF NOT EXISTS crm_settings ('
+    + 'skey VARCHAR(64) PRIMARY KEY, '
+    + 'svalue TEXT NULL'
+    + ')',
 ];
 
 async function ensureSchema() {
@@ -298,6 +302,13 @@ async function ensureSchema() {
         'ALTER TABLE crm_tickets ADD COLUMN source VARCHAR(32) NULL');
     await addColumnIfMissing('crm_tickets', 'wa_ref',
         'ALTER TABLE crm_tickets ADD COLUMN wa_ref VARCHAR(64) NULL');
+    // Ownership & distribution (CRM Phase 2): assignment stamps.
+    await addColumnIfMissing('crm_customers', 'owner_assigned_at',
+        'ALTER TABLE crm_customers ADD COLUMN owner_assigned_at DATETIME NULL');
+    await addColumnIfMissing('crm_customers', 'first_contact_at',
+        'ALTER TABLE crm_customers ADD COLUMN first_contact_at DATETIME NULL');
+    await addColumnIfMissing('crm_customers', 'first_contact_breaches',
+        'ALTER TABLE crm_customers ADD COLUMN first_contact_breaches INT DEFAULT 0');
     // SLA stamps (Ticketing T2): first agent action, resolution, breach flags
     await addColumnIfMissing('crm_tickets', 'first_response_at',
         'ALTER TABLE crm_tickets ADD COLUMN first_response_at DATETIME NULL');
@@ -458,6 +469,160 @@ function slaStateFor(t, policies, nowMs) {
     };
 }
 
+// ---------------------------------------------------------------------
+// CRM settings + ownership & distribution (Phase 2). Settings live in
+// crm_settings (key/value); the typed view below carries the defaults
+// the owner picked: strategy selectable, first-contact SLA optional.
+const SETTINGS_DEFAULTS = {
+    distribution_strategy: 'least_loaded', // least_loaded | round_robin | top_kpi | manual
+    first_contact_sla_enabled: 1,
+    first_contact_sla_minutes: 120,
+    owner_ring_seconds: 20,
+};
+let settingsCache = null;
+let settingsCacheAt = 0;
+
+async function getSettings() {
+    if (settingsCache && Date.now() - settingsCacheAt < 30000) return settingsCache;
+    const out = Object.assign({}, SETTINGS_DEFAULTS);
+    try {
+        const [rows] = await pool.execute('SELECT skey, svalue FROM crm_settings');
+        for (const r of rows) {
+            if (!(r.skey in out)) continue;
+            if (typeof SETTINGS_DEFAULTS[r.skey] === 'number') {
+                const n = parseInt(r.svalue, 10);
+                if (Number.isFinite(n)) out[r.skey] = n;
+            } else {
+                out[r.skey] = String(r.svalue);
+            }
+        }
+    } catch (e) { /* table may not exist yet on first boot */ }
+    settingsCache = out;
+    settingsCacheAt = Date.now();
+    return out;
+}
+
+async function setSetting(key, value) {
+    await pool.execute(
+        'INSERT INTO crm_settings (skey, svalue) VALUES (?, ?) ON DUPLICATE KEY UPDATE svalue = VALUES(svalue)',
+        [key, String(value)]);
+    settingsCache = null;
+}
+
+async function eligibleAgents() {
+    const [rows] = await pool.execute(
+        'SELECT id, username, agent_name, sip_extension, issabel_user_id FROM ' + AGENTS + ' WHERE is_active = 1 ORDER BY id');
+    return rows;
+}
+
+async function agentLoads() {
+    const [rows] = await pool.execute(
+        'SELECT a.id AS agent_id, ('
+        + '(SELECT COUNT(*) FROM crm_tickets t WHERE t.assigned_agent_id = a.id AND t.status <> \'Closed\') + '
+        + '(SELECT COUNT(*) FROM crm_tasks tk WHERE tk.assigned_agent_id = a.id AND tk.status = \'Open\') + '
+        + '(SELECT COUNT(*) FROM crm_deals d WHERE d.owner_agent_id = a.id AND d.stage NOT IN (\'Won\', \'Lost\'))'
+        + ') AS load_count FROM ' + AGENTS + ' a WHERE a.is_active = 1');
+    const map = {};
+    for (const r of rows) map[r.agent_id] = r.load_count;
+    return map;
+}
+
+// Provisional KPI score (last 30 days) until the full scorecard lands:
+// won value dominates, then resolutions, done tasks and logged calls.
+async function agentScores() {
+  try {
+    const [rows] = await pool.execute(
+        'SELECT a.id AS agent_id, ('
+        + '(SELECT COALESCE(SUM(d.value), 0) / 1000 FROM crm_deals d WHERE d.owner_agent_id = a.id AND d.stage = \'Won\' AND d.closed_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)) + '
+        + '(SELECT COUNT(*) * 10 FROM crm_tickets t WHERE t.assigned_agent_id = a.id AND t.status = \'Closed\' AND t.resolved_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)) + '
+        + '(SELECT COUNT(*) * 2 FROM crm_tasks tk WHERE tk.assigned_agent_id = a.id AND tk.status = \'Done\' AND tk.completed_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)) + '
+        + '(SELECT COUNT(*) FROM crm_interactions i WHERE i.agent_ext = a.sip_extension AND i.created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY))'
+        + ') AS score FROM ' + AGENTS + ' a WHERE a.is_active = 1');
+    const map = {};
+    for (const r of rows) map[r.agent_id] = Number(r.score) || 0;
+    return map;
+  } catch (e) { return {}; }
+}
+
+async function pickDistAgent(strategy, excludeId) {
+    const agents = (await eligibleAgents()).filter(a => !excludeId || a.id !== excludeId);
+    if (!agents.length) return null;
+    if (strategy === 'round_robin') {
+        let cursor = 0;
+        try {
+            const [rows] = await pool.execute("SELECT svalue FROM crm_settings WHERE skey = 'rr_cursor'");
+            if (rows.length) cursor = parseInt(rows[0].svalue, 10) || 0;
+        } catch (e) { /* first run */ }
+        const next = agents.find(a => a.id > cursor) || agents[0];
+        await setSetting('rr_cursor', next.id);
+        return next.id;
+    }
+    if (strategy === 'top_kpi') {
+        const scores = await agentScores();
+        const loads = await agentLoads();
+        let best = null;
+        for (const a of agents) {
+            const s = scores[a.id] || 0;
+            const l = loads[a.id] || 0;
+            if (!best || s > best.s || (s === best.s && l < best.l)) best = { id: a.id, s, l };
+        }
+        return best ? best.id : null;
+    }
+    // least_loaded (default)
+    const loads = await agentLoads();
+    let best = null;
+    for (const a of agents) {
+        const l = loads[a.id] || 0;
+        if (!best || l < best.l) best = { id: a.id, l };
+    }
+    return best ? best.id : null;
+}
+
+// Give a customer an owner: stamps the assignment clock, resets the
+// first-contact state (unless keepBreaches), opens the first-contact
+// task when the SLA is on, and writes the timeline event.
+async function assignOwner(customerId, agentId, via, actorAgentId, keepBreaches) {
+    const [agents] = await pool.execute(
+        'SELECT COALESCE(agent_name, username) AS name FROM ' + AGENTS + ' WHERE id = ? LIMIT 1', [agentId]);
+    const agentName = agents.length ? agents[0].name : ('agent ' + agentId);
+    const [cust] = await pool.execute('SELECT full_name FROM crm_customers WHERE id = ? LIMIT 1', [customerId]);
+    const custName = cust.length ? cust[0].full_name : ('customer ' + customerId);
+    await pool.execute(
+        'UPDATE crm_customers SET assigned_agent_id = ?, owner_assigned_at = NOW(), first_contact_at = NULL'
+        + (keepBreaches ? '' : ', first_contact_breaches = 0') + ' WHERE id = ?',
+        [agentId, customerId]);
+    const settings = await getSettings();
+    if (settings.first_contact_sla_enabled) {
+        // A previous owner's still-open first-contact task is superseded.
+        await pool.execute(
+            "UPDATE crm_tasks SET status = 'Done', completed_at = NOW() WHERE customer_id = ? AND status = 'Open' AND title LIKE 'First contact%'",
+            [customerId]);
+        await pool.execute(
+            'INSERT INTO crm_tasks (customer_id, title, assigned_agent_id, created_by_agent_id, priority, due_at) VALUES (?, ?, ?, ?, \'High\', DATE_ADD(NOW(), INTERVAL ? MINUTE))',
+            [customerId, 'First contact — ' + custName, agentId, actorAgentId || null, settings.first_contact_sla_minutes]);
+    }
+    await timeline({
+        customer_id: customerId, kind: 'system',
+        title: 'Lead assigned · ' + agentName + (via ? ' · ' + via : ''),
+        actor_agent_id: actorAgentId || null,
+    });
+    return agentName;
+}
+
+async function markFirstContact(customerId) {
+    if (!customerId) return;
+    try {
+        const [r] = await pool.execute(
+            'UPDATE crm_customers SET first_contact_at = NOW() WHERE id = ? AND first_contact_at IS NULL AND assigned_agent_id IS NOT NULL',
+            [customerId]);
+        if (r && r.affectedRows) {
+            await pool.execute(
+                "UPDATE crm_tasks SET status = 'Done', completed_at = NOW() WHERE customer_id = ? AND status = 'Open' AND title LIKE 'First contact%'",
+                [customerId]);
+        }
+    } catch (e) { /* never break the caller's flow */ }
+}
+
 module.exports = {
     pool,
     dedicated,
@@ -469,4 +634,10 @@ module.exports = {
     slaPolicies,
     slaStateFor,
     invalidateSlaCache,
+    getSettings,
+    setSetting,
+    eligibleAgents,
+    pickDistAgent,
+    assignOwner,
+    markFirstContact,
 };
