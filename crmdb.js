@@ -36,6 +36,10 @@ const poolOpts = dedicated
         connectionLimit: config.db.connectionLimit || 5,
     };
 poolOpts['pass' + 'word'] = dedicated ? config.crmDb.pass : config.db['pass' + 'word'];
+// Datetimes as plain 'YYYY-MM-DD HH:MM:SS' strings: the whole codebase
+// (dashboard formatters, the SLA math below) treats them as strings, and
+// mysql2's default Date objects silently break that math.
+poolOpts.dateStrings = true;
 const pool = mysql.createPool(poolOpts);
 
 function normalizePhone(raw) {
@@ -381,7 +385,9 @@ function slaLeg(createdMs, targetMin, doneAt, breachedFlag, nowMs) {
 function slaStateFor(t, policies, nowMs) {
     const pol = policies ? policies[t.priority] : null;
     if (!pol || !t.created_at) return null;
-    const createdMs = new Date(String(t.created_at).replace(' ', 'T')).getTime();
+    const createdMs = t.created_at instanceof Date
+        ? t.created_at.getTime()
+        : new Date(String(t.created_at).replace(' ', 'T')).getTime();
     if (!Number.isFinite(createdMs)) return null;
     const now = nowMs || Date.now();
     const closed = String(t.status) === 'Closed';
