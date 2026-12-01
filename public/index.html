@@ -714,7 +714,32 @@
 
   <!-- CRM sales / orders placeholder -->
   <div class="view" id="view-crm-sales">
-    <div class="card"><div class="card-header"><strong>Sales / Orders</strong></div><div class="card-body text-muted">Phase 3 placeholder — ready for Restaurant Orders / Furniture Quotations.</div></div>
+    <div class="card mb-2">
+      <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <strong>Sales Pipeline</strong>
+        <div class="d-flex flex-wrap gap-2 align-items-center">
+          <select class="form-select form-select-sm" id="crm-deals-owner" style="width:auto;min-width:140px" onchange="loadDealsBoard()"><option value="all">All owners</option><option value="mine">Mine</option></select>
+          <label class="small mb-0"><input type="checkbox" id="crm-deals-lost" onchange="loadDealsBoard()"> Show lost</label>
+          <button class="btn btn-sm btn-outline-secondary" onclick="loadDealsBoard()">Refresh</button>
+          <button class="btn btn-sm btn-primary" onclick="crmToggleDealForm()">＋ New deal</button>
+        </div>
+      </div>
+      <div class="card-body py-2">
+        <div class="row g-2 text-center" id="crm-deals-summary"><div class="col text-muted small">Loading…</div></div>
+      </div>
+      <div class="card-body py-2 border-top" id="crm-deal-form" style="display:none">
+        <div class="d-flex flex-wrap gap-1">
+          <input class="form-control form-control-sm" id="crm-deal-title" placeholder="Deal title…" style="flex:2;min-width:180px">
+          <select class="form-select form-select-sm" id="crm-deal-customer" style="flex:1;min-width:180px"><option value="">— Customer —</option></select>
+          <input type="number" min="0" step="any" class="form-control form-control-sm" id="crm-deal-value" placeholder="Value" style="width:130px;flex:none">
+          <select class="form-select form-select-sm" id="crm-deal-stage" style="width:auto"><option>New</option><option>Qualified</option><option>Proposal</option><option>Negotiation</option><option>Won</option></select>
+          <select class="form-select form-select-sm" id="crm-deal-owner" style="flex:1;min-width:140px"><option value="">Owner… (me)</option></select>
+          <input type="date" class="form-control form-control-sm" id="crm-deal-close" style="width:160px;flex:none">
+          <button class="btn btn-sm btn-primary" onclick="crmDealCreate()">Add deal</button>
+        </div>
+      </div>
+    </div>
+    <div id="crm-deals-board" style="overflow-x:auto"><div class="text-muted small p-2">Loading…</div></div>
   </div>
 
   <!-- CRM reports (filtered) -->
@@ -1058,6 +1083,7 @@ function showView(name) {
     if (name === 'crm-ticket' && crmWsTicketId) { loadTicketWorkspace(); }
     if (name === 'crm-companies') { loadCrmCompanies(); }
     if (name === 'crm-my-tasks') { initTasksPage(); }
+    if (name === 'crm-sales') { initDealsBoard(); }
     if (name === 'crm-sales') { applyCrmDeepLinkLayout(); }
     if (name === 'crm-reports') { applyCrmDeepLinkLayout(); initTicketReport(); }
 }
@@ -4351,6 +4377,112 @@ async function crmTaskCreate() {
     loadTasksPage();
     showCrmToast('Task added', 'success');
   } catch (e) { showCrmToast(e.message || 'Task add failed', 'danger'); }
+}
+
+// ----- Sales pipeline (deals kanban) -----
+let crmDealsInitDone = false;
+function crmMoney(v) { return 'EGP ' + (Number(v) || 0).toLocaleString('en-US'); }
+async function initDealsBoard() {
+  if (!crmDealsInitDone) {
+    crmDealsInitDone = true;
+    if (!crmAgentsList || !crmAgentsList.length) { try { await loadCrmAgentsForSelects(); } catch (e) {} }
+    const own = el('crm-deals-owner');
+    if (own) {
+      own.innerHTML = '<option value="all">All owners</option><option value="mine">Mine</option>'
+        + (crmAgentsList || []).map(a => '<option value="' + a.id + '">' + escapeHtml(a.agent_name || a.username || ('#' + a.id)) + '</option>').join('');
+      if (authMode === 'agent') own.value = 'mine';
+    }
+    const no = el('crm-deal-owner');
+    if (no) no.innerHTML = '<option value="">Owner… (me)</option>' + crmTaskAgentOptions(null, false);
+    if (!crmTasksCustomersCache) {
+      const d = await apiJson('api/crm/customers?limit=200&owner=all').catch(() => null);
+      crmTasksCustomersCache = (d && d.rows) || [];
+    }
+    const nc = el('crm-deal-customer');
+    if (nc) nc.innerHTML = '<option value="">— Customer —</option>' + (crmTasksCustomersCache || []).map(c => '<option value="' + c.id + '">' + escapeHtml((c.full_name || '') + ' · ' + (c.primary_phone || '')) + '</option>').join('');
+  }
+  loadDealsBoard();
+}
+function crmToggleDealForm() {
+  const f = el('crm-deal-form');
+  if (f) f.style.display = f.style.display === 'none' ? '' : 'none';
+}
+async function loadDealsBoard() {
+  const board = el('crm-deals-board');
+  if (!board) return;
+  const owner = (el('crm-deals-owner') || {}).value || 'all';
+  const lost = el('crm-deals-lost') && el('crm-deals-lost').checked;
+  try {
+    const d = await apiJson('/api/crm/deals/board?owner=' + encodeURIComponent(owner) + (lost ? '&include_lost=1' : ''));
+    if (!d || !d.ok) throw new Error('load failed');
+    const s = d.summary || {};
+    const stat = (label, val) => '<div class="col"><div class="border rounded p-2 h-100"><div class="fs-6 fw-semibold">' + val + '</div><div class="small text-muted">' + label + '</div></div></div>';
+    const sumEl = el('crm-deals-summary');
+    if (sumEl) sumEl.innerHTML = stat('Open pipeline', crmMoney(s.open_value)) + stat('Weighted forecast', crmMoney(s.weighted_value)) + stat('Won', crmMoney(s.won_value)) + stat('Deals', s.count || 0) + stat('Lost', s.lost_count || 0);
+    const stages = (d.stages || []).filter(st => st.stage !== 'Lost' || lost);
+    board.innerHTML = '<div class="d-flex gap-2 pb-2" style="min-width:' + (stages.length * 240) + 'px">'
+      + stages.map(st =>
+        '<div class="card" style="flex:1;min-width:230px" ondragover="event.preventDefault();this.classList.add(\'border-primary\')" ondragleave="this.classList.remove(\'border-primary\')" ondrop="crmDealDrop(event, \'' + st.stage + '\')">'
+        + '<div class="card-header py-2 d-flex justify-content-between align-items-center"><strong>' + escapeHtml(st.stage) + '</strong><span class="badge bg-light text-dark border">' + st.prob + '%</span></div>'
+        + '<div class="px-2 py-1 small text-muted border-bottom">' + crmMoney(st.total) + ' · weighted ' + crmMoney(Math.round(st.weighted)) + ' · ' + st.deals.length + ' deal(s)</div>'
+        + '<div class="card-body p-2" style="min-height:120px">'
+        + (st.deals.map(dl => {
+            const late = dl.expected_close && dl.stage !== 'Won' && String(dl.expected_close) < new Date().toISOString().slice(0, 10);
+            return '<div class="card mb-2 shadow-sm" draggable="true" ondragstart="crmDealDrag(event, ' + dl.id + ')">'
+              + '<div class="card-body p-2">'
+              + '<div class="fw-semibold small">' + escapeHtml(dl.title || '') + '</div>'
+              + '<a href="#" class="small text-decoration-none" onclick="crmGoCustomer(' + dl.customer_id + ');return false;">' + escapeHtml(dl.customer_name || ('Customer #' + dl.customer_id)) + '</a>'
+              + '<div class="d-flex justify-content-between align-items-center mt-1"><span class="fw-semibold">' + crmMoney(dl.value) + '</span>'
+              + (dl.expected_close ? '<span class="small ' + (late ? 'text-danger fw-bold' : 'text-muted') + '">' + escapeHtml(String(dl.expected_close).slice(0, 10)) + '</span>' : '')
+              + '</div>'
+              + '<div class="d-flex justify-content-between align-items-center mt-1"><span class="small text-muted">' + escapeHtml(dl.owner_name || 'Unassigned') + '</span>'
+              + '<span class="d-flex gap-1">'
+              + (dl.stage !== 'Won' && dl.stage !== 'Lost' ? '<button class="btn btn-sm btn-outline-danger py-0" onclick="crmDealSetStage(' + dl.id + ', \'Lost\')">Lost</button>' : '')
+              + '<button class="btn btn-sm btn-outline-secondary py-0" onclick="crmDealDelete(' + dl.id + ')">✕</button>'
+              + '</span></div>'
+              + '</div></div>';
+          }).join('') || '<div class="text-muted small text-center py-3">Drop deals here</div>')
+        + '</div></div>').join('')
+      + '</div>';
+  } catch (e) {
+    board.innerHTML = '<div class="text-danger small p-2">' + escapeHtml(e.message || 'load failed') + '</div>';
+  }
+}
+function crmDealDrag(ev, id) { ev.dataTransfer.setData('text/plain', String(id)); ev.dataTransfer.effectAllowed = 'move'; }
+async function crmDealDrop(ev, stage) {
+  ev.preventDefault();
+  const col = ev.currentTarget; if (col) col.classList.remove('border-primary');
+  const id = parseInt(ev.dataTransfer.getData('text/plain'), 10);
+  if (!Number.isFinite(id)) return;
+  await crmDealSetStage(id, stage, true);
+}
+async function crmDealSetStage(id, stage, silent) {
+  try { await apiJson('/api/crm/deals/' + id, { method: 'PATCH', body: JSON.stringify({ stage: stage }) }); loadDealsBoard(); }
+  catch (e) { showCrmToast(e.message || 'Move failed', 'danger'); loadDealsBoard(); }
+}
+async function crmDealDelete(id) {
+  if (!window.confirm('Delete this deal?')) return;
+  try { await apiJson('/api/crm/deals/' + id, { method: 'DELETE' }); loadDealsBoard(); showCrmToast('Deal deleted', 'success'); }
+  catch (e) { showCrmToast(e.message || 'Delete failed', 'danger'); }
+}
+async function crmDealCreate() {
+  const title = ((el('crm-deal-title') || {}).value || '').trim();
+  const cust = (el('crm-deal-customer') || {}).value || '';
+  if (!title) { showCrmToast('Deal title is required', 'danger'); return; }
+  if (!cust) { showCrmToast('Pick the customer', 'danger'); return; }
+  try {
+    await apiJson('/api/crm/deals', { method: 'POST', body: JSON.stringify({
+      title: title, customer_id: Number(cust),
+      value: Number((el('crm-deal-value') || {}).value || 0),
+      stage: (el('crm-deal-stage') || {}).value || 'New',
+      owner_agent_id: (el('crm-deal-owner') || {}).value ? Number(el('crm-deal-owner').value) : undefined,
+      expected_close: (el('crm-deal-close') || {}).value || null,
+    }) });
+    if (el('crm-deal-title')) el('crm-deal-title').value = '';
+    if (el('crm-deal-value')) el('crm-deal-value').value = '';
+    loadDealsBoard();
+    showCrmToast('Deal added', 'success');
+  } catch (e) { showCrmToast(e.message || 'Deal add failed', 'danger'); }
 }
 
 // ----- Ticket Reports (T4) -----

@@ -2102,6 +2102,116 @@ app.get('/api/crm/segments/:id/customers', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Sales pipeline: stages with their forecast probabilities.
+const DEAL_STAGES = [
+    { key: 'New', prob: 10 }, { key: 'Qualified', prob: 25 }, { key: 'Proposal', prob: 45 },
+    { key: 'Negotiation', prob: 60 }, { key: 'Won', prob: 100 }, { key: 'Lost', prob: 0 },
+];
+function dealProb(stage) {
+    const s = DEAL_STAGES.find(x => x.key === stage);
+    return s ? s.prob : 10;
+}
+function dealStageValid(stage) { return DEAL_STAGES.some(x => x.key === stage); }
+
+app.get('/api/crm/deals/board', async (req, res) => {
+    try {
+        const where = []; const vals = [];
+        const owner = String(req.query.owner || 'all');
+        if (owner === 'mine' && req.crmAuth && req.crmAuth.agent_id) { where.push('d.owner_agent_id = ?'); vals.push(req.crmAuth.agent_id); }
+        else if (parseInt(owner, 10)) { where.push('d.owner_agent_id = ?'); vals.push(parseInt(owner, 10)); }
+        if (String(req.query.include_lost || '') !== '1') where.push("d.stage <> 'Lost'");
+        const [rows] = await crmdb.pool.execute(
+            'SELECT d.*, c.full_name AS customer_name, c.primary_phone AS customer_phone, '
+            + 'COALESCE(a.agent_name, a.username) AS owner_name FROM crm_deals d '
+            + 'LEFT JOIN crm_customers c ON c.id = d.customer_id '
+            + 'LEFT JOIN asterisk.cc_agents a ON a.id = d.owner_agent_id '
+            + (where.length ? 'WHERE ' + where.join(' AND ') + ' ' : '')
+            + 'ORDER BY d.value DESC, d.id DESC LIMIT 500', vals);
+        const stages = DEAL_STAGES.map(s => ({ stage: s.key, prob: s.prob, deals: [], total: 0, weighted: 0 }));
+        const byStage = {}; stages.forEach(s => { byStage[s.stage] = s; });
+        let openValue = 0, weightedValue = 0, wonValue = 0, lostCount = 0;
+        rows.forEach(d => {
+            const v = Number(d.value) || 0;
+            d.prob = dealProb(d.stage);
+            const bucket = byStage[d.stage] || byStage.New;
+            bucket.deals.push(d); bucket.total += v; bucket.weighted += v * d.prob / 100;
+            if (d.stage === 'Won') wonValue += v;
+            else if (d.stage === 'Lost') lostCount += 1;
+            else { openValue += v; weightedValue += v * d.prob / 100; }
+        });
+        res.json({ ok: true, stages, summary: { open_value: openValue, weighted_value: Math.round(weightedValue), won_value: wonValue, lost_count: lostCount, count: rows.length } });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/crm/deals', async (req, res) => {
+    try {
+        const b = req.body || {};
+        const customerId = parseInt(b.customer_id, 10);
+        const title = String(b.title || '').trim();
+        if (!Number.isFinite(customerId)) return res.status(400).json({ error: 'customer is required' });
+        if (!title) return res.status(400).json({ error: 'title is required' });
+        const stage = dealStageValid(String(b.stage || 'New')) ? String(b.stage) : 'New';
+        const value = Math.max(0, Number(b.value) || 0);
+        const owner = (b.owner_agent_id === null || b.owner_agent_id === '' || b.owner_agent_id === undefined)
+            ? ((req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null)
+            : (parseInt(b.owner_agent_id, 10) || null);
+        const by = (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null;
+        const [r] = await crmdb.pool.execute(
+            'INSERT INTO crm_deals (customer_id, title, value, stage, owner_agent_id, expected_close, notes, created_by_agent_id, closed_at) VALUES (?,?,?,?,?,?,?,?,?)',
+            [customerId, title.slice(0, 200), value, stage, owner,
+             b.expected_close ? String(b.expected_close).slice(0, 10) : null,
+             b.notes ? String(b.notes) : null, by,
+             (stage === 'Won' || stage === 'Lost') ? new Date() : null]);
+        await crmdb.timeline({ customer_id: customerId, kind: 'deal', title: 'Deal created · ' + title, detail: stage + ' · ' + value, ref_type: 'deal', ref_id: r.insertId, actor_agent_id: by });
+        res.status(201).json({ ok: true, id: r.insertId });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.patch('/api/crm/deals/:id', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
+        const b = req.body || {};
+        const [cur] = await crmdb.pool.execute('SELECT * FROM crm_deals WHERE id = ? LIMIT 1', [id]);
+        if (!cur.length) return res.status(404).json({ error: 'not found' });
+        const fields = []; const vals = [];
+        if (b.title !== undefined) { fields.push('title = ?'); vals.push(String(b.title).trim().slice(0, 200)); }
+        if (b.value !== undefined) { fields.push('value = ?'); vals.push(Math.max(0, Number(b.value) || 0)); }
+        if (b.owner_agent_id !== undefined) { fields.push('owner_agent_id = ?'); vals.push((b.owner_agent_id === null || b.owner_agent_id === '') ? null : (parseInt(b.owner_agent_id, 10) || null)); }
+        if (b.expected_close !== undefined) { fields.push('expected_close = ?'); vals.push(b.expected_close ? String(b.expected_close).slice(0, 10) : null); }
+        if (b.notes !== undefined) { fields.push('notes = ?'); vals.push(b.notes ? String(b.notes) : null); }
+        let stageChange = null;
+        if (b.stage !== undefined && dealStageValid(String(b.stage)) && String(b.stage) !== cur[0].stage) {
+            stageChange = { from: cur[0].stage, to: String(b.stage) };
+            fields.push('stage = ?'); vals.push(stageChange.to);
+            fields.push('closed_at = ?'); vals.push((stageChange.to === 'Won' || stageChange.to === 'Lost') ? new Date() : null);
+        }
+        if (!fields.length) return res.status(400).json({ error: 'no fields' });
+        vals.push(id);
+        await crmdb.pool.execute('UPDATE crm_deals SET ' + fields.join(', ') + ' WHERE id = ?', vals);
+        if (stageChange) {
+            const by = (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null;
+            await crmdb.timeline({ customer_id: cur[0].customer_id, kind: 'deal', title: 'Deal moved · ' + cur[0].title, detail: stageChange.from + ' → ' + stageChange.to, ref_type: 'deal', ref_id: id, actor_agent_id: by });
+        }
+        res.json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.delete('/api/crm/deals/:id', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
+        const [cur] = await crmdb.pool.execute('SELECT id, customer_id, title, owner_agent_id, created_by_agent_id FROM crm_deals WHERE id = ? LIMIT 1', [id]);
+        if (!cur.length) return res.status(404).json({ error: 'not found' });
+        const mine = req.crmAuth && req.crmAuth.agent_id
+            && (cur[0].owner_agent_id === req.crmAuth.agent_id || cur[0].created_by_agent_id === req.crmAuth.agent_id);
+        if (crmSupervisorDenied(req) && !mine) return res.status(403).json({ error: 'not your deal' });
+        await crmdb.pool.execute('DELETE FROM crm_deals WHERE id = ?', [id]);
+        await crmdb.timeline({ customer_id: cur[0].customer_id, kind: 'deal', title: 'Deal deleted · ' + cur[0].title, detail: null, ref_type: 'deal', ref_id: id });
+        res.json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.post('/api/crm/click-to-dial', async (req, res) => {
     try {
         if (!amiEnabled()) return res.status(503).json({ error: 'AMI not available' });

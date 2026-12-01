@@ -236,6 +236,25 @@ const TABLES = [
     + 'sort INT DEFAULT 0, '
     + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP'
     + ')',
+    // Sales deals: one row per opportunity, stage drives the pipeline
+    // board and the probability used for the weighted forecast.
+    'CREATE TABLE IF NOT EXISTS crm_deals ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'customer_id INT NOT NULL, '
+    + 'title VARCHAR(200) NOT NULL, '
+    + 'value DECIMAL(14,2) NOT NULL DEFAULT 0, '
+    + "stage VARCHAR(24) NOT NULL DEFAULT 'New', "
+    + 'owner_agent_id INT NULL, '
+    + 'expected_close DATE NULL, '
+    + 'notes TEXT NULL, '
+    + 'created_by_agent_id INT NULL, '
+    + 'closed_at DATETIME NULL, '
+    + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP, '
+    + 'updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, '
+    + 'INDEX idx_deals_customer (customer_id), '
+    + 'INDEX idx_deals_stage (stage), '
+    + 'INDEX idx_deals_owner (owner_agent_id)'
+    + ')',
     // Saved customer segments: a named filter set applied to the directory.
     'CREATE TABLE IF NOT EXISTS crm_segments ('
     + 'id INT AUTO_INCREMENT PRIMARY KEY, '
