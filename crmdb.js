@@ -206,6 +206,24 @@ const TABLES = [
     + 'INDEX idx_tasks_customer (customer_id, status), '
     + 'INDEX idx_tasks_assigned (assigned_agent_id, status, due_at)'
     + ')',
+    // Ticketing T3: the ticket thread (internal notes vs customer contact)
+    // and the canned-response templates the composer offers.
+    'CREATE TABLE IF NOT EXISTS crm_ticket_comments ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'ticket_id INT NOT NULL, '
+    + "kind ENUM('internal','customer') DEFAULT 'internal', "
+    + 'body TEXT NOT NULL, '
+    + 'author_agent_id INT NULL, '
+    + 'author_label VARCHAR(100) NULL, '
+    + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP, '
+    + 'INDEX idx_comments_ticket (ticket_id, id)'
+    + ')',
+    'CREATE TABLE IF NOT EXISTS crm_ticket_templates ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'name VARCHAR(120) NOT NULL, '
+    + 'body TEXT NOT NULL, '
+    + 'is_active TINYINT(1) DEFAULT 1'
+    + ')',
     'CREATE TABLE IF NOT EXISTS crm_sla_policies ('
     + 'priority VARCHAR(16) PRIMARY KEY, '
     + 'response_min INT NOT NULL, '
