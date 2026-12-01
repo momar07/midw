@@ -284,6 +284,14 @@ const TABLES = [
     + 'skey VARCHAR(64) PRIMARY KEY, '
     + 'svalue TEXT NULL'
     + ')',
+    'CREATE TABLE IF NOT EXISTS crm_kpi_targets ('
+    + 'agent_id INT NOT NULL, '
+    + 'ym CHAR(7) NOT NULL, '
+    + 'won_value DECIMAL(14,2) DEFAULT 0, '
+    + 'activity_calls INT DEFAULT 0, '
+    + 'deals_created INT DEFAULT 0, '
+    + 'PRIMARY KEY (agent_id, ym)'
+    + ')',
 ];
 
 async function ensureSchema() {
@@ -478,6 +486,12 @@ const SETTINGS_DEFAULTS = {
     first_contact_sla_enabled: 1,
     first_contact_sla_minutes: 120,
     owner_ring_seconds: 20,
+    // KPI scorecard family weights (his approved defaults, Settings-editable)
+    kpi_w_results: 30,
+    kpi_w_activity: 20,
+    kpi_w_pipeline: 20,
+    kpi_w_speed: 15,
+    kpi_w_quality: 15,
 };
 let settingsCache = null;
 let settingsCacheAt = 0;
@@ -544,7 +558,7 @@ async function agentScores() {
   } catch (e) { return {}; }
 }
 
-async function pickDistAgent(strategy, excludeId) {
+async function pickDistAgent(strategy, excludeId, scoreMap) {
     const agents = (await eligibleAgents()).filter(a => !excludeId || a.id !== excludeId);
     if (!agents.length) return null;
     if (strategy === 'round_robin') {
@@ -558,7 +572,9 @@ async function pickDistAgent(strategy, excludeId) {
         return next.id;
     }
     if (strategy === 'top_kpi') {
-        const scores = await agentScores();
+        // A caller-computed scorecard map wins; the built-in provisional
+        // score is only the fallback.
+        const scores = scoreMap || await agentScores();
         const loads = await agentLoads();
         let best = null;
         for (const a of agents) {

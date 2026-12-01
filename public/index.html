@@ -762,6 +762,29 @@
     </div>
   </div>
 
+  <div class="view" id="view-crm-scorecard">
+    <div class="card mb-2">
+      <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <strong>Agent Scorecard</strong>
+        <div class="d-flex gap-2 align-items-center">
+          <input type="month" class="form-control form-control-sm" id="crm-sc-month" style="width:auto">
+          <button type="button" class="btn btn-sm btn-primary" onclick="loadScorecard()">Load</button>
+        </div>
+      </div>
+      <div class="card-body py-2">
+        <div class="small text-muted mb-2" id="crm-sc-weights"></div>
+        <div class="table-responsive"><table class="table table-sm align-middle">
+          <thead><tr><th>Agent</th><th>Results</th><th>Activity</th><th>Pipeline</th><th>Speed</th><th>Quality</th><th style="min-width:160px">Score</th></tr></thead>
+          <tbody id="crm-sc-body"><tr><td colspan="7" class="text-muted">Loading…</td></tr></tbody>
+        </table></div>
+      </div>
+    </div>
+    <div class="card mb-2">
+      <div class="card-header"><strong>Monthly targets</strong> <span class="small text-muted">(supervisors — a metric with target 0 scores against the best agent instead)</span></div>
+      <div class="card-body py-2"><div id="crm-sc-targets"></div></div>
+    </div>
+  </div>
+
   <div class="view" id="view-crm-settings">
     <div class="card mb-2">
       <div class="card-header"><strong>CRM Settings</strong></div>
@@ -803,6 +826,19 @@
               <button type="button" class="btn btn-sm btn-outline-primary" id="crm-set-distribute-btn" onclick="crmDistributePool()">Distribute pool now</button>
             </div>
             <div class="form-text">Customers with no owner. You can also assign them one by one from Customers → Lead pool.</div>
+          </div>
+        </div>
+        <div class="row g-3 mt-1">
+          <div class="col-12">
+            <label class="form-label fw-semibold">KPI scorecard weights (%)</label>
+            <div class="d-flex gap-2 flex-wrap align-items-center">
+              <span class="small">Results</span><input type="number" class="form-control form-control-sm" id="crm-set-w-results" min="0" max="100" style="max-width:80px">
+              <span class="small">Activity</span><input type="number" class="form-control form-control-sm" id="crm-set-w-activity" min="0" max="100" style="max-width:80px">
+              <span class="small">Pipeline</span><input type="number" class="form-control form-control-sm" id="crm-set-w-pipeline" min="0" max="100" style="max-width:80px">
+              <span class="small">Speed</span><input type="number" class="form-control form-control-sm" id="crm-set-w-speed" min="0" max="100" style="max-width:80px">
+              <span class="small">Quality</span><input type="number" class="form-control form-control-sm" id="crm-set-w-quality" min="0" max="100" style="max-width:80px">
+            </div>
+            <div class="form-text">Used by the Scorecard page and by the Top KPI distribution strategy. They do not have to add up to 100 — the score normalizes.</div>
           </div>
         </div>
         <div class="mt-3 d-flex gap-2 align-items-center">
@@ -1137,6 +1173,7 @@ function showView(name) {
     if (name === 'crm-companies') { loadCrmCompanies(); }
     if (name === 'crm-my-tasks') { initTasksPage(); }
     if (name === 'crm-settings') { initCrmSettings(); applyCrmDeepLinkLayout(); }
+    if (name === 'crm-scorecard') { initScorecard(); applyCrmDeepLinkLayout(); }
     if (name === 'crm-sales') { initDealsBoard(); }
     if (name === 'crm-sales') { applyCrmDeepLinkLayout(); }
     if (name === 'crm-reports') { applyCrmDeepLinkLayout(); initTicketReport(); }
@@ -4860,6 +4897,11 @@ async function initCrmSettings() {
     if (el('crm-set-sla-enabled')) el('crm-set-sla-enabled').checked = !!s.first_contact_sla_enabled;
     if (el('crm-set-sla-minutes')) el('crm-set-sla-minutes').value = s.first_contact_sla_minutes || 120;
     if (el('crm-set-ring-seconds')) el('crm-set-ring-seconds').value = s.owner_ring_seconds || 20;
+    if (el('crm-set-w-results')) el('crm-set-w-results').value = s.kpi_w_results != null ? s.kpi_w_results : 30;
+    if (el('crm-set-w-activity')) el('crm-set-w-activity').value = s.kpi_w_activity != null ? s.kpi_w_activity : 20;
+    if (el('crm-set-w-pipeline')) el('crm-set-w-pipeline').value = s.kpi_w_pipeline != null ? s.kpi_w_pipeline : 20;
+    if (el('crm-set-w-speed')) el('crm-set-w-speed').value = s.kpi_w_speed != null ? s.kpi_w_speed : 15;
+    if (el('crm-set-w-quality')) el('crm-set-w-quality').value = s.kpi_w_quality != null ? s.kpi_w_quality : 15;
     if (el('crm-set-pool-count')) el('crm-set-pool-count').textContent = (data && data.pool_count != null) ? (data.pool_count + ' waiting') : '—';
   } catch (e) { showCrmToast(e.message || 'Settings load failed', 'danger'); }
 }
@@ -4871,6 +4913,11 @@ async function saveCrmSettings() {
       first_contact_sla_enabled: el('crm-set-sla-enabled') ? el('crm-set-sla-enabled').checked : true,
       first_contact_sla_minutes: Number(el('crm-set-sla-minutes') ? el('crm-set-sla-minutes').value : 120),
       owner_ring_seconds: Number(el('crm-set-ring-seconds') ? el('crm-set-ring-seconds').value : 20),
+      kpi_w_results: Number(el('crm-set-w-results') ? el('crm-set-w-results').value : 30),
+      kpi_w_activity: Number(el('crm-set-w-activity') ? el('crm-set-w-activity').value : 20),
+      kpi_w_pipeline: Number(el('crm-set-w-pipeline') ? el('crm-set-w-pipeline').value : 20),
+      kpi_w_speed: Number(el('crm-set-w-speed') ? el('crm-set-w-speed').value : 15),
+      kpi_w_quality: Number(el('crm-set-w-quality') ? el('crm-set-w-quality').value : 15),
     }) });
     if (el('crm-set-msg')) el('crm-set-msg').textContent = 'Saved ' + new Date().toLocaleTimeString();
     showCrmToast('CRM settings saved', 'success');
@@ -4884,6 +4931,66 @@ async function crmDistributePool() {
     showCrmToast('Pool distributed', (data.assigned || 0) + ' assigned' + (data.remaining ? (' · ' + data.remaining + ' left') : ''), 'success');
     initCrmSettings();
   } catch (e) { showCrmToast(e.message || 'Distribute failed', 'danger'); }
+}
+
+let crmScData = null;
+function initScorecard() {
+  const mi = el('crm-sc-month');
+  if (mi && !mi.value) { const d = new Date(); mi.value = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); }
+  loadScorecard();
+}
+async function loadScorecard() {
+  const ym = el('crm-sc-month') ? el('crm-sc-month').value : '';
+  try {
+    crmScData = await apiJson('/api/crm/scorecard' + (ym ? ('?ym=' + encodeURIComponent(ym)) : ''));
+    renderScorecard();
+  } catch (e) { showCrmToast(e.message || 'Scorecard failed', 'danger'); }
+}
+function crmScFam(v) { return v == null ? '<span class="text-muted">—</span>' : ('<span class="fw-semibold">' + v + '</span>'); }
+function renderScorecard() {
+  const data = crmScData; if (!data) return;
+  const w = data.weights || {};
+  if (el('crm-sc-weights')) el('crm-sc-weights').textContent = 'Weights — Results ' + w.results + '% · Activity ' + w.activity + '% · Pipeline ' + w.pipeline + '% · Speed ' + w.speed + '% · Quality ' + w.quality + '% (change them in CRM Settings)';
+  const body = el('crm-sc-body'); if (!body) return;
+  body.innerHTML = (data.agents || []).map(a => {
+    const f = a.families || {};
+    const conv = a.conversion == null ? '—' : (a.conversion + '%');
+    return '<tr><td><div class="fw-semibold">' + escapeHtml(a.name || '') + '</div><div class="small text-muted">ext ' + escapeHtml(a.ext || '—') + '</div></td>'
+      + '<td>' + crmScFam(f.results) + '<div class="small text-muted">' + crmMoney(a.won_value) + ' won · conv ' + conv + '</div></td>'
+      + '<td>' + crmScFam(f.activity) + '<div class="small text-muted">' + (a.calls_made + a.calls_logged) + ' calls · ' + a.tasks_done + ' tasks</div></td>'
+      + '<td>' + crmScFam(f.pipeline) + '<div class="small text-muted">' + a.deals_created + ' created · ' + a.deal_moves + ' moves</div></td>'
+      + '<td>' + crmScFam(f.speed) + '<div class="small text-muted">' + (a.leads_assigned ? (a.leads_in_sla + '/' + a.leads_assigned + ' leads' + (a.lead_avg_min != null ? ' · avg ' + a.lead_avg_min + 'm' : '')) : 'no leads') + '</div></td>'
+      + '<td>' + crmScFam(f.quality) + '<div class="small text-muted">' + (a.stars_count ? ('★ ' + a.stars_avg + ' (' + a.stars_count + ')') : 'no ratings') + (a.tickets_resolved ? (' · SLA ' + Math.round((1 - a.tickets_breached / a.tickets_resolved) * 100) + '%') : '') + '</div></td>'
+      + '<td><div class="d-flex align-items-center gap-2"><div class="progress flex-grow-1" style="height:10px"><div class="progress-bar bg-success" style="width:' + Math.min(100, a.score) + '%"></div></div><span class="fw-bold">' + a.score + '</span></div></td></tr>';
+  }).join('') || '<tr><td colspan="7" class="text-muted">No agents.</td></tr>';
+  renderScorecardTargets(data);
+}
+function renderScorecardTargets(data) {
+  const wrap = el('crm-sc-targets'); if (!wrap) return;
+  const canEdit = (authMode !== 'agent' || window.crmIsSupervisor);
+  wrap.innerHTML = (data.agents || []).map(a => {
+    const t = a.targets || {};
+    const dis = canEdit ? '' : ' disabled';
+    return '<div class="d-flex flex-wrap gap-2 align-items-center border-bottom py-2"><span class="fw-semibold" style="min-width:140px">' + escapeHtml(a.name || '') + '</span>'
+      + '<span class="small text-muted">Won EGP</span><input type="number" class="form-control form-control-sm" id="crm-sct-won-' + a.agent_id + '" value="' + (t.won_value || 0) + '" style="max-width:120px"' + dis + '>'
+      + '<span class="small text-muted">Calls</span><input type="number" class="form-control form-control-sm" id="crm-sct-calls-' + a.agent_id + '" value="' + (t.activity_calls || 0) + '" style="max-width:90px"' + dis + '>'
+      + '<span class="small text-muted">Deals</span><input type="number" class="form-control form-control-sm" id="crm-sct-deals-' + a.agent_id + '" value="' + (t.deals_created || 0) + '" style="max-width:90px"' + dis + '>'
+      + (canEdit ? '<button type="button" class="btn btn-sm btn-outline-primary" onclick="crmSaveTarget(' + a.agent_id + ')">Save</button>' : '')
+      + '</div>';
+  }).join('') || '<div class="text-muted small">No agents.</div>';
+}
+async function crmSaveTarget(agentId) {
+  const ym = el('crm-sc-month') ? el('crm-sc-month').value : '';
+  try {
+    await apiJson('/api/crm/kpi-targets', { method: 'PUT', body: JSON.stringify({
+      agent_id: agentId, ym: ym,
+      won_value: Number((el('crm-sct-won-' + agentId) || {}).value || 0),
+      activity_calls: Number((el('crm-sct-calls-' + agentId) || {}).value || 0),
+      deals_created: Number((el('crm-sct-deals-' + agentId) || {}).value || 0),
+    }) });
+    showCrmToast('Target saved', 'success');
+    loadScorecard();
+  } catch (e) { showCrmToast(e.message || 'Target save failed', 'danger'); }
 }
 
 function handleCrmSlaBreach(msg) {

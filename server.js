@@ -994,7 +994,7 @@ app.post('/api/crm/customers', async (req, res) => {
             } else {
                 const cset = await crmdb.getSettings();
                 if (cset.distribution_strategy !== 'manual') {
-                    const picked = await crmdb.pickDistAgent(cset.distribution_strategy, null);
+                    const picked = await crmPickAgent(cset.distribution_strategy, null);
                     if (picked) await crmdb.assignOwner(r.insertId, picked, 'auto · ' + cset.distribution_strategy, actorId, false);
                 }
             }
@@ -1413,7 +1413,173 @@ app.put('/api/crm/settings', async (req, res) => {
             if (!Number.isFinite(s) || s < 5 || s > 120) return res.status(400).json({ error: 'ring seconds out of range' });
             await crmdb.setSetting('owner_ring_seconds', s);
         }
+        for (const k of ['kpi_w_results', 'kpi_w_activity', 'kpi_w_pipeline', 'kpi_w_speed', 'kpi_w_quality']) {
+            if (b[k] !== undefined) {
+                const v = parseInt(b[k], 10);
+                if (!Number.isFinite(v) || v < 0 || v > 100) return res.status(400).json({ error: k + ' out of range' });
+                await crmdb.setSetting(k, v);
+            }
+        }
         res.json({ ok: true, settings: await crmdb.getSettings() });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// KPI Scorecard (Phase 2): five families per agent for one month —
+// Results, Activity, Pipeline, Speed-to-lead, Quality — each 0..100,
+// composited with the Settings weights. A metric with a monthly target
+// scores against the target; without one it scores relative to the
+// best agent. Families with no data for an agent drop out and the
+// weights renormalize.
+async function computeScorecard(ym) {
+    const nowD = new Date();
+    const month = /^\d{4}-\d{2}$/.test(String(ym || ''))
+        ? String(ym)
+        : (nowD.getFullYear() + '-' + String(nowD.getMonth() + 1).padStart(2, '0'));
+    const y = parseInt(month.slice(0, 4), 10);
+    const m = parseInt(month.slice(5, 7), 10);
+    const from = month + '-01';
+    const to = (m === 12 ? (y + 1) + '-01' : y + '-' + String(m + 1).padStart(2, '0')) + '-01';
+    const settings = await crmdb.getSettings();
+    const weights = {
+        results: settings.kpi_w_results, activity: settings.kpi_w_activity,
+        pipeline: settings.kpi_w_pipeline, speed: settings.kpi_w_speed, quality: settings.kpi_w_quality,
+    };
+    const agents = await crmdb.eligibleAgents();
+    const byId = {};
+    for (const a of agents) {
+        byId[a.id] = {
+            agent_id: a.id, name: a.agent_name || a.username, ext: a.sip_extension || '',
+            won_value: 0, won_count: 0, lost_count: 0, deals_created: 0, deal_moves: 0,
+            tasks_done: 0, calls_made: 0, calls_logged: 0,
+            leads_assigned: 0, leads_in_sla: 0, lead_avg_min: null,
+            tickets_resolved: 0, tickets_breached: 0, stars_avg: null, stars_count: 0,
+            targets: { won_value: 0, activity_calls: 0, deals_created: 0 },
+        };
+    }
+    const put = (aid, fn) => { if (aid && byId[aid]) fn(byId[aid]); };
+    const cp = crmdb.pool;
+    const [won] = await cp.execute(
+        "SELECT owner_agent_id AS aid, SUM(CASE WHEN stage = 'Won' THEN value ELSE 0 END) AS won_value, "
+        + "SUM(CASE WHEN stage = 'Won' THEN 1 ELSE 0 END) AS won_count, SUM(CASE WHEN stage = 'Lost' THEN 1 ELSE 0 END) AS lost_count "
+        + 'FROM crm_deals WHERE closed_at >= ? AND closed_at < ? AND owner_agent_id IS NOT NULL GROUP BY owner_agent_id', [from, to]);
+    for (const r of won) put(r.aid, a => { a.won_value = Number(r.won_value) || 0; a.won_count = r.won_count; a.lost_count = r.lost_count; });
+    const [created] = await cp.execute(
+        'SELECT owner_agent_id AS aid, COUNT(*) AS c FROM crm_deals WHERE created_at >= ? AND created_at < ? AND owner_agent_id IS NOT NULL GROUP BY owner_agent_id', [from, to]);
+    for (const r of created) put(r.aid, a => { a.deals_created = r.c; });
+    const [moves] = await cp.execute(
+        "SELECT actor_agent_id AS aid, COUNT(*) AS c FROM crm_timeline WHERE kind = 'deal' AND title LIKE 'Deal moved%' AND created_at >= ? AND created_at < ? AND actor_agent_id IS NOT NULL GROUP BY actor_agent_id", [from, to]);
+    for (const r of moves) put(r.aid, a => { a.deal_moves = r.c; });
+    const [tasks] = await cp.execute(
+        "SELECT assigned_agent_id AS aid, COUNT(*) AS c FROM crm_tasks WHERE status = 'Done' AND completed_at >= ? AND completed_at < ? AND assigned_agent_id IS NOT NULL GROUP BY assigned_agent_id", [from, to]);
+    for (const r of tasks) put(r.aid, a => { a.tasks_done = r.c; });
+    const [speed] = await cp.execute(
+        'SELECT assigned_agent_id AS aid, COUNT(*) AS assigned, '
+        + 'SUM(CASE WHEN first_contact_at IS NOT NULL AND TIMESTAMPDIFF(MINUTE, owner_assigned_at, first_contact_at) <= ? THEN 1 ELSE 0 END) AS in_sla, '
+        + 'AVG(CASE WHEN first_contact_at IS NOT NULL THEN TIMESTAMPDIFF(MINUTE, owner_assigned_at, first_contact_at) END) AS avg_min '
+        + 'FROM crm_customers WHERE owner_assigned_at >= ? AND owner_assigned_at < ? AND assigned_agent_id IS NOT NULL GROUP BY assigned_agent_id',
+        [settings.first_contact_sla_minutes, from, to]);
+    for (const r of speed) put(r.aid, a => { a.leads_assigned = r.assigned; a.leads_in_sla = r.in_sla; a.lead_avg_min = r.avg_min != null ? Math.round(r.avg_min) : null; });
+    const [tq] = await cp.execute(
+        'SELECT assigned_agent_id AS aid, COUNT(*) AS resolved, '
+        + 'SUM(CASE WHEN sla_response_breached = 1 OR sla_resolve_breached = 1 THEN 1 ELSE 0 END) AS breached '
+        + 'FROM crm_tickets WHERE resolved_at >= ? AND resolved_at < ? AND assigned_agent_id IS NOT NULL GROUP BY assigned_agent_id', [from, to]);
+    for (const r of tq) put(r.aid, a => { a.tickets_resolved = r.resolved; a.tickets_breached = r.breached; });
+    try {
+        const [inter] = await cp.execute(
+            "SELECT agent_ext, COUNT(*) AS c FROM crm_interactions WHERE created_at >= ? AND created_at < ? AND agent_ext IS NOT NULL AND agent_ext <> '' GROUP BY agent_ext", [from, to]);
+        const byExt = {};
+        for (const a of agents) if (a.sip_extension) byExt[String(a.sip_extension)] = a.id;
+        for (const r of inter) { const aid = byExt[String(r.agent_ext)]; if (aid) byId[aid].calls_logged = r.c; }
+    } catch (e) { /* interactions timestamps unavailable: activity uses #Made only */ }
+    try {
+        const [made] = await db.pool.execute(
+            'SELECT agent_key, SUM(calls_made) AS made FROM cc_daily_agent_stats WHERE stat_date >= ? AND stat_date < ? GROUP BY agent_key', [from, to]);
+        const byExt = {};
+        for (const a of agents) if (a.sip_extension) byExt[String(a.sip_extension)] = a.id;
+        for (const r of made) { const aid = byExt[String(r.agent_key)]; if (aid) byId[aid].calls_made = Number(r.made) || 0; }
+    } catch (e) { /* stats table empty on a fresh install */ }
+    try {
+        const [stars] = await db.pool.execute(
+            "SELECT agent_ext, AVG(stars) AS avg_stars, COUNT(*) AS rated FROM cc_call_ratings WHERE call_date >= ? AND call_date < ? AND agent_ext IS NOT NULL AND agent_ext <> '' GROUP BY agent_ext", [from, to]);
+        const byExt = {};
+        for (const a of agents) if (a.sip_extension) byExt[String(a.sip_extension)] = a.id;
+        for (const r of stars) { const aid = byExt[String(r.agent_ext)]; if (aid) { byId[aid].stars_avg = Math.round(Number(r.avg_stars) * 10) / 10; byId[aid].stars_count = r.rated; } }
+    } catch (e) { /* ratings table not created yet */ }
+    const [tgt] = await cp.execute(
+        'SELECT agent_id, won_value, activity_calls, deals_created FROM crm_kpi_targets WHERE ym = ?', [month]);
+    for (const r of tgt) put(r.agent_id, a => { a.targets = { won_value: Number(r.won_value) || 0, activity_calls: r.activity_calls || 0, deals_created: r.deals_created || 0 }; });
+
+    const list = Object.values(byId);
+    const best = (fn) => list.reduce((mx, a) => Math.max(mx, fn(a)), 0);
+    const rel = (v, b) => (b > 0 ? Math.round(v / b * 1000) / 10 : 0);
+    const vsTarget = (v, t, b) => (t > 0 ? Math.min(100, Math.round(v / t * 1000) / 10) : rel(v, b));
+    const bestWon = best(a => a.won_value);
+    const bestCalls = best(a => a.calls_made + a.calls_logged);
+    const bestCreated = best(a => a.deals_created);
+    const bestMoves = best(a => a.deal_moves);
+    const bestTasks = best(a => a.tasks_done);
+    for (const a of list) {
+        const closed = a.won_count + a.lost_count;
+        const conv = closed > 0 ? Math.round(a.won_count / closed * 1000) / 10 : null;
+        const wonScore = vsTarget(a.won_value, a.targets.won_value, bestWon);
+        const fResults = conv == null ? wonScore : Math.round((0.7 * wonScore + 0.3 * conv) * 10) / 10;
+        const calls = a.calls_made + a.calls_logged;
+        const fActivity = Math.round((0.7 * vsTarget(calls, a.targets.activity_calls, bestCalls) + 0.3 * rel(a.tasks_done, bestTasks)) * 10) / 10;
+        const fPipeline = Math.round((0.6 * vsTarget(a.deals_created, a.targets.deals_created, bestCreated) + 0.4 * rel(a.deal_moves, bestMoves)) * 10) / 10;
+        const fSpeed = a.leads_assigned > 0 ? Math.round(a.leads_in_sla / a.leads_assigned * 1000) / 10 : null;
+        const slaPart = a.tickets_resolved > 0 ? Math.round((1 - a.tickets_breached / a.tickets_resolved) * 1000) / 10 : null;
+        const starPart = a.stars_count > 0 ? Math.round(a.stars_avg / 5 * 1000) / 10 : null;
+        const fQuality = (slaPart == null && starPart == null) ? null
+            : (slaPart == null ? starPart : (starPart == null ? slaPart : Math.round((slaPart + starPart) / 2 * 10) / 10));
+        a.families = { results: fResults, activity: fActivity, pipeline: fPipeline, speed: fSpeed, quality: fQuality };
+        a.conversion = conv;
+        let num = 0;
+        let den = 0;
+        for (const k of Object.keys(weights)) {
+            if (a.families[k] == null) continue;
+            num += weights[k] * a.families[k];
+            den += weights[k];
+        }
+        a.score = den > 0 ? Math.round(num / den * 10) / 10 : 0;
+    }
+    list.sort((x, y) => y.score - x.score);
+    return { ym: month, weights, agents: list };
+}
+
+// Distribution pick that feeds Top KPI from the real scorecard.
+async function crmPickAgent(strategy, excludeId) {
+    if (strategy === 'top_kpi') {
+        try {
+            const sc = await computeScorecard(null);
+            const map = {};
+            for (const a of sc.agents) map[a.agent_id] = a.score;
+            return await crmdb.pickDistAgent(strategy, excludeId, map);
+        } catch (e) { /* fall through to the provisional score */ }
+    }
+    return crmdb.pickDistAgent(strategy, excludeId, null);
+}
+
+app.get('/api/crm/scorecard', async (req, res) => {
+    try {
+        res.json(Object.assign({ ok: true }, await computeScorecard(req.query.ym)));
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.put('/api/crm/kpi-targets', async (req, res) => {
+    try {
+        if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
+        const b = req.body || {};
+        const agentId = parseInt(b.agent_id, 10);
+        const ym = String(b.ym || '');
+        if (!Number.isFinite(agentId) || !/^\d{4}-\d{2}$/.test(ym)) {
+            return res.status(400).json({ error: 'agent_id and ym (YYYY-MM) are required' });
+        }
+        const num = (v, d) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : d; };
+        await crmdb.pool.execute(
+            'INSERT INTO crm_kpi_targets (agent_id, ym, won_value, activity_calls, deals_created) VALUES (?, ?, ?, ?, ?) '
+            + 'ON DUPLICATE KEY UPDATE won_value = VALUES(won_value), activity_calls = VALUES(activity_calls), deals_created = VALUES(deals_created)',
+            [agentId, ym, num(b.won_value, 0), parseInt(num(b.activity_calls, 0), 10), parseInt(num(b.deals_created, 0), 10)]);
+        res.json({ ok: true });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -1429,7 +1595,7 @@ app.post('/api/crm/customers/distribute-pool', async (req, res) => {
             'SELECT id FROM crm_customers WHERE assigned_agent_id IS NULL ORDER BY created_at ASC LIMIT 500');
         let assignedCount = 0;
         for (const row of rows) {
-            const picked = await crmdb.pickDistAgent(settings.distribution_strategy, null);
+            const picked = await crmPickAgent(settings.distribution_strategy, null);
             if (!picked) break;
             await crmdb.assignOwner(row.id, picked, 'pool · ' + settings.distribution_strategy,
                 (req.crmAuth && req.crmAuth.agent_id) || null, false);
@@ -5325,7 +5491,7 @@ async function crmLeadSweep() {
             const breaches = (c.first_contact_breaches || 0) + 1;
             let reassignedTo = null;
             if (breaches === 1 && settings.distribution_strategy !== 'manual') {
-                const next = await crmdb.pickDistAgent(settings.distribution_strategy, c.assigned_agent_id);
+                const next = await crmPickAgent(settings.distribution_strategy, c.assigned_agent_id);
                 if (next && next !== c.assigned_agent_id) {
                     reassignedTo = await crmdb.assignOwner(c.id, next, 'first-contact SLA breach', null, true);
                     await crmdb.pool.execute(
