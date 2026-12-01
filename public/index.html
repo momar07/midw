@@ -3074,7 +3074,7 @@ async function renderCrm360(id) {
     .filter(Boolean).map(escapeHtml).join(' · ');
   const stat = (label, val) => '<div class="col"><div class="border rounded p-2 text-center h-100"><div class="fs-5 fw-semibold">' + (val == null ? 0 : val) + '</div><div class="small text-muted">' + label + '</div></div></div>';
   const tickets = (data.open_tickets || []).map(t =>
-    '<div class="d-flex justify-content-between align-items-center border-bottom py-1"><div class="small"><span class="mono">' + escapeHtml(t.ticket_number || ('#' + t.id)) + '</span> · ' + escapeHtml(t.subject || '') + '</div>'
+    '<div class="d-flex justify-content-between align-items-center border-bottom py-1"><a href="#" class="small text-decoration-none" onclick="openTicketWorkspace(' + t.id + ');return false;"><span class="mono">' + escapeHtml(t.ticket_number || ('#' + t.id)) + '</span> · ' + escapeHtml(t.subject || '') + '</a>'
     + '<span class="badge bg-warning text-dark">' + escapeHtml(t.status || '') + '</span></div>').join('')
     || '<div class="small text-muted py-1">No open tickets.</div>';
   const tasks = (data.open_tasks || []).map(t => {
@@ -3631,7 +3631,7 @@ function twSetFilter(f) { crmWsFilter = f; renderTicketWorkspace(); }
 async function twPatch(field, value) {
   if (!crmWsTicketId) return;
   const b = {}; b[field] = value;
-  try { await apiJson('/api/crm/tickets/' + crmWsTicketId, { method: 'PATCH', body: b }); await loadTicketWorkspace(); showCrmToast('Ticket updated', 'success'); }
+  try { await apiJson('/api/crm/tickets/' + crmWsTicketId, { method: 'PATCH', body: JSON.stringify(b) }); await loadTicketWorkspace(); showCrmToast('Ticket updated', 'success'); }
   catch (e) { showCrmToast(e.message || 'Update failed', 'danger'); }
 }
 
@@ -3639,15 +3639,15 @@ async function twAssign(value) {
   if (!crmWsTicketId) return;
   try {
     const v = parseInt(value, 10) || 0;
-    if (v > 0) await apiJson('/api/crm/tickets/' + crmWsTicketId + '/transfer', { method: 'POST', body: { to_agent_id: v } });
-    else await apiJson('/api/crm/tickets/bulk', { method: 'POST', body: { ids: [crmWsTicketId], action: 'assign', value: 0 } });
+    if (v > 0) await apiJson('/api/crm/tickets/' + crmWsTicketId + '/transfer', { method: 'POST', body: JSON.stringify({ to_agent_id: v }) });
+    else await apiJson('/api/crm/tickets/bulk', { method: 'POST', body: JSON.stringify({ ids: [crmWsTicketId], action: 'assign', value: 0 }) });
     await loadTicketWorkspace(); showCrmToast('Assignee updated', 'success');
   } catch (e) { showCrmToast(e.message || 'Assign failed', 'danger'); loadTicketWorkspace(); }
 }
 
 async function twClaim() {
   if (!crmWsTicketId) return;
-  try { await apiJson('/api/crm/tickets/' + crmWsTicketId + '/claim', { method: 'POST', body: {} }); await loadTicketWorkspace(); showCrmToast('Ticket claimed', 'success'); }
+  try { await apiJson('/api/crm/tickets/' + crmWsTicketId + '/claim', { method: 'POST', body: '{}' }); await loadTicketWorkspace(); showCrmToast('Ticket claimed', 'success'); }
   catch (e) { showCrmToast(e.message || 'Claim failed', 'danger'); }
 }
 
@@ -3665,7 +3665,7 @@ async function twSaveTemplate() {
   if (!text) { showCrmToast('Write the text first, then save it as a template', 'danger'); return; }
   const name = window.prompt('Template name:');
   if (!name) return;
-  try { await apiJson('/api/crm/ticket-templates', { method: 'POST', body: { name: name, body: text } }); await loadTicketWorkspace(); showCrmToast('Template saved', 'success'); }
+  try { await apiJson('/api/crm/ticket-templates', { method: 'POST', body: JSON.stringify({ name: name, body: text }) }); await loadTicketWorkspace(); showCrmToast('Template saved', 'success'); }
   catch (e) { showCrmToast(e.message || 'Template save failed', 'danger'); }
 }
 
@@ -3676,7 +3676,7 @@ async function twAddComment() {
   const text = ta ? ta.value.trim() : '';
   if (!text) { showCrmToast('Write something first', 'danger'); return; }
   try {
-    await apiJson('/api/crm/tickets/' + crmWsTicketId + '/comments', { method: 'POST', body: { kind: kindSel ? kindSel.value : 'internal', body: text } });
+    await apiJson('/api/crm/tickets/' + crmWsTicketId + '/comments', { method: 'POST', body: JSON.stringify({ kind: kindSel ? kindSel.value : 'internal', body: text }) });
     await loadTicketWorkspace(); showCrmToast('Added to the ticket', 'success');
   } catch (e) { showCrmToast(e.message || 'Could not add', 'danger'); }
 }
@@ -3688,13 +3688,13 @@ async function twAddTask() {
   const title = titleEl ? titleEl.value.trim() : '';
   if (!title) { showCrmToast('Task title is required', 'danger'); return; }
   try {
-    await apiJson('/api/crm/tasks', { method: 'POST', body: { title: title, customer_id: crmWs.ticket.customer_id, ticket_id: crmWsTicketId, assigned_agent_id: crmWs.ticket.assigned_agent_id || null, due_at: dueEl && dueEl.value ? (dueEl.value + ' 23:59:59') : null } });
+    await apiJson('/api/crm/tasks', { method: 'POST', body: JSON.stringify({ title: title, customer_id: crmWs.ticket.customer_id, ticket_id: crmWsTicketId, assigned_agent_id: crmWs.ticket.assigned_agent_id || null, due_at: dueEl && dueEl.value ? (dueEl.value + ' 23:59:59') : null }) });
     await loadTicketWorkspace(); showCrmToast('Task added', 'success');
   } catch (e) { showCrmToast(e.message || 'Task failed', 'danger'); }
 }
 
 async function twTaskDone(id) {
-  try { await apiJson('/api/crm/tasks/' + id, { method: 'PATCH', body: { status: 'Done' } }); await loadTicketWorkspace(); }
+  try { await apiJson('/api/crm/tasks/' + id, { method: 'PATCH', body: JSON.stringify({ status: 'Done' }) }); await loadTicketWorkspace(); }
   catch (e) { showCrmToast(e.message || 'Task update failed', 'danger'); }
 }
 
