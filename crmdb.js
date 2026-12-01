@@ -224,6 +224,18 @@ const TABLES = [
     + 'body TEXT NOT NULL, '
     + 'is_active TINYINT(1) DEFAULT 1'
     + ')',
+    // Admin-defined custom fields for customers; values live as JSON in
+    // crm_customers.custom_fields keyed by field_key.
+    'CREATE TABLE IF NOT EXISTS crm_field_defs ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'field_key VARCHAR(64) NOT NULL UNIQUE, '
+    + 'label VARCHAR(120) NOT NULL, '
+    + "field_type ENUM('text','number','date','select') DEFAULT 'text', "
+    + 'options TEXT NULL, '
+    + 'is_active TINYINT(1) DEFAULT 1, '
+    + 'sort INT DEFAULT 0, '
+    + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP'
+    + ')',
     'CREATE TABLE IF NOT EXISTS crm_sla_policies ('
     + 'priority VARCHAR(16) PRIMARY KEY, '
     + 'response_min INT NOT NULL, '

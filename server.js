@@ -1850,6 +1850,66 @@ app.put('/api/crm/companies/:id', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Custom field definitions (values live on crm_customers.custom_fields).
+app.get('/api/crm/field-defs', async (req, res) => {
+    try {
+        const [rows] = await crmdb.pool.execute('SELECT id, field_key, label, field_type, options, is_active, sort FROM crm_field_defs ORDER BY sort, id');
+        rows.forEach(r => { try { r.options = r.options ? JSON.parse(r.options) : []; } catch (_) { r.options = []; } });
+        res.json({ ok: true, defs: rows });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/crm/field-defs', async (req, res) => {
+    try {
+        if (req.crmAuth && req.crmAuth.role === 'agent') return res.status(403).json({ error: 'supervisors only' });
+        const b = req.body || {};
+        const label = String(b.label || '').trim();
+        if (!label) return res.status(400).json({ error: 'label is required' });
+        const type = ['text', 'number', 'date', 'select'].indexOf(String(b.field_type)) !== -1 ? String(b.field_type) : 'text';
+        let key = label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48);
+        if (!key) key = 'field_' + Date.now().toString(36);
+        const [existing] = await crmdb.pool.execute('SELECT id FROM crm_field_defs WHERE field_key = ?', [key]);
+        if (existing.length) key = (key + '_' + Date.now().toString(36).slice(-4)).slice(0, 64);
+        const opts = Array.isArray(b.options) ? b.options.map(x => String(x).trim()).filter(Boolean).slice(0, 50) : [];
+        const [mx] = await crmdb.pool.execute('SELECT COALESCE(MAX(sort), 0) + 1 AS nxt FROM crm_field_defs');
+        const [r] = await crmdb.pool.execute(
+            'INSERT INTO crm_field_defs (field_key, label, field_type, options, sort) VALUES (?,?,?,?,?)',
+            [key, label.slice(0, 120), type, type === 'select' ? JSON.stringify(opts) : null, mx[0].nxt || 1]);
+        res.status(201).json({ ok: true, id: r.insertId, field_key: key });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.put('/api/crm/field-defs/:id', async (req, res) => {
+    try {
+        if (req.crmAuth && req.crmAuth.role === 'agent') return res.status(403).json({ error: 'supervisors only' });
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
+        const b = req.body || {};
+        const fields = []; const vals = [];
+        if (b.label !== undefined) { fields.push('label = ?'); vals.push(String(b.label).slice(0, 120)); }
+        if (b.is_active !== undefined) { fields.push('is_active = ?'); vals.push(b.is_active ? 1 : 0); }
+        if (b.sort !== undefined) { fields.push('sort = ?'); vals.push(parseInt(b.sort, 10) || 0); }
+        if (b.options !== undefined && Array.isArray(b.options)) { fields.push('options = ?'); vals.push(JSON.stringify(b.options.map(x => String(x).trim()).filter(Boolean).slice(0, 50))); }
+        if (!fields.length) return res.status(400).json({ error: 'no fields' });
+        vals.push(id);
+        const [r] = await crmdb.pool.execute('UPDATE crm_field_defs SET ' + fields.join(', ') + ' WHERE id = ?', vals);
+        if (!r.affectedRows) return res.status(404).json({ error: 'not found' });
+        res.json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.delete('/api/crm/field-defs/:id', async (req, res) => {
+    try {
+        if (req.crmAuth && req.crmAuth.role === 'agent') return res.status(403).json({ error: 'supervisors only' });
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
+        // soft delete: existing customer values keep their meaning
+        const [r] = await crmdb.pool.execute('UPDATE crm_field_defs SET is_active = 0 WHERE id = ?', [id]);
+        if (!r.affectedRows) return res.status(404).json({ error: 'not found' });
+        res.json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.post('/api/crm/click-to-dial', async (req, res) => {
     try {
         if (!amiEnabled()) return res.status(503).json({ error: 'AMI not available' });
