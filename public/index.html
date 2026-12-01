@@ -585,12 +585,14 @@
                 <li class="nav-item"><button class="nav-link" type="button" id="crm-subtab-tickets" onclick="setCrmSubtab('tickets')">Tickets</button></li>
               </ul>
               <button class="btn btn-sm btn-outline-secondary admin-only" id="crm-simulate-btn">Simulate Call Pop</button>
+              <button class="btn btn-sm btn-outline-secondary" id="crm-edit-toggle" onclick="crmToggleEditForm()">✎ Close editor</button>
               <button class="btn btn-sm btn-primary" id="crm-save-customer-btn">Save Profile</button>
             </div>
           </div>
           <div class="card-body crm-form-compact" id="crm-profile-pane">
             <div id="crm-360-wrap" class="mb-3"></div>
             <input type="hidden" id="crm-customer-id">
+            <div id="crm-edit-wrap">
             <div class="row g-2">
               <div class="col-md-6"><label class="form-label">Full name</label><input class="form-control" id="crm-full-name"></div>
               <div class="col-md-6"><label class="form-label">Primary phone</label>
@@ -614,6 +616,7 @@
               <div class="col-12"><label class="form-label">Address</label><input type="text" class="form-control" id="crm-address"></div>
             </div>
             <div class="small text-muted mt-1" id="crm-profile-msg"></div>
+            </div>
           </div>
           <div class="card-body crm-form-compact d-none" id="crm-customer-tickets-pane">
             <div class="mb-3 border rounded p-2">
@@ -636,8 +639,8 @@
 
         <div id="crm-profile-bottom">
           <div class="card mb-2">
-            <div class="card-header py-2"><strong>Log Call / Interaction</strong></div>
-            <div class="card-body crm-form-compact">
+            <div class="card-header py-2 d-flex justify-content-between align-items-center" style="cursor:pointer" onclick="crmToggleLogCall()"><strong>Log Call / Interaction</strong><span class="small text-muted" id="crm-logcall-chev">▸ expand</span></div>
+            <div class="card-body crm-form-compact" id="crm-logcall-body" style="display:none">
               <div class="row g-2">
                 <div class="col-md-3"><label class="form-label">Direction</label><select class="form-select" id="crm-log-direction"><option value="inbound">inbound</option><option value="outbound">outbound</option><option value="manual">manual</option></select></div>
                 <div class="col-md-4"><label class="form-label">Disposition</label><select class="form-select" id="crm-log-disposition"><option value="">(none)</option></select></div>
@@ -649,12 +652,6 @@
                 <button class="btn btn-sm btn-success" id="crm-save-interaction-btn">Save Interaction</button>
               </div>
               <div class="small text-muted mt-1" id="crm-log-msg"></div>
-            </div>
-          </div>
-          <div class="card crm-timeline-card">
-            <div class="card-header py-2"><strong>Interaction Timeline</strong></div>
-            <div class="card-body p-0">
-              <div class="crm-timeline list-group list-group-flush" id="crm-timeline"><div class="list-group-item text-muted">Select a customer to view interactions.</div></div>
             </div>
           </div>
         </div>
@@ -3021,6 +3018,20 @@ function setCrmSubtab(tab) {
   if (crmSubtab === 'tickets' && crmSelectedId) renderCrmCustomerTickets(crmCustomerTickets || []);
 }
 
+function crmToggleEditForm(force) {
+  const w = el('crm-edit-wrap'); if (!w) return;
+  const open = typeof force === 'boolean' ? force : (w.style.display === 'none');
+  w.style.display = open ? '' : 'none';
+  const sv = el('crm-save-customer-btn'); if (sv) sv.style.display = open ? '' : 'none';
+  const tg = el('crm-edit-toggle'); if (tg) tg.textContent = open ? '✎ Close editor' : '✎ Edit profile';
+}
+function crmToggleLogCall(force) {
+  const b = el('crm-logcall-body'); if (!b) return;
+  const open = typeof force === 'boolean' ? force : (b.style.display === 'none');
+  b.style.display = open ? '' : 'none';
+  const ch = el('crm-logcall-chev'); if (ch) ch.textContent = open ? '▾ collapse' : '▸ expand';
+}
+
 function clearCrmProfile(prefillPhone) {
   crmSelectedId = null; crmCustomerTickets = [];
   if (el('crm-360-wrap')) el('crm-360-wrap').innerHTML = '';
@@ -3031,6 +3042,7 @@ function clearCrmProfile(prefillPhone) {
   if (el('crm-assigned-agent')) el('crm-assigned-agent').value = (authMode === 'agent' && currentAgent && currentAgent.id) ? String(currentAgent.id) : '';
   if (el('crm-profile-title')) el('crm-profile-title').textContent = 'New Customer Profile';
   if (el('crm-profile-msg')) el('crm-profile-msg').textContent = '';
+  crmToggleEditForm(true);
   if (el('crm-timeline')) el('crm-timeline').innerHTML = '<div class="list-group-item text-muted">Save/select a customer to view interactions.</div>';
   if (el('crm-customer-tickets-list')) el('crm-customer-tickets-list').innerHTML = '<div class="text-muted small p-2">Save/select a customer to view tickets.</div>';
   if (el('crm-ticket-detail')) el('crm-ticket-detail').innerHTML = '<div class="list-group-item text-muted">Select a ticket to view audit history.</div>';
@@ -3214,6 +3226,7 @@ function setCrmLogContext(agentExt, uniqueid) {
   crmLogContext = { cdr_uniqueid: uniqueid || '', agent_ext: agentExt || (currentAgent && currentAgent.extension) || '' };
   if (el('crm-log-uid')) el('crm-log-uid').textContent = crmLogContext.cdr_uniqueid || '—';
   if (el('crm-log-agent')) el('crm-log-agent').textContent = crmLogContext.agent_ext || '—';
+  if (uniqueid) crmToggleLogCall(true);
 }
 
 async function selectCrmCustomer(id) {
@@ -3222,6 +3235,7 @@ async function selectCrmCustomer(id) {
   const data = await apiJson('api/crm/customers/' + id).catch(()=>null);
   if (!data || !data.customer) return;
   fillCrmProfile(data.customer);
+  crmToggleEditForm(false);
   renderCrmTimeline(data.interactions || []);
   crmCustomerTickets = data.tickets || [];
   renderCrmCustomerTickets(crmCustomerTickets);
