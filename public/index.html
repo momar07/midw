@@ -825,6 +825,7 @@
         <select class="form-select form-select-sm" id="crm-q-bulk-status" style="width:auto"><option value="">Set status…</option><option>Open</option><option>In Progress</option><option>Waiting Customer</option><option>Escalated</option><option>Closed</option></select>
         <select class="form-select form-select-sm" id="crm-q-bulk-priority" style="width:auto"><option value="">Set priority…</option><option>Urgent</option><option>High</option><option>Medium</option><option>Low</option></select>
         <button class="btn btn-sm btn-primary" id="crm-q-bulk-apply" type="button">Apply</button>
+        <button class="btn btn-sm btn-outline-primary" id="crm-q-bulk-merge" type="button" onclick="crmQBulkMerge()">Merge</button>
       </div>
       <details class="px-3 py-1 border-bottom" id="crm-q-sla-editor-wrap">
         <summary class="small fw-semibold" style="cursor:pointer">SLA targets — first response / resolution, in minutes</summary>
@@ -4490,6 +4491,28 @@ async function crmQBulkApply() {
   if (el('crm-q-bulk-status')) el('crm-q-bulk-status').value = '';
   if (el('crm-q-bulk-priority')) el('crm-q-bulk-priority').value = '';
   loadTicketsQueue();
+}
+async function crmQBulkMerge() {
+  const ids = crmQSelectedIds();
+  if (ids.length !== 2) { showCrmToast('Merge', 'Select exactly two tickets to merge.'); return; }
+  const rows = ids.map(id => (crmQueueTickets || []).find(r => r.id === id)).filter(Boolean)
+    .sort((x, y) => x.id - y.id);
+  if (rows.length !== 2) { showCrmToast('Merge', 'Could not read the selected tickets — refresh and try again.'); return; }
+  const a = rows[0], b = rows[1];
+  if (String(a.customer_id) !== String(b.customer_id)) { showCrmToast('Merge', 'Only tickets of the same customer can be merged.'); return; }
+  if (a.status === 'Closed' || b.status === 'Closed') { showCrmToast('Merge', 'A closed ticket cannot take part in a merge.'); return; }
+  const input = window.prompt('Type the number of the ticket to KEEP (' + (a.ticket_number || ('#' + a.id)) + ' or ' + (b.ticket_number || ('#' + b.id)) + '). The other one will be closed and its comments and tasks moved over:', a.ticket_number || '');
+  if (!input) return;
+  const keepNum = input.trim().toUpperCase();
+  const keep = rows.find(r => String(r.ticket_number || '').toUpperCase() === keepNum);
+  if (!keep) { showCrmToast('Merge', 'Type one of the two ticket numbers.'); return; }
+  const gone = rows.find(r => r.id !== keep.id);
+  if (!window.confirm('Merge ' + (gone.ticket_number || ('#' + gone.id)) + ' into ' + (keep.ticket_number || ('#' + keep.id)) + '?')) return;
+  try {
+    await apiJson('/api/crm/tickets/' + gone.id + '/merge', { method: 'POST', body: JSON.stringify({ into_id: keep.id }) });
+    showCrmToast('Merged into ' + (keep.ticket_number || ('#' + keep.id)), 'success');
+    loadTicketsQueue();
+  } catch (e) { showCrmToast(e.message || 'Merge failed', 'danger'); }
 }
 async function loadCrmSlaEditor() {
   const box = el('crm-q-sla-editor');
