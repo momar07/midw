@@ -2783,7 +2783,7 @@ app.patch('/api/crm/deals/:id', async (req, res) => {
             await runCrmRules('deal_stage', {
                 entity_type: 'deal', entity_id: id, customer_id: cur[0].customer_id,
                 deal: { id: id, stage: stageChange.to, value: cur[0].value }, to_stage: stageChange.to,
-            }, 'stage:' + id + ':' + stageChange.to + ':' + Date.now());
+            }, 'stage:' + id + ':' + stageChange.to);
         }
         res.json({ ok: true });
     } catch (e) { res.status(500).json({ error: e.message }); }
