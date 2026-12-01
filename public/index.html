@@ -3466,6 +3466,13 @@ async function renderCrm360(id) {
     || '<div class="small text-muted py-1">No extra numbers.</div>';
   const chips = [['', 'All'], ['call', 'Calls'], ['whatsapp', 'WhatsApp'], ['ticket', 'Tickets'], ['note', 'Notes'], ['task', 'Tasks'], ['deal', 'Deals']]
     .map(([k, label]) => '<button type="button" class="btn btn-sm ' + (crm360Kind === k ? 'btn-primary' : 'btn-outline-secondary') + ' me-1 mb-1" onclick="crm360SetKind(\'' + k + '\')">' + label + '</button>').join('');
+  // Rescue AGAIN right before the wipe: a render that started earlier can
+  // complete after a later render already moved the card into the slot —
+  // without this, that innerHTML assignment destroys the card node for
+  // the rest of the session (fast tab switches hit exactly this).
+  const logCardEl2 = el('crm-log-card');
+  const logHome2 = el('crm-profile-bottom');
+  if (logCardEl2 && logHome2 && logCardEl2.parentNode !== logHome2) logHome2.insertBefore(logCardEl2, logHome2.firstChild);
   wrap.innerHTML =
     '<div class="card mb-2"><div class="card-body py-2">'
     + '<div class="d-flex flex-wrap align-items-center gap-3">'
@@ -5308,7 +5315,7 @@ async function runFeSelftest() {
       await feWaitFor('360 header', () => feText('crm-360-wrap').includes(TAG + ' Customer'));
       feCheck('360 opens on the fixture customer', true);
       crm360SetKind('deal');
-      await feWaitFor('360 deals card', () => feText('crm-360-wrap').includes(TAG + ' deal'));
+      await feWaitFor('360 deals card', () => !!el('crm360-deal-title') && feText('crm-360-wrap').includes(TAG + ' deal'));
       feCheck('Deals tab shows the deals card with the fixture deal', true);
       crm360SetKind('call');
       await feWaitFor('360 log call card', () => {
@@ -5318,7 +5325,7 @@ async function runFeSelftest() {
       });
       feCheck('Calls tab surfaces the Log Call card', true);
       crm360SetKind('task');
-      await feWaitFor('360 tasks card', () => feText('crm-360-wrap').includes('Open tasks'));
+      await feWaitFor('360 tasks card', () => !!el('crm360-task-title') && feText('crm-360-wrap').includes('Open tasks'));
       feCheck('Tasks tab shows the open-tasks card', true);
       crm360SetKind('');
     });
