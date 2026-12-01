@@ -109,6 +109,23 @@ async function ensureAgentNameColumn() {
     }
 }
 
+// Supervisor flag on the agent row, stamped from the Manage Agents
+// "WhatsApp supervisor" checkbox. The CRM reads it to grant supervisor
+// powers (merge, SLA policies, field defs, segment delete) to an agent
+// account without a separate admin login.
+async function ensureSupervisorColumn() {
+    try {
+        const [rows] = await pool.execute(
+            "SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'cc_agents' AND COLUMN_NAME = 'is_supervisor' LIMIT 1"
+        );
+        if (!rows.length) {
+            await pool.execute('ALTER TABLE cc_agents ADD COLUMN is_supervisor TINYINT(1) NOT NULL DEFAULT 0');
+        }
+    } catch (e) {
+        if (!/Duplicate column/i.test(String(e && e.message || ''))) console.warn('is_supervisor column: ' + e.message);
+    }
+}
+
 // The sip secret of the extension, Issabel keeps it in the sip table.
 async function sipSecret(extension) {
     const [rows] = await pool.execute(
@@ -270,8 +287,8 @@ async function createAgent(agent) {
     const issabelUserId = Number.isInteger(agent.issabel_user_id) && agent.issabel_user_id > 0 ? agent.issabel_user_id : null;
     const agentName = agent.agent_name ? String(agent.agent_name).trim().slice(0, 120) : null;
     const [result] = await pool.execute(
-        'INSERT INTO cc_agents (username, agent_name, password, sip_extension, is_active, issabel_username, issabel_user_id) VALUES (?, ?, ?, ?, 1, ?, ?)',
-        [agent.username, agentName || null, agent.password, agent.sip_extension, issabelUser || null, issabelUserId]);
+        'INSERT INTO cc_agents (username, agent_name, password, sip_extension, is_active, issabel_username, issabel_user_id, is_supervisor) VALUES (?, ?, ?, ?, 1, ?, ?, ?)',
+        [agent.username, agentName || null, agent.password, agent.sip_extension, issabelUser || null, issabelUserId, agent.is_supervisor ? 1 : 0]);
     await setAgentQueues(result.insertId, agent.queues);
     return result.insertId;
 }
@@ -305,6 +322,10 @@ async function updateAgent(id, agent) {
     if (agent.issabel_user_id !== undefined) {
         fields.push('issabel_user_id = ?');
         values.push(Number.isInteger(agent.issabel_user_id) && agent.issabel_user_id > 0 ? agent.issabel_user_id : null);
+    }
+    if (agent.is_supervisor !== undefined) {
+        fields.push('is_supervisor = ?');
+        values.push(agent.is_supervisor ? 1 : 0);
     }
     if (agent.is_active !== undefined) {
         fields.push('is_active = ?');

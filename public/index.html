@@ -146,6 +146,7 @@
   .crm-sticky-top { position: sticky; top: 0; background:#fff; z-index:2; }
 
   body.agent-mode .admin-only { display:none !important; }
+  body.agent-mode.crm-supervisor .admin-only.supervisor-ok { display:block !important; }
   .agent-only { display:none !important; }
   body.agent-mode .agent-only { display:inline-flex !important; }
   body.agent-mode li.agent-only, body.agent-mode div.agent-only { display:block !important; }
@@ -177,7 +178,7 @@
       <li class="nav-item admin-only"><a class="nav-link" href="#recordings" data-view="recordings" onclick="event.preventDefault();showView('recordings')">Recordings</a></li>
       <li class="nav-item"><a class="nav-link" href="#crm" data-view="crm" onclick="event.preventDefault();showView('crm')">CRM</a></li>
       <li class="nav-item"><a class="nav-link" href="#crm-companies" data-view="crm-companies" onclick="event.preventDefault();showView('crm-companies')">Companies</a></li>
-      <li class="nav-item"><a class="nav-link" href="#crm-my-tasks" data-view="crm-my-tasks" onclick="event.preventDefault();showView('crm-my-tasks')">My Tasks</a></li>
+      <li class="nav-item"><a class="nav-link" href="#crm-my-tasks" data-view="crm-my-tasks" onclick="event.preventDefault();showView('crm-my-tasks')">Tasks</a></li>
       <li class="nav-item agent-only"><a class="nav-link" href="#crm-tickets" data-view="crm-tickets" onclick="event.preventDefault();showView('crm-tickets')">Tickets Queue</a></li>
       <li class="nav-item admin-only"><a class="nav-link" href="#agents" data-view="agents" onclick="event.preventDefault();showView('agents')">Agents</a></li>
       <li class="nav-item admin-only"><a class="nav-link" href="#pauses" data-view="pauses" onclick="event.preventDefault();showView('pauses')">Pauses</a></li>
@@ -653,7 +654,7 @@
             <div id="crm-custom-fields" class="row g-2 mt-1"></div>
             <div class="small text-muted mt-1" id="crm-profile-msg"></div>
             </div>
-            <details class="mt-2 admin-only" id="crm-field-defs-wrap">
+            <details class="mt-2 admin-only supervisor-ok" id="crm-field-defs-wrap">
               <summary class="small fw-semibold" style="cursor:pointer">Custom fields — manage (admin)</summary>
               <div id="crm-field-defs-list" class="mt-2"></div>
               <div class="d-flex gap-1 mt-2 flex-wrap align-items-center">
@@ -736,27 +737,38 @@
   </div>
 
   <div class="view" id="view-crm-my-tasks">
-    <div class="card">
+    <div class="card mb-2">
       <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
         <strong>Tasks</strong>
+        <span class="small text-muted" id="crm-tasks-summary"></span>
+      </div>
+      <div class="card-body py-2">
         <div class="d-flex flex-wrap gap-2 align-items-center">
-          <label class="small mb-0"><input type="checkbox" id="crm-mytasks-mine" onchange="loadMyTasks()"> Mine only</label>
-          <label class="small mb-0"><input type="checkbox" id="crm-mytasks-overdue" onchange="loadMyTasks()"> Overdue only</label>
-          <select class="form-select form-select-sm" id="crm-mytasks-status" style="width:auto" onchange="loadMyTasks()"><option value="Open">Open</option><option value="all">All</option><option value="Done">Done</option><option value="Cancelled">Cancelled</option></select>
-          <button class="btn btn-sm btn-outline-secondary" onclick="loadMyTasks()">Refresh</button>
+          <select class="form-select form-select-sm" id="crm-tasks-status" style="width:auto" onchange="loadTasksPage()"><option value="Open">Open</option><option value="all">All statuses</option><option value="Done">Done</option><option value="Cancelled">Cancelled</option></select>
+          <select class="form-select form-select-sm" id="crm-tasks-assignee" style="width:auto;min-width:150px" onchange="loadTasksPage()"><option value="">All assignees</option><option value="mine">Mine</option><option value="unassigned">Unassigned</option></select>
+          <select class="form-select form-select-sm" id="crm-tasks-priority" style="width:auto" onchange="loadTasksPage()"><option value="">Any priority</option><option>High</option><option>Medium</option><option>Low</option></select>
+          <label class="small mb-0"><input type="checkbox" id="crm-tasks-overdue" onchange="loadTasksPage()"> Overdue only</label>
+          <input type="search" class="form-control form-control-sm" id="crm-tasks-q" placeholder="Search title or customer…" style="width:210px" oninput="crmTasksSearchDebounced()">
+          <button class="btn btn-sm btn-outline-secondary" onclick="loadTasksPage()">Refresh</button>
+          <span class="badge bg-primary d-none" id="crm-tasks-customer-chip"></span>
         </div>
       </div>
-      <div class="card-body py-2 border-bottom">
-        <div class="d-flex flex-wrap gap-1">
-          <input class="form-control form-control-sm" id="crm-mytasks-title" placeholder="Quick task — title…" style="flex:1;min-width:220px">
-          <input type="date" class="form-control form-control-sm" id="crm-mytasks-due" style="width:150px;flex:none">
-          <select class="form-select form-select-sm" id="crm-mytasks-priority" style="width:auto"><option>Medium</option><option>High</option><option>Low</option></select>
-          <button class="btn btn-sm btn-primary" onclick="crmMyTaskAdd()">Add task</button>
-        </div>
-        <div class="small text-muted mt-1">Quick tasks are assigned to you. To attach a task to a customer or a ticket, add it from the customer profile or the ticket page.</div>
-      </div>
-      <div class="card-body p-0"><div id="crm-mytasks-list"><div class="text-muted small p-3">Loading…</div></div></div>
     </div>
+    <div class="card mb-2">
+      <div class="card-header py-2"><strong>New task</strong></div>
+      <div class="card-body py-2">
+        <div class="d-flex flex-wrap gap-1 mb-1">
+          <input class="form-control form-control-sm" id="crm-tasks-new-title" placeholder="Task title…" style="flex:2;min-width:200px">
+          <select class="form-select form-select-sm" id="crm-tasks-new-customer" style="flex:1;min-width:170px"><option value="">— Customer (optional) —</option></select>
+          <select class="form-select form-select-sm" id="crm-tasks-new-assignee" style="flex:1;min-width:150px"><option value="">Assign to… (me)</option></select>
+          <select class="form-select form-select-sm" id="crm-tasks-new-priority" style="width:auto"><option>Medium</option><option>High</option><option>Low</option></select>
+          <input type="datetime-local" class="form-control form-control-sm" id="crm-tasks-new-due" style="width:190px;flex:none">
+          <button class="btn btn-sm btn-primary" onclick="crmTaskCreate()">Add task</button>
+        </div>
+        <input class="form-control form-control-sm" id="crm-tasks-new-notes" placeholder="Details / notes (optional)">
+      </div>
+    </div>
+    <div class="card"><div class="card-body p-0"><div id="crm-mytasks-list"><div class="text-muted small p-3">Loading…</div></div></div></div>
   </div>
 
   <div class="view" id="view-crm-companies">
@@ -1045,7 +1057,7 @@ function showView(name) {
     if (name === 'crm-tickets') { initCrmTicketsQueueView(); applyCrmDeepLinkLayout(); }
     if (name === 'crm-ticket' && crmWsTicketId) { loadTicketWorkspace(); }
     if (name === 'crm-companies') { loadCrmCompanies(); }
-    if (name === 'crm-my-tasks') { initMyTasks(); }
+    if (name === 'crm-my-tasks') { initTasksPage(); }
     if (name === 'crm-sales') { applyCrmDeepLinkLayout(); }
     if (name === 'crm-reports') { applyCrmDeepLinkLayout(); initTicketReport(); }
 }
@@ -2539,6 +2551,7 @@ async function fetchCrmSession() {
     const d = await r.json().catch(()=>null);
     if (!d || !d.ok) return null;
     issabelUser = d.issabel_user || issabelUser || '';
+    window.crmIsSupervisor = !!d.is_supervisor;
     authMode = d.role === 'agent' ? 'agent' : 'admin';
     currentAgent = d.role === 'agent' ? { id: d.agent_id, username: d.agent_name, extension: d.agent_ext } : null;
     applyAuthMode();
@@ -2578,6 +2591,7 @@ function updateIdentityBadge() {
 function applyAuthMode() {
   const agent = authMode === 'agent';
   document.body.classList.toggle('agent-mode', agent);
+  document.body.classList.toggle('crm-supervisor', !!window.crmIsSupervisor);
   if (el('app-brand')) el('app-brand').textContent = agent ? 'Agent Workspace' : 'NELO DASHBOARD';
   // Inside Issabel the sidebar already navigates between the views
   // (Live Monitor / Manage Agents / Pauses / Reports / CRM / Report
@@ -3222,12 +3236,6 @@ async function renderCrm360(id) {
     '<div class="d-flex justify-content-between align-items-center border-bottom py-1"><a href="#" class="small text-decoration-none" onclick="openTicketWorkspace(' + t.id + ');return false;"><span class="mono">' + escapeHtml(t.ticket_number || ('#' + t.id)) + '</span> · ' + escapeHtml(t.subject || '') + '</a>'
     + '<span class="badge bg-warning text-dark">' + escapeHtml(t.status || '') + '</span></div>').join('')
     || '<div class="small text-muted py-1">No open tickets.</div>';
-  const tasks = (data.open_tasks || []).map(t => {
-    const overdue = t.due_at && new Date(String(t.due_at).replace(' ', 'T')).getTime() < Date.now();
-    return '<div class="d-flex justify-content-between align-items-center border-bottom py-1"><div class="small' + (overdue ? ' text-danger fw-semibold' : '') + '">'
-      + escapeHtml(t.title || '') + (t.due_at ? ' <span class="text-muted">· ' + crm360Fmt(t.due_at) + '</span>' : '') + '</div>'
-      + '<button type="button" class="btn btn-sm btn-outline-success py-0" onclick="crm360DoneTask(' + t.id + ')">Done</button></div>';
-  }).join('') || '<div class="small text-muted py-1">No open tasks.</div>';
   const phones = (data.phones || []).map(p =>
     '<div class="small py-1 border-bottom"><span class="mono">' + escapeHtml(p.phone || '') + '</span> <span class="text-muted">' + escapeHtml(p.label || '') + (p.is_primary ? ' · primary' : '') + '</span></div>').join('')
     || '<div class="small text-muted py-1">No extra numbers.</div>';
@@ -3244,7 +3252,7 @@ async function renderCrm360(id) {
     + '<button type="button" class="btn btn-sm btn-success" onclick="crm360Call()">📞 Call</button>'
     + '<button type="button" class="btn btn-sm btn-outline-success" onclick="window.open(\'/wa/\',\'_blank\')">💬 WhatsApp</button>'
     + '<button type="button" class="btn btn-sm btn-outline-primary" onclick="setCrmSubtab(\'tickets\')">🎫 New Ticket</button>'
-    + '<button type="button" class="btn btn-sm btn-outline-secondary" onclick="crm360FocusTask()">✔ Add Task</button>'
+    + '<button type="button" class="btn btn-sm btn-outline-secondary" onclick="crm360OpenTasks()">✔ Tasks</button>'
     + '</div></div></div></div>'
     + '<div class="row g-2 mb-2">'
     + stat('Calls', st.calls) + stat('WhatsApp events', st.whatsapp_events) + stat('Open tickets', st.open_tickets)
@@ -3258,9 +3266,6 @@ async function renderCrm360(id) {
     + '<div class="text-center mt-1"><button type="button" class="btn btn-sm btn-link" onclick="crm360LoadMore()">Load more</button></div>'
     + '</div></div></div>'
     + '<div class="col-md-5"><div class="card mb-2"><div class="card-body py-2"><div class="fw-semibold mb-1">Open tickets</div>' + tickets + '</div></div>'
-    + '<div class="card mb-2"><div class="card-body py-2"><div class="fw-semibold mb-1">Tasks</div>'
-    + '<div class="d-flex gap-1 mb-1"><input class="form-control form-control-sm" id="crm360-task-title" placeholder="New task…"><input type="datetime-local" class="form-control form-control-sm" id="crm360-task-due" style="max-width:180px"><button type="button" class="btn btn-sm btn-primary" onclick="crm360AddTask()">Add</button></div>'
-    + '<div id="crm360-tasks">' + tasks + '</div></div></div>'
     + '<div class="card"><div class="card-body py-2"><div class="fw-semibold mb-1">Phones &amp; tags</div>' + phones
     + '<div class="d-flex gap-1 mt-2"><input class="form-control form-control-sm" id="crm360-phone" placeholder="Add a phone number…"><button type="button" class="btn btn-sm btn-outline-primary" onclick="crm360AddPhone()">Add</button></div>'
     + '<div class="d-flex gap-1 mt-2"><input class="form-control form-control-sm" id="crm360-tag-name" placeholder="New tag name…"><button type="button" class="btn btn-sm btn-outline-secondary" onclick="crm360AddTag()">+ Tag</button></div>'
@@ -3309,7 +3314,12 @@ async function loadCrm360Timeline(id, append) {
 function crm360SetKind(k) { crm360Kind = k || ''; if (crmSelectedId) renderCrm360(crmSelectedId); }
 function crm360LoadMore() { if (crmSelectedId) loadCrm360Timeline(crmSelectedId, true); }
 function crm360Call() { const b = el('crm-call-primary'); if (b) b.click(); }
-function crm360FocusTask() { const i = el('crm360-task-title'); if (i) { i.focus(); i.scrollIntoView({ block: 'center' }); } }
+function crm360OpenTasks() {
+  // Tasks live on their own page now; open it filtered to this customer.
+  const c = (crmCustomers || []).find(x => String(x.id) === String(crmSelectedId));
+  crmTasksCustomerFilter = crmSelectedId ? { id: crmSelectedId, name: c ? (c.full_name || '') : '' } : null;
+  showView('crm-my-tasks');
+}
 
 async function crm360AddNote() {
   const inp = el('crm360-note');
@@ -3317,18 +3327,6 @@ async function crm360AddNote() {
   if (!text || !crmSelectedId) return;
   await apiJson('api/crm/customers/' + crmSelectedId + '/notes', { method: 'POST', body: JSON.stringify({ text }) }).catch(() => null);
   renderCrm360(crmSelectedId);
-}
-async function crm360AddTask() {
-  const t = el('crm360-task-title');
-  const d = el('crm360-task-due');
-  const title = t ? t.value.trim() : '';
-  if (!title || !crmSelectedId) return;
-  await apiJson('api/crm/tasks', { method: 'POST', body: JSON.stringify({ customer_id: crmSelectedId, title, due_at: d && d.value ? d.value : null }) }).catch(() => null);
-  renderCrm360(crmSelectedId);
-}
-async function crm360DoneTask(taskId) {
-  await apiJson('api/crm/tasks/' + taskId, { method: 'PATCH', body: JSON.stringify({ status: 'Done' }) }).catch(() => null);
-  if (crmSelectedId) renderCrm360(crmSelectedId);
 }
 async function crm360AddPhone() {
   const inp = el('crm360-phone');
@@ -3730,7 +3728,7 @@ function renderTicketWorkspace() {
     + '<span class="flex-grow-1"></span>'
     + (showClaim ? '<button class="btn btn-sm btn-outline-primary" onclick="twClaim()">Claim</button>' : '')
     + '<button class="btn btn-sm btn-outline-secondary" onclick="document.getElementById(\'tw-task-title\').focus()">+ Task</button>'
-    + (authMode !== 'agent' && t.status !== 'Closed' ? '<button class="btn btn-sm btn-outline-secondary" onclick="twMerge()">Merge…</button>' : '')
+    + ((authMode !== 'agent' || window.crmIsSupervisor) && t.status !== 'Closed' ? '<button class="btn btn-sm btn-outline-secondary" onclick="twMerge()">Merge…</button>' : '')
     + (t.status !== 'Closed' ? '<button class="btn btn-sm btn-success" onclick="twPatch(\'status\', \'Closed\')">Close ticket</button>' : '')
     + '</div></div></div>'
     + '<div class="row g-2"><div class="col-lg-8">'
@@ -4140,7 +4138,7 @@ async function loadCrmSegments() {
 function crmSegmentDeleteVisibility() {
   const del = el('crm-segment-delete');
   const sel = el('crm-segment-select');
-  if (del) del.classList.toggle('d-none', !(sel && sel.value) || authMode === 'agent');
+  if (del) del.classList.toggle('d-none', !(sel && sel.value) || (authMode === 'agent' && !window.crmIsSupervisor));
 }
 async function crmFillSegmentFormSelects() {
   const cat = el('crm-seg-category');
@@ -4223,56 +4221,128 @@ async function crmDeleteSegment() {
   } catch (e) { showCrmToast(e.message || 'Delete failed', 'danger'); }
 }
 
-// ----- My Tasks -----
-function initMyTasks() {
-  const mine = el('crm-mytasks-mine');
-  if (mine && authMode === 'agent') mine.checked = true;
-  loadMyTasks();
+// ----- Tasks page -----
+let crmTasksCustomerFilter = null;
+let crmTasksCustomersCache = null;
+let crmTasksSearchTimer = null;
+function crmTasksSearchDebounced() { clearTimeout(crmTasksSearchTimer); crmTasksSearchTimer = setTimeout(loadTasksPage, 300); }
+function crmTaskAgentOptions(selected, includeBlank) {
+  const opts = (crmAgentsList || []).map(a => '<option value="' + a.id + '"' + (String(selected) === String(a.id) ? ' selected' : '') + '>' + escapeHtml(a.agent_name || a.username || ('#' + a.id)) + '</option>').join('');
+  return (includeBlank ? '<option value="">Unassigned</option>' : '') + opts;
 }
-async function loadMyTasks() {
+async function initTasksPage() {
+  if (!crmAgentsList || !crmAgentsList.length) { try { await loadCrmAgentsForSelects(); } catch (e) {} }
+  const fa = el('crm-tasks-assignee');
+  if (fa && fa.options.length <= 3) {
+    fa.innerHTML = '<option value="">All assignees</option><option value="mine">Mine</option><option value="unassigned">Unassigned</option>'
+      + (crmAgentsList || []).map(a => '<option value="' + a.id + '">' + escapeHtml(a.agent_name || a.username || ('#' + a.id)) + '</option>').join('');
+    if (authMode === 'agent') fa.value = 'mine';
+  }
+  const na = el('crm-tasks-new-assignee');
+  if (na && na.options.length <= 1) na.innerHTML = '<option value="">Assign to… (me)</option>' + crmTaskAgentOptions(null, false);
+  if (!crmTasksCustomersCache) {
+    const d = await apiJson('api/crm/customers?limit=200&owner=all').catch(() => null);
+    crmTasksCustomersCache = (d && d.rows) || [];
+    const nc = el('crm-tasks-new-customer');
+    if (nc) nc.innerHTML = '<option value="">— Customer (optional) —</option>' + crmTasksCustomersCache.map(c => '<option value="' + c.id + '">' + escapeHtml((c.full_name || '') + ' · ' + (c.primary_phone || '')) + '</option>').join('');
+  }
+  const chip = el('crm-tasks-customer-chip');
+  if (chip) {
+    if (crmTasksCustomerFilter) {
+      chip.textContent = 'Customer: ' + (crmTasksCustomerFilter.name || ('#' + crmTasksCustomerFilter.id)) + ' ✕';
+      chip.classList.remove('d-none');
+      chip.style.cursor = 'pointer';
+      chip.title = 'Clear the customer filter';
+      chip.onclick = () => { crmTasksCustomerFilter = null; initTasksPage(); };
+      const nc = el('crm-tasks-new-customer');
+      if (nc) nc.value = String(crmTasksCustomerFilter.id);
+    } else {
+      chip.classList.add('d-none');
+      chip.textContent = '';
+    }
+  }
+  loadTasksPage();
+}
+async function loadTasksPage() {
   const wrap = el('crm-mytasks-list');
   if (!wrap) return;
-  const status = (el('crm-mytasks-status') || {}).value || 'Open';
-  const mine = el('crm-mytasks-mine') && el('crm-mytasks-mine').checked;
-  const overdueOnly = el('crm-mytasks-overdue') && el('crm-mytasks-overdue').checked;
+  const status = (el('crm-tasks-status') || {}).value || 'Open';
+  const prio = (el('crm-tasks-priority') || {}).value || '';
+  const asg = (el('crm-tasks-assignee') || {}).value || '';
+  const q = ((el('crm-tasks-q') || {}).value || '').trim();
+  const overdueOnly = el('crm-tasks-overdue') && el('crm-tasks-overdue').checked;
+  const qs = new URLSearchParams({ status: status });
+  if (prio) qs.set('priority', prio);
+  if (q) qs.set('q', q);
+  if (asg === 'mine') qs.set('mine', '1');
+  else if (asg === 'unassigned') qs.set('unassigned', '1');
+  else if (asg) qs.set('assigned_agent_id', asg);
+  if (crmTasksCustomerFilter) qs.set('customer_id', String(crmTasksCustomerFilter.id));
   try {
-    const d = await apiJson('/api/crm/tasks?status=' + encodeURIComponent(status) + (mine ? '&mine=1' : ''));
+    const d = await apiJson('/api/crm/tasks?' + qs.toString());
     let rows = (d && d.tasks) || [];
     if (overdueOnly) rows = rows.filter(tk => tk.status === 'Open' && tk.due_at && new Date(String(tk.due_at).replace(' ', 'T')).getTime() < Date.now());
+    const sum = el('crm-tasks-summary');
+    if (sum) {
+      const od = rows.filter(tk => tk.status === 'Open' && tk.due_at && new Date(String(tk.due_at).replace(' ', 'T')).getTime() < Date.now()).length;
+      sum.textContent = rows.length + ' tasks' + (od ? ' · ' + od + ' overdue' : '');
+    }
     if (!rows.length) { wrap.innerHTML = '<div class="text-muted small p-3">No tasks match.</div>'; return; }
     wrap.innerHTML = rows.map(tk => {
       const overdue = tk.status === 'Open' && tk.due_at && new Date(String(tk.due_at).replace(' ', 'T')).getTime() < Date.now();
-      return '<div class="d-flex flex-wrap align-items-center gap-2 px-3 py-2 border-bottom">'
-        + '<span>' + (tk.status === 'Done' ? '☑' : '☐') + '</span>'
+      return '<div class="px-3 py-2 border-bottom">'
+        + '<div class="d-flex flex-wrap align-items-center gap-2">'
+        + '<span>' + (tk.status === 'Done' ? '☑' : (tk.status === 'Cancelled' ? '⊘' : '☐')) + '</span>'
         + '<span class="fw-semibold">' + escapeHtml(tk.title || '') + '</span>'
-        + (tk.priority && tk.priority !== 'Medium' ? '<span class="badge ' + (tk.priority === 'High' ? 'bg-danger' : 'bg-secondary') + '">' + escapeHtml(tk.priority) + '</span>' : '')
+        + '<select class="form-select form-select-sm" style="width:auto" onchange="crmTaskPatch(' + tk.id + ', {priority: this.value})">'
+        + ['High', 'Medium', 'Low'].map(p => '<option' + (tk.priority === p ? ' selected' : '') + '>' + p + '</option>').join('') + '</select>'
         + (tk.customer_id ? '<a href="#" class="small" onclick="crmGoCustomer(' + tk.customer_id + ');return false;">' + escapeHtml(tk.customer_name || ('Customer #' + tk.customer_id)) + '</a>' : '')
         + (tk.ticket_id ? '<a href="#" class="badge bg-info text-dark text-decoration-none" onclick="crmGoTicket(' + tk.ticket_id + ');return false;">' + escapeHtml(tk.ticket_number || ('Ticket #' + tk.ticket_id)) + '</a>' : '')
-        + '<span class="small ' + (overdue ? 'text-danger fw-bold' : 'text-muted') + '">' + (tk.due_at ? 'due ' + escapeHtml(crmFmtDate(tk.due_at)) + (overdue ? ' · overdue' : '') : 'no due date') + '</span>'
-        + (tk.assigned_agent_name ? '<span class="small text-muted">' + escapeHtml(tk.assigned_agent_name) + '</span>' : '')
         + '<span class="flex-grow-1"></span>'
-        + (tk.status === 'Open' ? '<button class="btn btn-sm btn-outline-success" onclick="crmMyTaskSetStatus(' + tk.id + ', \'Done\')">Done</button>' : '')
-        + (tk.status === 'Done' ? '<button class="btn btn-sm btn-outline-secondary" onclick="crmMyTaskSetStatus(' + tk.id + ', \'Open\')">Reopen</button>' : '')
-        + '</div>';
+        + (tk.status === 'Open' ? '<button class="btn btn-sm btn-outline-success" onclick="crmTaskPatch(' + tk.id + ', {status: \'Done\'})">Done</button>' : '')
+        + (tk.status === 'Done' ? '<button class="btn btn-sm btn-outline-secondary" onclick="crmTaskPatch(' + tk.id + ', {status: \'Open\'})">Reopen</button>' : '')
+        + '<button class="btn btn-sm btn-outline-danger" onclick="crmTaskDelete(' + tk.id + ')">Delete</button>'
+        + '</div>'
+        + (tk.notes ? '<div class="small text-muted mt-1">' + escapeHtml(tk.notes) + '</div>' : '')
+        + '<div class="d-flex flex-wrap align-items-center gap-2 mt-1 small text-muted">'
+        + '<span>Assignee:</span><select class="form-select form-select-sm" style="width:auto" onchange="crmTaskPatch(' + tk.id + ', {assigned_agent_id: this.value === \'\' ? null : Number(this.value)})">' + crmTaskAgentOptions(tk.assigned_agent_id, true) + '</select>'
+        + '<span class="' + (overdue ? 'text-danger fw-bold' : '') + '">Due: <input type="datetime-local" class="form-control form-control-sm d-inline-block" style="width:190px" value="' + (tk.due_at ? escapeHtml(String(tk.due_at).replace(' ', 'T').slice(0, 16)) : '') + '" onchange="crmTaskPatch(' + tk.id + ', {due_at: this.value || null})">' + (overdue ? ' · overdue' : '') + '</span>'
+        + '<span>Created ' + escapeHtml(crmFmtDate(tk.created_at)) + (tk.completed_at ? ' · Done ' + escapeHtml(crmFmtDate(tk.completed_at)) : '') + '</span>'
+        + '</div></div>';
     }).join('');
   } catch (e) {
     wrap.innerHTML = '<div class="text-danger small p-3">' + escapeHtml(e.message || 'load failed') + '</div>';
   }
 }
-async function crmMyTaskSetStatus(id, status) {
-  try { await apiJson('/api/crm/tasks/' + id, { method: 'PATCH', body: JSON.stringify({ status: status }) }); loadMyTasks(); }
-  catch (e) { showCrmToast(e.message || 'Task update failed', 'danger'); }
+async function crmTaskPatch(id, fields) {
+  try { await apiJson('/api/crm/tasks/' + id, { method: 'PATCH', body: JSON.stringify(fields) }); loadTasksPage(); }
+  catch (e) { showCrmToast(e.message || 'Task update failed', 'danger'); loadTasksPage(); }
 }
-async function crmMyTaskAdd() {
-  const titleEl = el('crm-mytasks-title');
-  const dueEl = el('crm-mytasks-due');
-  const prioEl = el('crm-mytasks-priority');
+async function crmTaskDelete(id) {
+  if (!window.confirm('Delete this task?')) return;
+  try { await apiJson('/api/crm/tasks/' + id, { method: 'DELETE' }); loadTasksPage(); showCrmToast('Task deleted', 'success'); }
+  catch (e) { showCrmToast(e.message || 'Delete failed', 'danger'); }
+}
+async function crmTaskCreate() {
+  const titleEl = el('crm-tasks-new-title');
   const title = titleEl ? titleEl.value.trim() : '';
   if (!title) { showCrmToast('Task title is required', 'danger'); return; }
+  const cust = (el('crm-tasks-new-customer') || {}).value || '';
+  const asg = (el('crm-tasks-new-assignee') || {}).value || '';
+  const due = (el('crm-tasks-new-due') || {}).value || '';
+  const notes = ((el('crm-tasks-new-notes') || {}).value || '').trim();
   try {
-    await apiJson('/api/crm/tasks', { method: 'POST', body: JSON.stringify({ title: title, priority: prioEl ? prioEl.value : 'Medium', due_at: dueEl && dueEl.value ? (dueEl.value + ' 23:59:59') : null }) });
+    await apiJson('/api/crm/tasks', { method: 'POST', body: JSON.stringify({
+      title: title,
+      customer_id: cust ? Number(cust) : null,
+      assigned_agent_id: asg ? Number(asg) : undefined,
+      priority: (el('crm-tasks-new-priority') || {}).value || 'Medium',
+      due_at: due || null,
+      notes: notes || null,
+    }) });
     if (titleEl) titleEl.value = '';
-    loadMyTasks();
+    if (el('crm-tasks-new-notes')) el('crm-tasks-new-notes').value = '';
+    loadTasksPage();
     showCrmToast('Task added', 'success');
   } catch (e) { showCrmToast(e.message || 'Task add failed', 'danger'); }
 }
@@ -4425,7 +4495,7 @@ async function crmQBulkApply() {
 async function loadCrmSlaEditor() {
   const box = el('crm-q-sla-editor');
   if (!box) return;
-  if (authMode === 'agent') { const w = el('crm-q-sla-editor-wrap'); if (w) w.style.display = 'none'; return; }
+  if (authMode === 'agent' && !window.crmIsSupervisor) { const w = el('crm-q-sla-editor-wrap'); if (w) w.style.display = 'none'; return; }
   const data = await apiJson('api/crm/sla-policies').catch(()=>null);
   const pols = (data && data.policies) || [];
   if (!pols.length) { box.innerHTML = '<span class="small text-muted">No SLA policies.</span>'; return; }

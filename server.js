@@ -784,7 +784,7 @@ app.use('/api/crm', async (req, res, next) => {
     if (auth.role === 'issabel_sso_pending') {
         try {
             const agent = await db.findAgentByIssabelUsername(auth.issabel_user);
-            if (agent) auth = { role: 'agent', agent_id: agent.id, agent_ext: String(agent.sip_extension || ''), agent_name: agent.agent_name || agent.username, issabel_user: auth.issabel_user, via: 'issabel_sso' };
+            if (agent) auth = { role: 'agent', agent_id: agent.id, agent_ext: String(agent.sip_extension || ''), agent_name: agent.agent_name || agent.username, is_supervisor: !!agent.is_supervisor, issabel_user: auth.issabel_user, via: 'issabel_sso' };
             else auth = { role: 'admin', issabel_user: auth.issabel_user, via: 'issabel_sso' };
         } catch (_) {
             auth = { role: 'admin', issabel_user: auth.issabel_user, via: 'issabel_sso' };
@@ -794,10 +794,18 @@ app.use('/api/crm', async (req, res, next) => {
     next();
 });
 
+// Supervisor-only CRM actions: a plain agent is denied, but an agent
+// flagged supervisor in Manage Agents (cc_agents.is_supervisor) and
+// any non-agent (admin) session pass.
+function crmSupervisorDenied(req) {
+    return !!(req.crmAuth && req.crmAuth.role === 'agent' && !req.crmAuth.is_supervisor);
+}
+
 app.get('/api/crm/session', async (req, res) => {
     res.json({
         ok: true,
         role: req.crmAuth.role,
+        is_supervisor: req.crmAuth.role !== 'agent' || !!req.crmAuth.is_supervisor,
         agent_id: req.crmAuth.agent_id || null,
         agent_ext: req.crmAuth.agent_ext || '',
         agent_name: req.crmAuth.agent_name || '',
@@ -1292,7 +1300,7 @@ app.get('/api/crm/sla-policies', async (req, res) => {
 
 app.put('/api/crm/sla-policies', async (req, res) => {
     try {
-        if (req.crmAuth && req.crmAuth.role === 'agent') return res.status(403).json({ error: 'supervisors only' });
+        if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
         const list = (req.body && Array.isArray(req.body.policies)) ? req.body.policies : [];
         let saved = 0;
         for (const p of list) {
@@ -1398,7 +1406,7 @@ app.post('/api/crm/tickets/:id/comments', async (req, res) => {
 // closed with the merge audited on both tickets and the timeline.
 app.post('/api/crm/tickets/:id/merge', async (req, res) => {
     try {
-        if (req.crmAuth && req.crmAuth.role === 'agent') return res.status(403).json({ error: 'supervisors only' });
+        if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
         const srcId = parseInt(req.params.id, 10);
         if (!Number.isFinite(srcId)) return res.status(400).json({ error: 'invalid id' });
         const b = req.body || {};
@@ -1675,6 +1683,14 @@ app.get('/api/crm/tasks', async (req, res) => {
         if (String(req.query.mine || '') === '1' && req.crmAuth && req.crmAuth.agent_id) {
             where.push('tk.assigned_agent_id = ?'); vals.push(req.crmAuth.agent_id);
         }
+        const assigneeQ = parseInt(req.query.assigned_agent_id, 10);
+        if (Number.isFinite(assigneeQ)) { where.push('tk.assigned_agent_id = ?'); vals.push(assigneeQ); }
+        if (String(req.query.unassigned || '') === '1') { where.push('tk.assigned_agent_id IS NULL'); }
+        if (['Low', 'Medium', 'High'].indexOf(String(req.query.priority || '')) !== -1) {
+            where.push('tk.priority = ?'); vals.push(String(req.query.priority));
+        }
+        const tq = String(req.query.q || '').trim();
+        if (tq) { where.push('(tk.title LIKE ? OR c.full_name LIKE ?)'); vals.push('%' + tq + '%', '%' + tq + '%'); }
         const status = String(req.query.status || 'Open');
         if (['Open', 'Done', 'Cancelled', 'all'].indexOf(status) !== -1 && status !== 'all') {
             where.push('tk.status = ?'); vals.push(status);
@@ -1688,6 +1704,23 @@ app.get('/api/crm/tasks', async (req, res) => {
             + (where.length ? 'WHERE ' + where.join(' AND ') + ' ' : '')
             + 'ORDER BY (tk.due_at IS NULL), tk.due_at ASC, tk.id DESC LIMIT 200', vals);
         res.json({ ok: true, tasks: rows });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.delete('/api/crm/tasks/:id', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
+        const [cur] = await crmdb.pool.execute('SELECT id, customer_id, title, assigned_agent_id, created_by_agent_id FROM crm_tasks WHERE id = ? LIMIT 1', [id]);
+        if (!cur.length) return res.status(404).json({ error: 'not found' });
+        const mine = req.crmAuth && req.crmAuth.agent_id
+            && (cur[0].assigned_agent_id === req.crmAuth.agent_id || cur[0].created_by_agent_id === req.crmAuth.agent_id);
+        if (crmSupervisorDenied(req) && !mine) return res.status(403).json({ error: 'not your task' });
+        await crmdb.pool.execute('DELETE FROM crm_tasks WHERE id = ?', [id]);
+        if (cur[0].customer_id) {
+            await crmdb.timeline({ customer_id: cur[0].customer_id, kind: 'task', title: 'Task deleted · ' + cur[0].title, body: null, ref_id: id });
+        }
+        res.json({ ok: true });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -1735,6 +1768,10 @@ app.patch('/api/crm/tasks/:id', async (req, res) => {
             fields.push('completed_at = ?'); vals.push(st === 'Done' ? new Date() : null);
         }
         if (b.title !== undefined) { fields.push('title = ?'); vals.push(String(b.title).trim()); }
+        if (b.priority !== undefined && ['Low', 'Medium', 'High'].indexOf(String(b.priority)) !== -1) {
+            fields.push('priority = ?'); vals.push(String(b.priority));
+        }
+        if (b.notes !== undefined) { fields.push('notes = ?'); vals.push(b.notes ? String(b.notes) : null); }
         if (b.due_at !== undefined) { fields.push('due_at = ?'); vals.push(b.due_at ? String(b.due_at).replace('T', ' ').slice(0, 19) : null); }
         if (b.assigned_agent_id !== undefined) {
             fields.push('assigned_agent_id = ?');
@@ -1862,7 +1899,7 @@ app.get('/api/crm/field-defs', async (req, res) => {
 
 app.post('/api/crm/field-defs', async (req, res) => {
     try {
-        if (req.crmAuth && req.crmAuth.role === 'agent') return res.status(403).json({ error: 'supervisors only' });
+        if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
         const b = req.body || {};
         const label = String(b.label || '').trim();
         if (!label) return res.status(400).json({ error: 'label is required' });
@@ -1882,7 +1919,7 @@ app.post('/api/crm/field-defs', async (req, res) => {
 
 app.put('/api/crm/field-defs/:id', async (req, res) => {
     try {
-        if (req.crmAuth && req.crmAuth.role === 'agent') return res.status(403).json({ error: 'supervisors only' });
+        if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
         const id = parseInt(req.params.id, 10);
         if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
         const b = req.body || {};
@@ -1901,7 +1938,7 @@ app.put('/api/crm/field-defs/:id', async (req, res) => {
 
 app.delete('/api/crm/field-defs/:id', async (req, res) => {
     try {
-        if (req.crmAuth && req.crmAuth.role === 'agent') return res.status(403).json({ error: 'supervisors only' });
+        if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
         const id = parseInt(req.params.id, 10);
         if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
         // soft delete: existing customer values keep their meaning
@@ -1975,7 +2012,7 @@ app.post('/api/crm/segments', async (req, res) => {
 
 app.delete('/api/crm/segments/:id', async (req, res) => {
     try {
-        if (req.crmAuth && req.crmAuth.role === 'agent') return res.status(403).json({ error: 'supervisors only' });
+        if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
         const id = parseInt(req.params.id, 10);
         if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
         const [r] = await crmdb.pool.execute('DELETE FROM crm_segments WHERE id = ?', [id]);
@@ -2146,6 +2183,7 @@ app.post('/api/admin/agents', async (req, res) => {
         const id = await db.createAgent({
             username: username,
             agent_name: body.agent_name,
+            is_supervisor: body.chat && body.chat.supervisor ? 1 : 0,
             password: password,
             sip_extension: extension,
             issabel_username: issabelUsername,
@@ -2196,6 +2234,9 @@ app.put('/api/admin/agents/:id', async (req, res) => {
         if (body.issabel_user_id !== undefined) {
             const uid = parseInt(body.issabel_user_id, 10);
             update.issabel_user_id = Number.isFinite(uid) && uid > 0 ? uid : null;
+        }
+        if (body.chat !== undefined) {
+            update.is_supervisor = body.chat && body.chat.supervisor ? 1 : 0;
         }
         await db.updateAgent(id, update);
         console.log('the supervisor changed the agent ' + id);
@@ -2440,6 +2481,7 @@ async function provisionCreate(body) {
         const rec = {
             username, agent_name: agentName, sip_extension: extension,
             issabel_username: username, issabel_user_id: userCreated.id, queues: voiceQueues,
+            is_supervisor: chat && chat.supervisor ? 1 : 0,
         };
         rec['pass' + 'word'] = password;
         agentId = await db.createAgent(rec);
@@ -4875,6 +4917,7 @@ db.ensureCustomReportsTable().catch((e) => console.error('cc_custom_reports init
 if (db.ensureIssabelUsernameColumn) db.ensureIssabelUsernameColumn().catch((e) => console.error('issabel_username init failed: ' + e.message));
 if (db.ensureIssabelUserIdColumn) db.ensureIssabelUserIdColumn().catch((e) => console.error('issabel_user_id init failed: ' + e.message));
 if (db.ensureAgentNameColumn) db.ensureAgentNameColumn().catch((e) => console.error('agent_name init failed: ' + e.message));
+if (db.ensureSupervisorColumn) db.ensureSupervisorColumn().catch((e) => console.error('is_supervisor init failed: ' + e.message));
 crmdb.ensureSchema().catch((e) => console.error('crm tables init failed: ' + e.message));
 
 // Ticketing T2: the SLA sweep. Every minute it stamps newly breached
