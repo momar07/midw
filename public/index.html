@@ -176,6 +176,7 @@
       <li class="nav-item admin-only"><a class="nav-link" href="#report-builder" data-view="report-builder" onclick="event.preventDefault();showView('report-builder')">Report Builder</a></li>
       <li class="nav-item admin-only"><a class="nav-link" href="#recordings" data-view="recordings" onclick="event.preventDefault();showView('recordings')">Recordings</a></li>
       <li class="nav-item"><a class="nav-link" href="#crm" data-view="crm" onclick="event.preventDefault();showView('crm')">CRM</a></li>
+      <li class="nav-item"><a class="nav-link" href="#crm-companies" data-view="crm-companies" onclick="event.preventDefault();showView('crm-companies')">Companies</a></li>
       <li class="nav-item agent-only"><a class="nav-link" href="#crm-tickets" data-view="crm-tickets" onclick="event.preventDefault();showView('crm-tickets')">Tickets Queue</a></li>
       <li class="nav-item admin-only"><a class="nav-link" href="#agents" data-view="agents" onclick="event.preventDefault();showView('agents')">Agents</a></li>
       <li class="nav-item admin-only"><a class="nav-link" href="#pauses" data-view="pauses" onclick="event.preventDefault();showView('pauses')">Pauses</a></li>
@@ -558,7 +559,10 @@
       <div class="card crm-left-card">
         <div class="card-header d-flex justify-content-between align-items-center gap-2">
           <strong>Customer Directory</strong>
-          <button class="btn btn-sm btn-primary" id="crm-new-btn">+ New</button>
+          <span class="d-flex gap-1">
+            <button class="btn btn-sm btn-outline-secondary" onclick="showView('crm-companies')">🏢 Companies</button>
+            <button class="btn btn-sm btn-primary" id="crm-new-btn">+ New</button>
+          </span>
         </div>
         <div class="card-body pb-2" style="flex:0 0 auto;">
           <div class="d-flex flex-wrap gap-2 mb-2 align-items-center">
@@ -609,7 +613,12 @@
                   <button type="button" class="crm-call-btn" id="crm-call-secondary" title="Click to dial">📞</button>
                 </div>
               </div>
-              <div class="col-md-6"><label class="form-label">Company</label><input class="form-control" id="crm-company"></div>
+              <div class="col-md-6"><label class="form-label">Company</label>
+                <div class="d-flex gap-1">
+                  <select class="form-select" id="crm-company-id"><option value="">— None —</option></select>
+                  <button type="button" class="btn btn-outline-secondary" style="flex:none" title="New company" onclick="crmNewCompanyPrompt()">+</button>
+                </div>
+              </div>
               <div class="col-md-4"><label class="form-label">Email</label><input class="form-control" id="crm-email"></div>
               <div class="col-md-4"><label class="form-label">Category</label><select class="form-select" id="crm-category"><option value="NORMAL">Normal</option><option value="VIP">VIP</option><option value="LEAD">Lead</option><option value="PROSPECT">Prospect</option><option value="ACTIVE_CLIENT">Active Client</option><option value="BLACKLIST">Blacklist</option></select></div>
               <div class="col-md-4"><label class="form-label">Assigned Agent</label><select class="form-select" id="crm-assigned-agent"><option value="">Unassigned</option></select></div>
@@ -687,6 +696,38 @@
         </div>
       </div>
     </div>
+  </div>
+
+  <div class="view" id="view-crm-companies">
+    <div class="card mb-2">
+      <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <strong>Companies</strong>
+        <div class="d-flex flex-wrap gap-2 align-items-center">
+          <input type="search" class="form-control form-control-sm" id="crm-companies-search" placeholder="Search companies" style="width:220px" oninput="loadCrmCompanies()">
+          <button class="btn btn-sm btn-outline-secondary" onclick="showView('crm')">← Customers</button>
+        </div>
+      </div>
+      <div class="card-body py-2 border-bottom">
+        <div class="row g-2 align-items-end">
+          <div class="col-md-3"><label class="form-label small">Name *</label><input class="form-control form-control-sm" id="crm-co-name" placeholder="Company name"></div>
+          <div class="col-md-2"><label class="form-label small">Industry</label><input class="form-control form-control-sm" id="crm-co-industry"></div>
+          <div class="col-md-2"><label class="form-label small">City</label><input class="form-control form-control-sm" id="crm-co-city"></div>
+          <div class="col-md-2"><label class="form-label small">Tax no.</label><input class="form-control form-control-sm" id="crm-co-tax"></div>
+          <div class="col-md-2"><label class="form-label small">Website</label><input class="form-control form-control-sm" id="crm-co-website"></div>
+          <div class="col-md-1 d-grid"><button class="btn btn-sm btn-primary" onclick="crmCreateCompany()">Add</button></div>
+        </div>
+        <div class="small text-muted mt-1" id="crm-co-msg"></div>
+      </div>
+      <div class="card-body p-0">
+        <div class="table-responsive" style="max-height:340px;overflow:auto">
+          <table class="table table-hover align-middle mb-0">
+            <thead class="table-light"><tr><th>Company</th><th>Industry</th><th>City</th><th>Contacts</th><th>Open tickets</th></tr></thead>
+            <tbody id="crm-companies-rows"><tr><td colspan="5" class="text-center text-muted py-3">Loading…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    <div id="crm-company-detail"><div class="text-muted small">Select a company to see its contacts and edit its details.</div></div>
   </div>
 
   <!-- CRM tickets queue -->
@@ -942,6 +983,7 @@ function showView(name) {
     if (name === 'crm') { initCrmView(); applyCrmDeepLinkLayout(); }
     if (name === 'crm-tickets') { initCrmTicketsQueueView(); applyCrmDeepLinkLayout(); }
     if (name === 'crm-ticket' && crmWsTicketId) { loadTicketWorkspace(); }
+    if (name === 'crm-companies') { loadCrmCompanies(); }
     if (name === 'crm-sales') { applyCrmDeepLinkLayout(); }
     if (name === 'crm-reports') { applyCrmDeepLinkLayout(); initTicketReport(); }
 }
@@ -2923,7 +2965,7 @@ function crmCategoryLabel(code) {
 }
 
 async function initCrmView() {
-  try { await Promise.all([loadCrmDispositions(), loadCrmCategories(), loadCrmAgentsForSelects()]); } catch(e) {}
+  try { await Promise.all([loadCrmDispositions(), loadCrmCategories(), loadCrmAgentsForSelects(), loadCrmCompaniesPicker()]); } catch(e) {}
   if (!crmCustomers.length) loadCrmCustomers();
 }
 
@@ -3045,7 +3087,8 @@ function clearCrmProfile(prefillPhone) {
   crmSelectedId = null; crmCustomerTickets = [];
   if (el('crm-360-wrap')) el('crm-360-wrap').innerHTML = '';
   if (el('crm-customer-id')) el('crm-customer-id').value = '';
-  ['crm-full-name','crm-primary-phone','crm-secondary-phone','crm-company','crm-email','crm-address'].forEach(id => { if (el(id)) el(id).value = ''; });
+  ['crm-full-name','crm-primary-phone','crm-secondary-phone','crm-email','crm-address'].forEach(id => { if (el(id)) el(id).value = ''; });
+  if (el('crm-company-id')) el('crm-company-id').value = '';
   if (el('crm-primary-phone') && prefillPhone) el('crm-primary-phone').value = prefillPhone;
   if (el('crm-category')) el('crm-category').value = 'NORMAL';
   if (el('crm-assigned-agent')) el('crm-assigned-agent').value = (authMode === 'agent' && currentAgent && currentAgent.id) ? String(currentAgent.id) : '';
@@ -3259,7 +3302,7 @@ function fillCrmProfile(c) {
   if (el('crm-full-name')) el('crm-full-name').value = c.full_name || '';
   if (el('crm-primary-phone')) el('crm-primary-phone').value = c.primary_phone || '';
   if (el('crm-secondary-phone')) el('crm-secondary-phone').value = c.secondary_phone || '';
-  if (el('crm-company')) el('crm-company').value = c.company || '';
+  crmSetCompanyPicker(c.company_id || null, c.company || '');
   if (el('crm-email')) el('crm-email').value = c.email || '';
   if (el('crm-address')) el('crm-address').value = c.address || '';
   const cat = (c.category_code || (c.tag === 'VIP' ? 'VIP' : c.tag === 'Blacklist' ? 'BLACKLIST' : 'NORMAL')).toUpperCase();
@@ -3296,7 +3339,8 @@ async function saveCrmCustomer() {
     full_name: (el('crm-full-name') && el('crm-full-name').value || '').trim(),
     primary_phone: (el('crm-primary-phone') && el('crm-primary-phone').value || '').trim(),
     secondary_phone: (el('crm-secondary-phone') && el('crm-secondary-phone').value || '').trim(),
-    company: (el('crm-company') && el('crm-company').value || '').trim(),
+    company: (function(){ const s = el('crm-company-id'); if (!s || !s.value) return ''; const o = s.options[s.selectedIndex]; return o ? (o.getAttribute('data-name') || '') : ''; })(),
+    company_id: (el('crm-company-id') && el('crm-company-id').value) ? parseInt(el('crm-company-id').value, 10) : null,
     email: (el('crm-email') && el('crm-email').value || '').trim(),
     category_code: (el('crm-category') && el('crm-category').value) || 'NORMAL',
     assigned_agent_id: (el('crm-assigned-agent') && el('crm-assigned-agent').value) || '',
@@ -3602,6 +3646,7 @@ function renderTicketWorkspace() {
     + '<span class="flex-grow-1"></span>'
     + (showClaim ? '<button class="btn btn-sm btn-outline-primary" onclick="twClaim()">Claim</button>' : '')
     + '<button class="btn btn-sm btn-outline-secondary" onclick="document.getElementById(\'tw-task-title\').focus()">+ Task</button>'
+    + (authMode !== 'agent' && t.status !== 'Closed' ? '<button class="btn btn-sm btn-outline-secondary" onclick="twMerge()">Merge…</button>' : '')
     + (t.status !== 'Closed' ? '<button class="btn btn-sm btn-success" onclick="twPatch(\'status\', \'Closed\')">Close ticket</button>' : '')
     + '</div></div></div>'
     + '<div class="row g-2"><div class="col-lg-8">'
@@ -3726,6 +3771,143 @@ function twOpen360() {
   showView('crm');
   setCrmSubtab('profile');
   selectCrmCustomer(crmWs.ticket.customer_id);
+}
+
+// ----- Companies + the customer-form company picker -----
+let crmCompaniesCache = null;
+let crmCompanyDetailId = 0;
+
+async function loadCrmCompaniesPicker() {
+  const data = await apiJson('api/crm/companies').catch(() => null);
+  crmCompaniesCache = (data && data.companies) || [];
+  renderCrmCompanyOptions();
+}
+function renderCrmCompanyOptions() {
+  const sel = el('crm-company-id'); if (!sel) return;
+  const cur = sel.value;
+  sel.innerHTML = '<option value="">— None —</option>' + (crmCompaniesCache || []).map(co =>
+    '<option value="' + co.id + '" data-name="' + escapeHtml(co.name || '') + '">' + escapeHtml(co.name || '') + '</option>').join('');
+  if (cur) sel.value = cur;
+}
+function crmSetCompanyPicker(companyId, legacyName) {
+  const apply = () => {
+    const sel = el('crm-company-id'); if (!sel) return;
+    if (companyId) { sel.value = String(companyId); return; }
+    if (legacyName) {
+      const found = (crmCompaniesCache || []).find(co => String(co.name || '').toLowerCase() === String(legacyName).toLowerCase());
+      sel.value = found ? String(found.id) : '';
+      return;
+    }
+    sel.value = '';
+  };
+  if (crmCompaniesCache) apply(); else loadCrmCompaniesPicker().then(apply).catch(apply);
+}
+async function crmNewCompanyPrompt() {
+  const name = window.prompt('New company name:');
+  if (!name || !name.trim()) return;
+  try {
+    const r = await apiJson('/api/crm/companies', { method: 'POST', body: JSON.stringify({ name: name.trim() }) });
+    await loadCrmCompaniesPicker();
+    const sel = el('crm-company-id'); if (sel && r && r.id) sel.value = String(r.id);
+    showCrmToast('Company created', 'success');
+  } catch (e) { showCrmToast(e.message || 'Company create failed', 'danger'); }
+}
+
+async function loadCrmCompanies() {
+  const tbody = document.getElementById('crm-companies-rows');
+  if (!tbody) return;
+  const q = (document.getElementById('crm-companies-search') || {}).value || '';
+  try {
+    const d = await apiJson('/api/crm/companies' + (q ? ('?q=' + encodeURIComponent(q)) : ''));
+    const rows = (d && d.companies) || [];
+    crmCompaniesCache = rows;
+    renderCrmCompanyOptions();
+    tbody.innerHTML = rows.length ? rows.map(co =>
+      '<tr style="cursor:pointer" onclick="loadCrmCompanyDetail(' + co.id + ')"><td class="fw-semibold">' + escapeHtml(co.name || '') + '</td>'
+      + '<td>' + escapeHtml(co.industry || '—') + '</td><td>' + escapeHtml(co.city || '—') + '</td>'
+      + '<td>' + (co.contacts != null ? co.contacts : 0) + '</td><td>' + (co.open_tickets != null ? co.open_tickets : 0) + '</td></tr>').join('')
+      : '<tr><td colspan="5" class="text-center text-muted py-3">No companies yet</td></tr>';
+  } catch (e) {
+    tbody.innerHTML = '<tr><td colspan="5" class="text-center text-danger py-3">' + escapeHtml(e.message || 'load failed') + '</td></tr>';
+  }
+}
+async function crmCreateCompany() {
+  const name = (document.getElementById('crm-co-name') || {}).value || '';
+  const msg = document.getElementById('crm-co-msg');
+  if (!name.trim()) { if (msg) msg.textContent = 'Name is required.'; return; }
+  try {
+    await apiJson('/api/crm/companies', { method: 'POST', body: JSON.stringify({
+      name: name.trim(),
+      industry: (document.getElementById('crm-co-industry') || {}).value || '',
+      city: (document.getElementById('crm-co-city') || {}).value || '',
+      tax_no: (document.getElementById('crm-co-tax') || {}).value || '',
+      website: (document.getElementById('crm-co-website') || {}).value || '',
+    }) });
+    ['crm-co-name', 'crm-co-industry', 'crm-co-city', 'crm-co-tax', 'crm-co-website'].forEach(id => { const n = document.getElementById(id); if (n) n.value = ''; });
+    if (msg) msg.textContent = 'Company added.';
+    loadCrmCompanies();
+  } catch (e) { if (msg) msg.textContent = e.message || 'Create failed'; }
+}
+async function loadCrmCompanyDetail(id) {
+  crmCompanyDetailId = id;
+  const wrap = document.getElementById('crm-company-detail');
+  if (!wrap) return;
+  try {
+    const d = await apiJson('/api/crm/companies/' + id);
+    if (!d || !d.company) throw new Error('not found');
+    const co = d.company;
+    const cust = (d.customers || []).map(cu =>
+      '<tr style="cursor:pointer" onclick="crmOpenCompanyCustomer(' + cu.id + ')"><td>' + escapeHtml(cu.full_name || '') + '</td><td class="mono">' + escapeHtml(cu.primary_phone || '') + '</td><td>' + escapeHtml(crmCategoryLabel(cu.category_code)) + '</td></tr>').join('');
+    wrap.innerHTML =
+      '<div class="card"><div class="card-header d-flex justify-content-between align-items-center"><strong>' + escapeHtml(co.name || '') + '</strong><span class="small text-muted">' + (d.customers || []).length + ' contacts</span></div>'
+      + '<div class="card-body"><div class="row g-2">'
+      + '<div class="col-md-4"><label class="form-label small">Name</label><input class="form-control form-control-sm" id="crm-co-d-name" value="' + escapeHtml(co.name || '') + '"></div>'
+      + '<div class="col-md-2"><label class="form-label small">Industry</label><input class="form-control form-control-sm" id="crm-co-d-industry" value="' + escapeHtml(co.industry || '') + '"></div>'
+      + '<div class="col-md-2"><label class="form-label small">City</label><input class="form-control form-control-sm" id="crm-co-d-city" value="' + escapeHtml(co.city || '') + '"></div>'
+      + '<div class="col-md-2"><label class="form-label small">Tax no.</label><input class="form-control form-control-sm" id="crm-co-d-tax" value="' + escapeHtml(co.tax_no || '') + '"></div>'
+      + '<div class="col-md-2"><label class="form-label small">Website</label><input class="form-control form-control-sm" id="crm-co-d-website" value="' + escapeHtml(co.website || '') + '"></div>'
+      + '<div class="col-12"><label class="form-label small">Notes</label><textarea class="form-control form-control-sm" id="crm-co-d-notes" rows="2">' + escapeHtml(co.notes || '') + '</textarea></div>'
+      + '</div><div class="text-end mt-2"><button class="btn btn-sm btn-primary" onclick="crmSaveCompanyDetail()">Save company</button></div>'
+      + '<div class="fw-semibold mt-3 mb-1">Contacts</div>'
+      + '<div class="table-responsive"><table class="table table-sm table-hover align-middle mb-0"><thead class="table-light"><tr><th>Name</th><th>Phone</th><th>Category</th></tr></thead><tbody>'
+      + (cust || '<tr><td colspan="3" class="text-muted small">No contacts linked yet — set the company from a customer profile.</td></tr>')
+      + '</tbody></table></div></div></div>';
+  } catch (e) {
+    wrap.innerHTML = '<div class="alert alert-danger py-2">' + escapeHtml(e.message || 'load failed') + '</div>';
+  }
+}
+async function crmSaveCompanyDetail() {
+  if (!crmCompanyDetailId) return;
+  const g = (id) => { const n = document.getElementById(id); return n ? n.value : ''; };
+  try {
+    await apiJson('/api/crm/companies/' + crmCompanyDetailId, { method: 'PUT', body: JSON.stringify({
+      name: g('crm-co-d-name'), industry: g('crm-co-d-industry'), city: g('crm-co-d-city'),
+      tax_no: g('crm-co-d-tax'), website: g('crm-co-d-website'), notes: g('crm-co-d-notes'),
+    }) });
+    showCrmToast('Company saved', 'success');
+    loadCrmCompanies();
+    loadCrmCompaniesPicker();
+  } catch (e) { showCrmToast(e.message || 'Save failed', 'danger'); }
+}
+function crmOpenCompanyCustomer(id) {
+  showView('crm');
+  setCrmSubtab('profile');
+  selectCrmCustomer(id);
+}
+
+// ----- Ticket merge (workspace) -----
+async function twMerge() {
+  if (!crmWsTicketId || !crmWs || !crmWs.ticket) return;
+  const num = window.prompt('Merge this ticket INTO which ticket number? (e.g. TCK-1002)');
+  if (!num || !num.trim()) return;
+  const target = num.trim().toUpperCase();
+  if (target === String(crmWs.ticket.ticket_number || '').toUpperCase()) { showCrmToast('That is this ticket itself', 'danger'); return; }
+  if (!window.confirm('Merge ' + (crmWs.ticket.ticket_number || ('#' + crmWsTicketId)) + ' into ' + target + '?\nThis ticket will be CLOSED; its comments and tasks move to ' + target + '.')) return;
+  try {
+    const r = await apiJson('/api/crm/tickets/' + crmWsTicketId + '/merge', { method: 'POST', body: JSON.stringify({ into_number: target }) });
+    showCrmToast('Merged into ' + (r.into_number || target), 'success');
+    if (r && r.into_id) openTicketWorkspace(r.into_id);
+  } catch (e) { showCrmToast(e.message || 'Merge failed', 'danger'); }
 }
 
 // ----- Ticket Reports (T4) -----

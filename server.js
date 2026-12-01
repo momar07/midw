@@ -930,10 +930,11 @@ app.post('/api/crm/customers', async (req, res) => {
         const tag = crmCategoryToTag(category, b.tag);
         const assigned = (b.assigned_agent_id === null || b.assigned_agent_id === '' || b.assigned_agent_id === undefined) ? null : (parseInt(b.assigned_agent_id,10) || null);
         const cf = parseCustomFields(b.custom_fields);
+        const companyId = parseInt(b.company_id, 10) || null;
         const [r] = await crmdb.pool.execute(
-            'INSERT INTO crm_customers (full_name, primary_phone, phone_normalized, secondary_phone, company, email, tag, address, custom_fields, assigned_agent_id, category_code) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+            'INSERT INTO crm_customers (full_name, primary_phone, phone_normalized, secondary_phone, company, company_id, email, tag, address, custom_fields, assigned_agent_id, category_code) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
             [fullName, primaryPhone, norm, b.secondary_phone ? String(b.secondary_phone).trim() : null,
-             b.company ? String(b.company).trim() : null, b.email ? String(b.email).trim() : null,
+             b.company ? String(b.company).trim() : null, companyId, b.email ? String(b.email).trim() : null,
              tag, b.address ? String(b.address).trim() : null, cf ? JSON.stringify(cf) : null,
              assigned, category || 'NORMAL']
         );
@@ -1392,6 +1393,48 @@ app.post('/api/crm/tickets/:id/comments', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Ticketing T3 leftover: merge a duplicate ticket into a surviving one
+// (supervisors only, same customer). Thread + tasks move; the source is
+// closed with the merge audited on both tickets and the timeline.
+app.post('/api/crm/tickets/:id/merge', async (req, res) => {
+    try {
+        if (req.crmAuth && req.crmAuth.role === 'agent') return res.status(403).json({ error: 'supervisors only' });
+        const srcId = parseInt(req.params.id, 10);
+        if (!Number.isFinite(srcId)) return res.status(400).json({ error: 'invalid id' });
+        const b = req.body || {};
+        let intoId = parseInt(b.into_id, 10);
+        if (!Number.isFinite(intoId) && b.into_number) {
+            const [nRows] = await crmdb.pool.execute('SELECT id FROM crm_tickets WHERE ticket_number = ? LIMIT 1', [String(b.into_number).trim()]);
+            if (nRows.length) intoId = nRows[0].id;
+        }
+        if (!Number.isFinite(intoId)) return res.status(400).json({ error: 'target ticket not found' });
+        if (intoId === srcId) return res.status(400).json({ error: 'cannot merge a ticket into itself' });
+        const [srcRows] = await crmdb.pool.execute('SELECT * FROM crm_tickets WHERE id = ? LIMIT 1', [srcId]);
+        const [dstRows] = await crmdb.pool.execute('SELECT * FROM crm_tickets WHERE id = ? LIMIT 1', [intoId]);
+        if (!srcRows.length || !dstRows.length) return res.status(404).json({ error: 'not found' });
+        const src = srcRows[0]; const dst = dstRows[0];
+        if (String(src.customer_id) !== String(dst.customer_id)) return res.status(409).json({ error: 'tickets belong to different customers' });
+        if (src.status === 'Closed') return res.status(409).json({ error: 'source ticket is already closed' });
+        const by = (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null;
+        await crmdb.pool.execute('UPDATE crm_ticket_comments SET ticket_id = ? WHERE ticket_id = ?', [intoId, srcId]);
+        await crmdb.pool.execute('UPDATE crm_tasks SET ticket_id = ? WHERE ticket_id = ?', [intoId, srcId]);
+        if (src.first_response_at && (!dst.first_response_at || String(src.first_response_at) < String(dst.first_response_at))) {
+            await crmdb.pool.execute('UPDATE crm_tickets SET first_response_at = ? WHERE id = ?', [src.first_response_at, intoId]);
+        }
+        await crmdb.pool.execute('INSERT INTO crm_ticket_logs (ticket_id, action_type, from_agent_id, to_agent_id, old_status, new_status, note) VALUES (?,?,?,?,?,?,?)',
+            [intoId, 'merge', by, dst.assigned_agent_id || null, dst.status, dst.status, 'Merged ' + (src.ticket_number || ('#' + srcId)) + ' into this ticket']);
+        await crmdb.pool.execute('INSERT INTO crm_ticket_logs (ticket_id, action_type, from_agent_id, to_agent_id, old_status, new_status, note) VALUES (?,?,?,?,?,?,?)',
+            [srcId, 'merge', by, dst.assigned_agent_id || null, src.status, 'Closed', 'Merged into ' + (dst.ticket_number || ('#' + intoId))]);
+        await crmdb.pool.execute("UPDATE crm_tickets SET status = 'Closed', resolved_at = COALESCE(resolved_at, NOW()) WHERE id = ?", [srcId]);
+        await crmdb.timeline({
+            customer_id: src.customer_id, kind: 'ticket',
+            title: 'Ticket ' + (src.ticket_number || ('#' + srcId)) + ' merged into ' + (dst.ticket_number || ('#' + intoId)),
+            detail: src.subject || null, ref_type: 'ticket', ref_id: intoId, actor_agent_id: by,
+        });
+        res.json({ ok: true, into_id: intoId, into_number: dst.ticket_number || null });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.get('/api/crm/tickets/:id', async (req, res) => {
     try {
         const id = parseInt(req.params.id, 10);
@@ -1757,7 +1800,8 @@ app.get('/api/crm/companies', async (req, res) => {
         const where = q ? 'WHERE co.name LIKE ?' : '';
         const vals = q ? ['%' + q + '%'] : [];
         const [rows] = await crmdb.pool.execute(
-            'SELECT co.*, (SELECT COUNT(*) FROM crm_customers c WHERE c.company_id = co.id) AS contacts '
+            'SELECT co.*, (SELECT COUNT(*) FROM crm_customers c WHERE c.company_id = co.id) AS contacts, '
+            + "(SELECT COUNT(*) FROM crm_tickets t JOIN crm_customers c2 ON c2.id = t.customer_id WHERE c2.company_id = co.id AND t.status <> 'Closed') AS open_tickets "
             + 'FROM crm_companies co ' + where + ' ORDER BY co.name LIMIT 200', vals);
         res.json({ ok: true, companies: rows });
     } catch (e) { res.status(500).json({ error: e.message }); }
@@ -1786,6 +1830,23 @@ app.get('/api/crm/companies/:id', async (req, res) => {
         const [customers] = await crmdb.pool.execute(
             'SELECT id, full_name, primary_phone, category_code, assigned_agent_id FROM crm_customers WHERE company_id = ? ORDER BY full_name', [id]);
         res.json({ ok: true, company: rows[0], customers });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.put('/api/crm/companies/:id', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
+        const b = req.body || {};
+        const fields = []; const vals = [];
+        ['name', 'industry', 'tax_no', 'city', 'address', 'website', 'notes'].forEach(k => {
+            if (b[k] !== undefined) { fields.push(k + ' = ?'); vals.push(b[k] ? String(b[k]) : null); }
+        });
+        if (!fields.length) return res.status(400).json({ error: 'no fields' });
+        vals.push(id);
+        const [r] = await crmdb.pool.execute('UPDATE crm_companies SET ' + fields.join(', ') + ' WHERE id = ?', vals);
+        if (!r.affectedRows) return res.status(404).json({ error: 'not found' });
+        res.json({ ok: true });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
