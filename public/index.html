@@ -2591,7 +2591,18 @@ function applyAuthMode() {
   updateIdentityBadge();
   if (agent) {
     if (el('crm-q-owner')) el('crm-q-owner').value = 'mine';
-    if (crmOwnerFilter !== 'mine') { crmOwnerFilter = 'mine'; }
+    // Agents land on "My Customers" by default (same as the tickets
+    // queue) — but the pills must SAY so. This used to flip the filter
+    // variable only, leaving "All Customers" looking active while the
+    // list showed just the agent's own customers.
+    if (!window.__crmOwnerDefaultApplied) {
+      window.__crmOwnerDefaultApplied = true;
+      if (crmOwnerFilter !== 'mine') {
+        crmOwnerFilter = 'mine';
+        if (el('crm-owner-all')) el('crm-owner-all').classList.toggle('active', false);
+        if (el('crm-owner-mine')) el('crm-owner-mine').classList.toggle('active', true);
+      }
+    }
   }
   applyCrmDeepLinkLayout();
 }
