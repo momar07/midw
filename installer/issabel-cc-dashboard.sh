@@ -254,7 +254,7 @@ done
 echo "== NELO menu icons"
 NELO_ICON_CSS=$(cat <<'ICONCSS'
 /* NELO-ICONS-BEGIN */
-.sidebar-menu a[href*="menu=cc_"]::before,.sidebar-menu a[href*="menu=crm_"]::before,.sidebar-menu a[href*="menu=omnichannel"]::before{font-family:FontAwesome !important;font-style:normal;font-weight:normal;display:inline-block !important;width:20px;text-align:center;margin-right:6px;font-size:14px;line-height:1;-webkit-font-smoothing:antialiased;}
+.sidebar-menu a[href*="menu=cc_"]::before,.sidebar-menu a[href*="menu=crm_"]::before,.sidebar-menu a[href*="menu=omnichannel"]::before{font-family:FontAwesome !important;font-style:normal;font-weight:normal;display:inline-block !important;float:none !important;order:-1 !important;width:20px;text-align:center;margin-right:6px;font-size:14px;line-height:1;-webkit-font-smoothing:antialiased;}
 .sidebar-menu a[href$="menu=cc_parent"]::before{content:"\f025" !important;}
 .sidebar-menu a[href$="menu=cc_monitor"]::before{content:"\f0e4" !important;}
 .sidebar-menu a[href$="menu=cc_agents_mgr"]::before{content:"\f0c0" !important;}
@@ -283,7 +283,10 @@ NELO_ICON_CSS=$(cat <<'ICONCSS'
 .sidebar-menu a[href$="menu=omnichannel_queue"]::before{content:"\f27a" !important;}
 .sidebar-menu a[href$="menu=omnichannel_reports"]::before{content:"\f080" !important;}
 .sidebar-menu a[href$="menu=cc_parent"] .fa-caret-right,.sidebar-menu a[href$="menu=crm_parent"] .fa-caret-right,.sidebar-menu a[href$="menu=omnichannel"] .fa-caret-right{display:none !important;}
-.page-container.sidebar-collapsed .sidebar-menu a[href*="menu=cc_"]::before,.page-container.sidebar-collapsed .sidebar-menu a[href*="menu=crm_"]::before,.page-container.sidebar-collapsed .sidebar-menu a[href*="menu=omnichannel"]::before{display:block !important;width:auto !important;margin:0 auto !important;font-size:16px !important;}
+.page-container.sidebar-collapsed .sidebar-menu a[href*="menu=cc_"]::before,.page-container.sidebar-collapsed .sidebar-menu a[href*="menu=crm_"]::before,.page-container.sidebar-collapsed .sidebar-menu a[href*="menu=omnichannel"]::before{display:block !important;float:none !important;width:auto !important;margin:0 auto !important;font-size:16px !important;}
+.page-container.sidebar-collapsed .sidebar-menu a{padding-left:0 !important;padding-right:0 !important;text-align:center !important;}
+.page-container.sidebar-collapsed .sidebar-menu a i{display:block !important;float:none !important;margin:0 auto !important;}
+.page-container.sidebar-collapsed .sidebar-menu{overflow:visible !important;}
 /* NELO-ICONS-END */
 ICONCSS
 )
