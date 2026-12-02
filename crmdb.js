@@ -102,6 +102,12 @@ const TABLES = [
     + 'is_active TINYINT(1) DEFAULT 1, '
     + 'sort_order INT DEFAULT 0'
     + ')',
+    'CREATE TABLE IF NOT EXISTS crm_permissions ('
+    + 'capability VARCHAR(64) NOT NULL, '
+    + 'audience VARCHAR(16) NOT NULL, '
+    + 'scope VARCHAR(8) NOT NULL DEFAULT \'own\', '
+    + 'PRIMARY KEY (capability, audience)'
+    + ')',
     'CREATE TABLE IF NOT EXISTS crm_interactions ('
     + 'id INT AUTO_INCREMENT PRIMARY KEY, '
     + 'customer_id INT NOT NULL, '
@@ -405,6 +411,14 @@ async function ensureSchema() {
         }
     } catch (e) { console.warn('crm_sources seed: ' + e.message); }
     try {
+        for (const cap of Object.keys(PERMISSION_DEFAULTS)) {
+            for (const aud of ['agent', 'supervisor']) {
+                await pool.execute('INSERT IGNORE INTO crm_permissions (capability, audience, scope) VALUES (?, ?, ?)',
+                    [cap, aud, PERMISSION_DEFAULTS[cap][aud]]);
+            }
+        }
+    } catch (e) { console.warn('crm_permissions seed: ' + e.message); }
+    try {
         const [rows] = await pool.execute('SELECT COUNT(*) AS c FROM crm_customer_categories');
         if (!rows[0].c) {
             const seeds = [
@@ -597,6 +611,54 @@ async function setSetting(key, value) {
     settingsCache = null;
 }
 
+//---------------------------------------------------------------------------
+// Record-level permissions: a dynamic matrix (CRM Settings edits it;
+// the API guards and the dashboard buttons read the same rows).
+// scope per capability per audience: 'any' = any record, 'own' =
+// his own or unowned (creations count as his), 'none' = never.
+// Admins (non-agent sessions) always pass and are not in the matrix.
+//---------------------------------------------------------------------------
+const PERMISSION_DEFAULTS = {
+    'customers.edit': { agent: 'own', supervisor: 'any' },
+    'customers.assign': { agent: 'none', supervisor: 'any' },
+    'customers.claim': { agent: 'own', supervisor: 'any' },
+    'tickets.edit': { agent: 'own', supervisor: 'any' },
+    'tickets.claim': { agent: 'own', supervisor: 'any' },
+    'tickets.bulk': { agent: 'none', supervisor: 'any' },
+    'tickets.transfer': { agent: 'own', supervisor: 'any' },
+    'deals.edit': { agent: 'own', supervisor: 'any' },
+    'deals.assign': { agent: 'none', supervisor: 'any' },
+    'tasks.edit': { agent: 'own', supervisor: 'any' },
+    'companies.edit': { agent: 'none', supervisor: 'any' },
+};
+let permCache = null;
+let permCacheAt = 0;
+
+async function permissions() {
+    if (permCache && Date.now() - permCacheAt < 30000) return permCache;
+    const out = {};
+    for (const cap of Object.keys(PERMISSION_DEFAULTS)) out[cap] = Object.assign({}, PERMISSION_DEFAULTS[cap]);
+    try {
+        const [rows] = await pool.execute('SELECT capability, audience, scope FROM crm_permissions');
+        for (const r of rows) {
+            if (out[r.capability] && (r.audience === 'agent' || r.audience === 'supervisor')
+                && ['none', 'own', 'any'].indexOf(r.scope) !== -1) {
+                out[r.capability][r.audience] = r.scope;
+            }
+        }
+    } catch (e) { /* table may not exist yet on first boot */ }
+    permCache = out;
+    permCacheAt = Date.now();
+    return out;
+}
+
+async function setPermission(capability, audience, scope) {
+    await pool.execute(
+        'INSERT INTO crm_permissions (capability, audience, scope) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE scope = VALUES(scope)',
+        [capability, audience, scope]);
+    permCache = null;
+}
+
 async function eligibleAgents() {
     const [rows] = await pool.execute(
         'SELECT id, username, agent_name, sip_extension, issabel_user_id FROM ' + AGENTS + ' WHERE is_active = 1 ORDER BY id');
@@ -721,6 +783,9 @@ module.exports = {
     ensureSchema,
     timeline,
     findOrCreateCustomer,
+    permissions,
+    setPermission,
+    PERMISSION_DEFAULTS,
     findCustomerByPhone,
     slaPolicies,
     slaStateFor,

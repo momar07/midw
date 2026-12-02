@@ -555,6 +555,18 @@ async function testSources() {
     await api('PUT', '/api/crm/customers/' + ec, { email: TAG.toLowerCase() + '@example.com', source: 'WhatsApp' });
     const after2 = await api('GET', '/api/crm/customers/' + ec + '/timeline');
     check('a no-change save logs nothing', ((after2.json && after2.json.events) || []).filter(e => e.title === 'Profile updated').length === 1, '');
+    // Permission matrix: readable, writable, restored after the flip.
+    const perms = await api('GET', '/api/crm/permissions');
+    check('permissions matrix answers with the capabilities', !!(perms.json && perms.json.matrix && perms.json.matrix['customers.assign']), 'HTTP ' + perms.status);
+    const origBulk = perms.json && perms.json.matrix && perms.json.matrix['tickets.bulk'] ? perms.json.matrix['tickets.bulk'].agent : 'none';
+    const flipped = origBulk === 'any' ? 'none' : 'any';
+    const flip = await api('PUT', '/api/crm/permissions', { matrix: { 'tickets.bulk': { agent: flipped } } });
+    check('permissions update answers', flip.status === 200 && !!(flip.json && flip.json.matrix), 'HTTP ' + flip.status);
+    const perms2 = await api('GET', '/api/crm/permissions');
+    check('permissions change persisted', !!perms2.json && perms2.json.matrix['tickets.bulk'].agent === flipped, JSON.stringify(perms2.json && perms2.json.matrix['tickets.bulk']));
+    await api('PUT', '/api/crm/permissions', { matrix: { 'tickets.bulk': { agent: origBulk } } });
+    const claim = await api('POST', '/api/crm/customers/' + ec + '/claim', {});
+    check('claim refuses a session without an agent identity', claim.status === 400, 'HTTP ' + claim.status);
 }
 
 async function testAuto() {

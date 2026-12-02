@@ -830,7 +830,47 @@ function crmSupervisorDenied(req) {
     return !!(req.crmAuth && req.crmAuth.role === 'agent' && !req.crmAuth.is_supervisor);
 }
 
+// Record-level authorization over the dynamic matrix (crmdb
+// crm_permissions; edited in CRM Settings). Non-agent sessions
+// (admins) always scope 'any'. The dashboard reads the same matrix
+// through /api/crm/session to gate its buttons — the guards here
+// are the enforcement, the buttons are courtesy.
+async function crmScope(req, capability) {
+    if (!req.crmAuth || req.crmAuth.role !== 'agent') return 'any';
+    const perms = await crmdb.permissions();
+    const audience = req.crmAuth.is_supervisor ? 'supervisor' : 'agent';
+    const row = perms[capability] || {};
+    return row[audience] || (audience === 'supervisor' ? 'any' : 'none');
+}
+
+async function crmCan(req, capability, ownerId, creatorId) {
+    const scope = await crmScope(req, capability);
+    if (scope === 'any') return true;
+    if (scope === 'none') return false;
+    const me = req.crmAuth && req.crmAuth.agent_id;
+    if (!me) return false;
+    return ownerId == null || Number(ownerId) === 0 || Number(ownerId) === Number(me)
+        || (creatorId != null && Number(creatorId) === Number(me));
+}
+
+// Changing a record's owner: 'any', or 'own' when taking an
+// unowned (or already his) record for himself.
+async function crmCanAssign(req, capability, currentOwnerId, newOwnerId) {
+    const scope = await crmScope(req, capability);
+    if (scope === 'any') return true;
+    if (scope !== 'own') return false;
+    const me = req.crmAuth && req.crmAuth.agent_id;
+    if (!me || Number(newOwnerId) !== Number(me)) return false;
+    return currentOwnerId == null || Number(currentOwnerId) === 0 || Number(currentOwnerId) === Number(me);
+}
+
 app.get('/api/crm/session', async (req, res) => {
+    const perms = await crmdb.permissions();
+    const audience = req.crmAuth.role !== 'agent' ? null : (req.crmAuth.is_supervisor ? 'supervisor' : 'agent');
+    const effective = {};
+    for (const cap of Object.keys(crmdb.PERMISSION_DEFAULTS)) {
+        effective[cap] = !audience ? 'any' : ((perms[cap] || {})[audience] || 'none');
+    }
     res.json({
         ok: true,
         role: req.crmAuth.role,
@@ -839,7 +879,31 @@ app.get('/api/crm/session', async (req, res) => {
         agent_ext: req.crmAuth.agent_ext || '',
         agent_name: req.crmAuth.agent_name || '',
         issabel_user: req.crmAuth.issabel_user || '',
+        permissions: effective,
     });
+});
+
+app.get('/api/crm/permissions', async (req, res) => {
+    try {
+        res.json({ ok: true, matrix: await crmdb.permissions(), capabilities: Object.keys(crmdb.PERMISSION_DEFAULTS) });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.put('/api/crm/permissions', async (req, res) => {
+    if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
+    try {
+        const matrix = (req.body || {}).matrix || {};
+        for (const cap of Object.keys(matrix)) {
+            if (!crmdb.PERMISSION_DEFAULTS[cap]) continue;
+            for (const aud of ['agent', 'supervisor']) {
+                const scope = matrix[cap][aud];
+                if (['none', 'own', 'any'].indexOf(scope) !== -1) {
+                    await crmdb.setPermission(cap, aud, scope);
+                }
+            }
+        }
+        res.json({ ok: true, matrix: await crmdb.permissions() });
+    } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 // Customer sources: an admin-managed list (CRM Settings), picked on
@@ -1223,6 +1287,18 @@ app.put('/api/crm/customers/:id', async (req, res) => {
             'SELECT full_name, primary_phone, secondary_phone, company, company_id, email, category_code, address, city, source, custom_fields, assigned_agent_id FROM crm_customers WHERE id = ?', [id]);
         const prev = curRows.length ? curRows[0] : null;
         const prevOwner = prev ? prev.assigned_agent_id : null;
+        if (prev) {
+            if (!(await crmCan(req, 'customers.edit', prev.assigned_agent_id))) {
+                return res.status(403).json({ error: 'This customer belongs to another agent — only its owner or a supervisor can edit it.' });
+            }
+            if (b.assigned_agent_id !== undefined) {
+                const newAssigned = (b.assigned_agent_id === null || b.assigned_agent_id === '' || b.assigned_agent_id === 0 || b.assigned_agent_id === '0') ? null : (parseInt(b.assigned_agent_id, 10) || null);
+                if ((newAssigned || null) !== (prev.assigned_agent_id || null)
+                    && !(await crmCanAssign(req, 'customers.assign', prev.assigned_agent_id, newAssigned))) {
+                    return res.status(403).json({ error: 'You cannot change this customer\'s owner.' });
+                }
+            }
+        }
         vals.push(id);
         const [r] = await crmdb.pool.execute('UPDATE crm_customers SET ' + fields.join(', ') + ' WHERE id = ?', vals);
         if (!r.affectedRows) return res.status(404).json({ error: 'not found' });
@@ -1308,6 +1384,33 @@ app.put('/api/crm/customers/:id', async (req, res) => {
     } catch (e) {
         res.status(500).json({ error: e.message });
     }
+});
+
+// Claim an unowned customer: the one door through which an agent
+// takes ownership (the form's owner field is guarded separately).
+// Claiming a colleague's customer needs customers.claim = 'any'
+// (supervisors); a plain agent gets a 409 naming the owner.
+app.post('/api/crm/customers/:id/claim', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
+        const me = (req.crmAuth && req.crmAuth.agent_id) || null;
+        if (!me) return res.status(400).json({ error: 'no agent identity on this session' });
+        const [rows] = await crmdb.pool.execute(
+            'SELECT c.assigned_agent_id, a.username AS owner_name FROM crm_customers c LEFT JOIN asterisk.cc_agents a ON a.id = c.assigned_agent_id WHERE c.id = ? LIMIT 1', [id]);
+        if (!rows.length) return res.status(404).json({ error: 'not found' });
+        const owner = rows[0].assigned_agent_id || null;
+        if (owner && Number(owner) === Number(me)) return res.json({ ok: true, already: true });
+        if (owner) {
+            if ((await crmScope(req, 'customers.claim')) !== 'any') {
+                return res.status(409).json({ error: 'This customer already belongs to ' + (rows[0].owner_name || 'another agent') + '.' });
+            }
+        } else if ((await crmScope(req, 'customers.claim')) === 'none') {
+            return res.status(403).json({ error: 'Claiming customers is not allowed for your role.' });
+        }
+        await crmdb.assignOwner(id, me, 'claim', me);
+        res.json({ ok: true, customer_id: id, owner_agent_id: me });
+    } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 function crmFmtDur(sec) {
@@ -1763,6 +1866,9 @@ app.post('/api/crm/tickets/bulk', async (req, res) => {
         const ids = (Array.isArray(b.ids) ? b.ids : []).map(x => parseInt(x, 10)).filter(Number.isFinite).slice(0, 100);
         if (!ids.length) return res.status(400).json({ error: 'ids required' });
         const action = String(b.action || '');
+        if ((await crmScope(req, 'tickets.bulk')) !== 'any') {
+            return res.status(403).json({ error: 'Bulk actions are not allowed for your role.' });
+        }
         const by = (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null;
         let changed = 0;
         for (const id of ids) {
@@ -1809,6 +1915,17 @@ app.post('/api/crm/tickets/:id/claim', async (req, res) => {
         const [cur] = await crmdb.pool.execute('SELECT * FROM crm_tickets WHERE id = ? LIMIT 1', [id]);
         if (!cur.length) return res.status(404).json({ error: 'not found' });
         const t = cur[0];
+        const mine = t.assigned_agent_id && Number(t.assigned_agent_id) === Number(me);
+        if (!mine) {
+            if (t.assigned_agent_id) {
+                if ((await crmScope(req, 'tickets.claim')) !== 'any') {
+                    const [own] = await db.pool.execute('SELECT COALESCE(agent_name, username) AS name FROM cc_agents WHERE id = ? LIMIT 1', [t.assigned_agent_id]);
+                    return res.status(409).json({ error: 'This ticket already belongs to ' + (own.length ? own[0].name : 'another agent') + '.' });
+                }
+            } else if ((await crmScope(req, 'tickets.claim')) === 'none') {
+                return res.status(403).json({ error: 'Claiming tickets is not allowed for your role.' });
+            }
+        }
         if (String(t.assigned_agent_id || '') !== String(me)) {
             await crmdb.pool.execute('UPDATE crm_tickets SET assigned_agent_id = ? WHERE id = ?', [me, id]);
             await crmdb.pool.execute('INSERT INTO crm_ticket_logs (ticket_id, action_type, from_agent_id, to_agent_id, old_status, new_status, note) VALUES (?,?,?,?,?,?,?)',
@@ -2606,8 +2723,11 @@ app.post('/api/crm/tickets/:id/comments', async (req, res) => {
         const kind = String(b.kind || 'internal') === 'customer' ? 'customer' : 'internal';
         const body = String(b.body || '').trim();
         if (!body) return res.status(400).json({ error: 'body is required' });
-        const [tRows] = await crmdb.pool.execute('SELECT id, customer_id, ticket_number FROM crm_tickets WHERE id = ? LIMIT 1', [id]);
+        const [tRows] = await crmdb.pool.execute('SELECT id, customer_id, ticket_number, assigned_agent_id FROM crm_tickets WHERE id = ? LIMIT 1', [id]);
         if (!tRows.length) return res.status(404).json({ error: 'not found' });
+        if (!(await crmCan(req, 'tickets.edit', tRows[0].assigned_agent_id))) {
+            return res.status(403).json({ error: 'This ticket belongs to another agent — only its assignee or a supervisor can comment on it.' });
+        }
         const authorId = (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null;
         const authorLabel = (req.crmAuth && req.crmAuth.agent_name) ? req.crmAuth.agent_name
             : (req.crmAuth && req.crmAuth.issabel_user) ? req.crmAuth.issabel_user : null;
@@ -2738,6 +2858,9 @@ app.patch('/api/crm/tickets/:id', async (req, res) => {
         const [curRows] = await crmdb.pool.execute('SELECT * FROM crm_tickets WHERE id=? LIMIT 1', [id]);
         if (!curRows.length) return res.status(404).json({ error: 'not found' });
         const cur = curRows[0];
+        if (!(await crmCan(req, 'tickets.edit', cur.assigned_agent_id))) {
+            return res.status(403).json({ error: 'This ticket belongs to another agent — only its assignee or a supervisor can change it.' });
+        }
         const b = req.body || {};
         const fields = []; const vals = [];
         let newStatus = cur.status;
@@ -2781,6 +2904,9 @@ app.post('/api/crm/tickets/:id/transfer', async (req, res) => {
         const [curRows] = await crmdb.pool.execute('SELECT * FROM crm_tickets WHERE id=? LIMIT 1', [id]);
         if (!curRows.length) return res.status(404).json({ error: 'not found' });
         const cur = curRows[0];
+        if (!(await crmCan(req, 'tickets.transfer', cur.assigned_agent_id))) {
+            return res.status(403).json({ error: 'This ticket belongs to another agent — only its assignee or a supervisor can transfer it.' });
+        }
         const fromAgentId = cur.assigned_agent_id || ((req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null);
         const fields = ['assigned_agent_id=?']; const vals = [toAgentId];
         let newStatus = cur.status;
@@ -3008,6 +3134,9 @@ app.patch('/api/crm/tasks/:id', async (req, res) => {
         const b = req.body || {};
         const [cur] = await crmdb.pool.execute('SELECT * FROM crm_tasks WHERE id = ? LIMIT 1', [id]);
         if (!cur.length) return res.status(404).json({ error: 'not found' });
+        if (!(await crmCan(req, 'tasks.edit', cur[0].assigned_agent_id, cur[0].created_by_agent_id))) {
+            return res.status(403).json({ error: 'This task belongs to another agent — only its assignee, its creator or a supervisor can change it.' });
+        }
         const fields = [];
         const vals = [];
         if (b.status !== undefined) {
@@ -3123,6 +3252,9 @@ app.put('/api/crm/companies/:id', async (req, res) => {
     try {
         const id = parseInt(req.params.id, 10);
         if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
+        if ((await crmScope(req, 'companies.edit')) !== 'any') {
+            return res.status(403).json({ error: 'Editing companies is not allowed for your role.' });
+        }
         const b = req.body || {};
         const fields = []; const vals = [];
         ['name', 'industry', 'tax_no', 'city', 'address', 'website', 'notes'].forEach(k => {
@@ -3367,6 +3499,16 @@ app.patch('/api/crm/deals/:id', async (req, res) => {
         const b = req.body || {};
         const [cur] = await crmdb.pool.execute('SELECT * FROM crm_deals WHERE id = ? LIMIT 1', [id]);
         if (!cur.length) return res.status(404).json({ error: 'not found' });
+        if (!(await crmCan(req, 'deals.edit', cur[0].owner_agent_id, cur[0].created_by_agent_id))) {
+            return res.status(403).json({ error: 'This deal belongs to another agent — only its owner, its creator or a supervisor can change it.' });
+        }
+        if (b.owner_agent_id !== undefined) {
+            const newOwner = (b.owner_agent_id === null || b.owner_agent_id === '') ? null : (parseInt(b.owner_agent_id, 10) || null);
+            if ((newOwner || null) !== (cur[0].owner_agent_id || null)
+                && !(await crmCanAssign(req, 'deals.assign', cur[0].owner_agent_id, newOwner))) {
+                return res.status(403).json({ error: 'You cannot change this deal\'s owner.' });
+            }
+        }
         const fields = []; const vals = [];
         if (b.title !== undefined) { fields.push('title = ?'); vals.push(String(b.title).trim().slice(0, 200)); }
         if (b.value !== undefined) { fields.push('value = ?'); vals.push(Math.max(0, Number(b.value) || 0)); }

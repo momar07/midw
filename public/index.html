@@ -935,6 +935,17 @@
         </div>
       </div>
     </div>
+    <div class="card mb-2 admin-only supervisor-ok">
+      <div class="card-header"><strong>Permissions — who can touch whose records</strong></div>
+      <div class="card-body">
+        <p class="small text-muted mb-2">Record-level rules inside the CRM — the Issabel groups still control which pages a user can open at all. <strong>Any</strong> = anyone's records · <strong>Own only</strong> = his own or unowned · <strong>Denied</strong> = never. The server enforces this matrix; the dashboard buttons follow it. Admins always have full access.</p>
+        <div id="crm-perm-list"><div class="text-muted small">Loading…</div></div>
+        <div class="mt-3 d-flex gap-2 align-items-center">
+          <button type="button" class="btn btn-primary" onclick="saveCrmPermissions()">Save permissions</button>
+          <span class="small text-muted" id="crm-perm-msg"></span>
+        </div>
+      </div>
+    </div>
   </div>
 
   <div id="crm-edit-drawer-backdrop" onclick="crmToggleEditForm(false)" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:1080"></div>
@@ -2786,6 +2797,8 @@ async function fetchCrmSession() {
     if (!d || !d.ok) return null;
     issabelUser = d.issabel_user || issabelUser || '';
     window.crmIsSupervisor = !!d.is_supervisor;
+    window.crmPerms = d.permissions || {};
+    window.crmAgentId = d.agent_id || null;
     authMode = d.role === 'agent' ? 'agent' : 'admin';
     currentAgent = d.role === 'agent' ? { id: d.agent_id, username: d.agent_name, extension: d.agent_ext } : null;
     applyAuthMode();
@@ -3383,6 +3396,13 @@ function renderCrmCustomerList() {
         + '<div class="small text-muted">'+escapeHtml(c.company||'')+owner+'</div></div>'
         + '<span class="badge '+crmTagClass(cat)+'">'+escapeHtml(crmCategoryLabel(cat))+'</span></div>';
       if (crmOwnerFilter === 'unassigned') {
+        if (authMode === 'agent' && !window.crmIsSupervisor) {
+          // Plain agents claim for themselves — assigning to others
+          // is a supervisor act (the server enforces both).
+          const canClaim = crmPerm('customers.claim') !== 'none';
+          return '<div class="list-group-item crm-item' + active + '"><div role="button" onclick="selectCrmCustomer(' + c.id + ')">' + head + '</div>'
+            + (canClaim ? '<div class="mt-2"><button type="button" class="btn btn-sm btn-primary" onclick="crmPoolClaim(' + c.id + ')">✋ Claim for me</button></div>' : '') + '</div>';
+        }
         // Lead pool rows carry their own assign control.
         const opts = (crmAgentsList || []).map(a => '<option value="' + a.id + '">' + escapeHtml(a.agent_name || a.username || ('#' + a.id)) + '</option>').join('');
         return '<div class="list-group-item crm-item' + active + '"><div role="button" onclick="selectCrmCustomer(' + c.id + ')">' + head + '</div>'
@@ -3408,6 +3428,15 @@ function setCrmOwnerFilter(owner) {
   if (el('crm-owner-mine')) el('crm-owner-mine').classList.toggle('active', crmOwnerFilter === 'mine');
   if (el('crm-owner-pool')) el('crm-owner-pool').classList.toggle('active', crmOwnerFilter === 'unassigned');
   crmPage = 1; loadCrmCustomers();
+}
+
+async function crmPoolClaim(customerId) {
+  try {
+    await apiJson('/api/crm/customers/' + customerId + '/claim', { method: 'POST', body: JSON.stringify({}) });
+    showCrmToast('Customer claimed — it is yours now', 'success');
+    loadCrmCustomers();
+    if (crmSelectedId === customerId) selectCrmCustomer(customerId);
+  } catch (e) { showCrmToast(e.message || 'Claim failed', 'danger'); }
 }
 
 async function crmPoolAssign(customerId, selectId) {
@@ -3491,6 +3520,7 @@ function clearCrmProfile(prefillPhone) {
   if (el('crm-assigned-agent')) el('crm-assigned-agent').value = (authMode === 'agent' && currentAgent && currentAgent.id) ? String(currentAgent.id) : '';
   if (el('crm-profile-title')) el('crm-profile-title').textContent = 'New Customer Profile';
   if (el('crm-profile-msg')) el('crm-profile-msg').textContent = '';
+  crmApplyEditLock(null);
   crmToggleEditForm(true);
   if (el('crm-timeline')) el('crm-timeline').innerHTML = '<div class="list-group-item text-muted">Save/select a customer to view interactions.</div>';
   if (el('crm-customer-tickets-list')) el('crm-customer-tickets-list').innerHTML = '<div class="text-muted small p-2">Save/select a customer to view tickets.</div>';
@@ -3626,6 +3656,7 @@ async function renderCrm360(id) {
     + '<span class="badge ' + crmTagClass(cat) + '">' + escapeHtml(crmCategoryLabel(cat)) + '</span>' + tags + '</div>'
     + '<div class="small text-muted">' + meta + '</div>' + cfRow + '</div>'
     + '<div class="d-flex gap-1">'
+    + (!c.assigned_agent_id && authMode === 'agent' && crmPerm('customers.claim') !== 'none' ? '<button type="button" class="btn btn-sm btn-primary" onclick="crmPoolClaim(' + c.id + ')">✋ Claim</button>' : '')
     + '<button type="button" class="btn btn-sm btn-success" onclick="crm360Call()">📞 Call</button>'
     + '<button type="button" class="btn btn-sm btn-outline-success" onclick="crmOpenWhatsapp(crm360WaFirstOpen)">💬 WhatsApp</button>'
     + '<button type="button" class="btn btn-sm btn-outline-primary" onclick="setCrmSubtab(\'tickets\')">🎫 New Ticket</button>'
@@ -3856,6 +3887,31 @@ function fillCrmProfile(c) {
   }
   if (el('crm-assigned-agent')) el('crm-assigned-agent').value = c.assigned_agent_id ? String(c.assigned_agent_id) : '';
   if (el('crm-profile-title')) el('crm-profile-title').textContent = 'Customer Profile — #' + c.id;
+  crmApplyEditLock(c);
+}
+
+// The drawer mirrors the permission matrix: a customer owned by
+// someone else opens read-only for a plain agent (the server
+// refuses the save anyway — this just makes it obvious).
+function crmApplyEditLock(c) {
+  const wrap = el('crm-edit-wrap');
+  if (!wrap) return;
+  const canEdit = !c || crmPermTouch('customers.edit', c.assigned_agent_id);
+  wrap.querySelectorAll('input, select, textarea').forEach(i => { i.disabled = !canEdit; });
+  let note = el('crm-edit-lock-note');
+  if (!canEdit) {
+    if (!note) {
+      note = document.createElement('div');
+      note.id = 'crm-edit-lock-note';
+      note.className = 'alert alert-warning py-2 px-3 small mb-2';
+      wrap.prepend(note);
+    }
+    note.textContent = 'This customer belongs to ' + ((c && c.assigned_agent_name) || 'another agent') + ' — only its owner or a supervisor can edit it.';
+    note.style.display = '';
+  } else if (note) { note.style.display = 'none'; }
+  const sv = el('crm-save-customer-btn'); if (sv) sv.disabled = !canEdit;
+  const asg = el('crm-assigned-agent');
+  if (asg) asg.disabled = !canEdit || crmPerm('customers.assign') !== 'any';
 }
 
 function renderCrmTimeline(items) {
@@ -4032,6 +4088,8 @@ async function initCrmTicketsQueueView() {
 }
 
 async function loadTicketsQueue() {
+  const bulkOk = crmPerm('tickets.bulk') === 'any';
+  ['crm-q-bulk-count', 'crm-q-bulk-agent', 'crm-q-bulk-status', 'crm-q-bulk-priority', 'crm-q-bulk-apply', 'crm-q-bulk-merge'].forEach(function (bid) { const n = el(bid); if (n) n.style.display = bulkOk ? '' : 'none'; });
   const owner = (el('crm-q-owner') && el('crm-q-owner').value) || (authMode === 'agent' ? 'mine' : 'all');
   const statusSel = (el('crm-q-status') && el('crm-q-status').value) || 'openish';
   const q = (el('crm-q-search') && el('crm-q-search').value || '').trim();
@@ -5123,6 +5181,66 @@ function handleCrmLeadBreach(msg) {
   showCrmToast('First-contact SLA breached', (c.full_name || 'Lead') + (msg.reassigned_to ? (' · moved to ' + msg.reassigned_to) : ' · still no first contact'));
 }
 
+// Record-level permissions — the same matrix the API enforces;
+// these helpers only decide what the dashboard shows/enables.
+function crmPerm(cap) {
+  if (window.crmPerms && window.crmPerms[cap]) return window.crmPerms[cap];
+  return window.crmIsSupervisor ? 'any' : 'own';
+}
+function crmPermTouch(cap, ownerId, creatorId) {
+  const s = crmPerm(cap);
+  if (s === 'any') return true;
+  if (s === 'none') return false;
+  const me = window.crmAgentId || (currentAgent && currentAgent.id) || null;
+  if (!me) return false;
+  return !ownerId || Number(ownerId) === Number(me) || (creatorId && Number(creatorId) === Number(me));
+}
+const CRM_PERM_LABELS = {
+  'customers.edit': 'Edit a customer',
+  'customers.assign': 'Change a customer owner',
+  'customers.claim': 'Claim an unowned customer',
+  'tickets.edit': 'Edit / comment on a ticket',
+  'tickets.claim': 'Claim a ticket',
+  'tickets.bulk': 'Bulk actions on tickets',
+  'tickets.transfer': 'Transfer a ticket',
+  'deals.edit': 'Edit / move a deal',
+  'deals.assign': 'Change a deal owner',
+  'tasks.edit': 'Edit a task',
+  'companies.edit': 'Edit a company',
+};
+let crmPermMatrix = {};
+async function loadCrmPermissions() {
+  const data = await apiJson('/api/crm/permissions').catch(() => null);
+  crmPermMatrix = (data && data.matrix) || {};
+  renderCrmPermissions();
+}
+function crmPermSelect(cap, aud, val) {
+  const opts = [['none', 'Denied'], ['own', 'Own only'], ['any', 'Any']];
+  return '<select class="form-select form-select-sm" style="width:auto" data-perm-cap="' + cap + '" data-perm-aud="' + aud + '">'
+    + opts.map(o => '<option value="' + o[0] + '"' + (val === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select>';
+}
+function renderCrmPermissions() {
+  const wrap = el('crm-perm-list');
+  if (!wrap) return;
+  wrap.innerHTML = '<div class="table-responsive"><table class="table table-sm align-middle mb-0"><thead><tr><th>Action</th><th>Agents</th><th>Supervisors</th></tr></thead><tbody>'
+    + Object.keys(CRM_PERM_LABELS).map(cap => '<tr><td>' + CRM_PERM_LABELS[cap] + '</td><td>' + crmPermSelect(cap, 'agent', (crmPermMatrix[cap] || {}).agent || 'own') + '</td><td>' + crmPermSelect(cap, 'supervisor', (crmPermMatrix[cap] || {}).supervisor || 'any') + '</td></tr>').join('')
+    + '</tbody></table></div>';
+}
+async function saveCrmPermissions() {
+  const matrix = {};
+  document.querySelectorAll('[data-perm-cap]').forEach(sel => {
+    const cap = sel.getAttribute('data-perm-cap');
+    matrix[cap] = matrix[cap] || {};
+    matrix[cap][sel.getAttribute('data-perm-aud')] = sel.value;
+  });
+  const r = await apiJson('/api/crm/permissions', { method: 'PUT', body: JSON.stringify({ matrix }) }).catch(e => ({ __err: e.message }));
+  if (r && r.__err) { showCrmToast(r.__err, 'danger'); return; }
+  if (el('crm-perm-msg')) el('crm-perm-msg').textContent = 'Saved ' + new Date().toLocaleTimeString();
+  showCrmToast('Permissions saved', 'success');
+  fetchCrmSession();
+  loadCrmPermissions();
+}
+
 async function initCrmSettings() {
   try {
     const data = await apiJson('/api/crm/settings');
@@ -5142,6 +5260,7 @@ async function initCrmSettings() {
     crmDispEnabledChanged();
     loadCrmDispositions();
     loadCrmSources();
+    loadCrmPermissions();
   } catch (e) { showCrmToast(e.message || 'Settings load failed', 'danger'); }
 }
 
