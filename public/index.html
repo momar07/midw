@@ -15,7 +15,7 @@
   .nelo-bell-btn:hover, .nelo-bell-btn:focus { background: rgba(255,255,255,.20); }
   .nelo-profile { display: inline-flex; align-items: center; gap: 10px; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.16); border-radius: 12px; padding: 5px 10px 5px 6px; }
   .nelo-avatar { position: relative; width: 36px; height: 36px; border-radius: 50%; background: #0dcaf0; color: #052c33; font-weight: 800; font-size: 13px; display: inline-flex; align-items: center; justify-content: center; flex: none; }
-  .nelo-avatar-dot { position: absolute; bottom: 0; right: 0; width: 10px; height: 10px; border-radius: 50%; background: #adb5bd; border: 2px solid #103a52; }
+  .nelo-avatar-dot { position: absolute; bottom: -1px; right: -1px; width: 11px; height: 11px; border-radius: 50%; background: #adb5bd; border: 2px solid #103a52; }
   .nelo-profile-lines { display: inline-flex; flex-direction: column; line-height: 1.25; }
   .nelo-profile-name { color: #fff; font-weight: 700; font-size: 13.5px; white-space: nowrap; }
   .nelo-profile-role { color: rgba(255,255,255,.65); font-size: 11.5px; white-space: nowrap; }
@@ -211,7 +211,7 @@
         <span class="nelo-profile-lines"><span class="nelo-profile-name" id="identity-name">Not signed in</span><span class="nelo-profile-role" id="identity-role"></span></span>
         <button class="nelo-logout-btn" type="button" id="crm-logout-btn" hidden onclick="crmLogout()" title="Logout" aria-label="Logout"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"><path d="M18.36 6.64a9 9 0 1 1-12.72 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg></button>
       </span>
-      <span class="navbar-text" id="status-line">not connected</span>
+      <span class="navbar-text" id="status-line" style="display:none"></span>
     </div>
   </div>
 </nav>
@@ -1287,8 +1287,8 @@
 <script src="vendor/bootstrap.bundle.min.js"></script>
 <script>
 'use strict';
-window.addEventListener('error', function(e){ try{ var m='js error: '+(e && (e.message||(e.error&&e.error.message)||String(e.error||e))); var el=document.getElementById('status-line'); if(el){ el.textContent=m; el.className='navbar-text text-danger'; } }catch(_){} });
-window.addEventListener('unhandledrejection', function(e){ try{ var r=e&&e.reason; var m='promise error: '+(r&&(r.message||r)||String(r)); var el=document.getElementById('status-line'); if(el){ el.textContent=m; el.className='navbar-text text-danger'; } }catch(_){} });
+window.addEventListener('error', function(e){ try{ var m='js error: '+(e && (e.message||(e.error&&e.error.message)||String(e.error||e))); var el=document.getElementById('status-line'); if(el){ el.textContent=m; el.className='navbar-text text-danger'; el.style.display=''; } }catch(_){} });
+window.addEventListener('unhandledrejection', function(e){ try{ var r=e&&e.reason; var m='promise error: '+(r&&(r.message||r)||String(r)); var el=document.getElementById('status-line'); if(el){ el.textContent=m; el.className='navbar-text text-danger'; el.style.display=''; } }catch(_){} });
 
 const TOKEN_KEY = 'cc_admin_token';
 const AGENT_TOKEN_KEY = 'cc_agent_token';
@@ -2893,7 +2893,20 @@ function initReportsUI() {
 }
 
 // ----- connection -----
-function setStatus(text, color) { const line = el('status-line'); line.textContent = text; line.className = 'navbar-text ' + (color || ''); const dot = el('identity-dot'); if (dot) dot.style.background = (text === 'connected') ? '#51cf66' : (((color || '').indexOf('danger') !== -1) ? '#ff6b6b' : '#adb5bd'); }
+function crmLampDown() { const dot = el('identity-dot'); if (dot) { dot.style.background = '#ff3b30'; dot.style.boxShadow = '0 0 7px 2px rgba(255,59,48,.75)'; } }
+function setStatus(text, color) {
+  const c = color || '';
+  const dot = el('identity-dot');
+  if (dot) {
+    if (text === 'connected') { dot.style.background = '#51cf66'; dot.style.boxShadow = '0 0 7px 2px rgba(81,207,102,.75)'; }
+    else if (c.indexOf('danger') !== -1) { dot.style.background = '#ff3b30'; dot.style.boxShadow = '0 0 7px 2px rgba(255,59,48,.75)'; }
+    else if (c.indexOf('warning') !== -1) { dot.style.background = '#ffc107'; dot.style.boxShadow = '0 0 7px 2px rgba(255,193,7,.7)'; }
+    else { dot.style.background = '#adb5bd'; dot.style.boxShadow = 'none'; }
+  }
+  const line = el('status-line'); if (!line) return;
+  if (text === 'connected' || text === 'connecting...') { line.textContent = ''; line.style.display = 'none'; return; }
+  line.textContent = text; line.className = 'navbar-text ' + c; line.style.display = '';
+}
 function tryConnect() { if (!token() && !issabelSso) { setStatus('unauthorized', 'text-danger'); return; } openSocket(); }
 let wsConnected = false;
 function openSocket() {
@@ -2901,7 +2914,7 @@ function openSocket() {
     try { if (socket) { socket.onclose = null; socket.close(); } } catch(e) {}
     socket = null;
     setStatus('connecting...', 'text-warning');
-    try { socket = new WebSocket(wsUrl()); } catch(e) { wsConnected = false; scheduleReconnect(); return; }
+    try { socket = new WebSocket(wsUrl()); } catch(e) { wsConnected = false; crmLampDown(); scheduleReconnect(); return; }
     socket.onopen = function () {
         wsConnected = true; retry = 1000; setStatus('connected', 'text-success');
         try { if (authMode !== 'agent') refresh(); } catch(e) {}
@@ -2918,7 +2931,7 @@ function openSocket() {
       else if (msg.type === 'crm_rule_notify') showCrmToast('Rule · ' + (msg.rule || ''), msg.message || 'Automation fired');
       else if (msg.type === 'crm_call_logged') handleCrmCallLogged(msg);
     };
-    socket.onclose = function () { wsConnected = false; socket = null; if (!token() && !issabelSso) { setStatus('unauthorized','text-danger'); return; } scheduleReconnect(); };
+    socket.onclose = function () { wsConnected = false; socket = null; if (!token() && !issabelSso) { setStatus('unauthorized','text-danger'); return; } crmLampDown(); scheduleReconnect(); };
     socket.onerror = function () { /* close handler handles retry/status */ };
 }
 function scheduleReconnect() {
