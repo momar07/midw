@@ -937,6 +937,16 @@
     </div>
   </div>
 
+  <div id="crm-edit-drawer-backdrop" onclick="crmToggleEditForm(false)" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:1080"></div>
+  <aside id="crm-edit-drawer" style="position:fixed;top:0;right:0;height:100dvh;width:min(720px,96vw);background:#fff;z-index:1081;transform:translateX(105%);transition:transform .25s ease;box-shadow:-8px 0 24px rgba(0,0,0,.18);display:flex;flex-direction:column">
+    <div class="d-flex justify-content-between align-items-center border-bottom px-3 py-2">
+      <strong id="crm-edit-drawer-title">Edit profile</strong>
+      <button type="button" class="btn-close" aria-label="Close" onclick="crmToggleEditForm(false)"></button>
+    </div>
+    <div id="crm-edit-drawer-body" class="p-3" style="overflow-y:auto;flex:1"></div>
+    <div id="crm-edit-drawer-foot" class="border-top px-3 py-2 d-flex justify-content-end gap-2"></div>
+  </aside>
+
   <div class="view" id="view-crm-my-tasks">
     <div class="card mb-2">
       <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
@@ -3280,6 +3290,7 @@ function crmCategoryLabel(code) {
 async function initCrmView() {
   try { await Promise.all([loadCrmLogDispositions(), loadCrmCategories(), loadCrmAgentsForSelects(), loadCrmCompaniesPicker(), loadCrmFieldDefs(), loadCrmSegments()]); } catch(e) {}
   crmWireGlobalSearch();
+  crmMountEditDrawer();
   if (!crmSourcesCache.length) loadCrmSources();
   if (!crmCustomers.length) loadCrmCustomers();
   // Deep link from the WhatsApp module's CRM chip: #crm&customer=<id>
@@ -3421,8 +3432,22 @@ function setCrmSubtab(tab) {
   if (crmSubtab === 'tickets' && crmSelectedId) renderCrmCustomerTickets(crmCustomerTickets || []);
 }
 
+// The editor lives in a right slide-over drawer: the form used to
+// expand inline under the (ever-growing) 360 timeline. The nodes
+// are MOVED into the drawer (ids and handlers untouched), so every
+// existing editor flow — fill, save, phones & tags, field manager —
+// works exactly as before, just in the panel.
+function crmMountEditDrawer() {
+  const body = el('crm-edit-drawer-body'); if (!body) return;
+  const w = el('crm-edit-wrap'); if (w && w.parentNode !== body) body.appendChild(w);
+  const ex = el('crm-edit-extras'); if (ex && ex.parentNode !== body) body.appendChild(ex);
+  const foot = el('crm-edit-drawer-foot');
+  const sv = el('crm-save-customer-btn');
+  if (foot && sv && sv.parentNode !== foot) foot.appendChild(sv);
+}
 function crmToggleEditForm(force) {
   const w = el('crm-edit-wrap'); if (!w) return;
+  crmMountEditDrawer();
   const open = typeof force === 'boolean' ? force : (w.style.display === 'none');
   w.style.display = open ? '' : 'none';
   const sv = el('crm-save-customer-btn'); if (sv) sv.style.display = open ? '' : 'none';
@@ -3434,6 +3459,12 @@ function crmToggleEditForm(force) {
     const fd = el('crm-field-defs-wrap');
     if (fd && fd.parentNode !== ex) ex.appendChild(fd);
     ex.style.display = open ? '' : 'none';
+  }
+  const dr = el('crm-edit-drawer'); if (dr) dr.style.transform = open ? 'translateX(0)' : 'translateX(105%)';
+  const bd = el('crm-edit-drawer-backdrop'); if (bd) bd.style.display = open ? '' : 'none';
+  if (open) {
+    const t = el('crm-edit-drawer-title'); const pt = el('crm-profile-title');
+    if (t && pt) t.textContent = pt.textContent;
   }
 }
 function crmToggleLogCall(force) {
@@ -5667,6 +5698,10 @@ async function runFeSelftest() {
       await selectCrmCustomer(fx.customerId);
       await feWaitFor('360 header', () => feText('crm-360-wrap').includes(TAG + ' Customer'));
       feCheck('360 opens on the fixture customer', true);
+      crmToggleEditForm(true);
+      feCheck('edit profile opens in the slide-over drawer', !!el('crm-edit-drawer-body') && el('crm-edit-drawer-body').contains(el('crm-edit-wrap')) && el('crm-edit-drawer-backdrop').style.display !== 'none');
+      crmToggleEditForm(false);
+      feCheck('drawer closes again', el('crm-edit-drawer-backdrop').style.display === 'none');
       crm360SetKind('deal');
       await feWaitFor('360 deals card', () => !!el('crm360-deal-title') && feText('crm-360-wrap').includes(TAG + ' deal'));
       feCheck('Deals tab shows the deals card with the fixture deal', true);
