@@ -1466,7 +1466,7 @@ function showView(name) {
     for (const view of document.querySelectorAll('.view')) {
       const on = view.id === 'view-' + name;
       view.classList.toggle('active', on);
-      view.style.display = on ? (view.id === 'view-report-builder' ? 'flex' : 'block') : 'none';
+      view.style.display = on ? ((view.id === 'view-report-builder' || view.id === 'view-crm') ? 'flex' : 'block') : 'none';
     }
     document.querySelectorAll('.crm-nav .nav-link').forEach(a => a.classList.toggle('active', a.getAttribute('data-view') === name || a.getAttribute('data-view') === raw));
     if (name === 'agents' && authMode !== 'agent') { loadAgents(); try { loadProvPanel(); } catch (e) {} }
