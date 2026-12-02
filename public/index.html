@@ -3775,11 +3775,11 @@ async function renderCrm360(id) {
     + '<span class="badge bg-warning text-dark">' + escapeHtml(t.status || '') + '</span></div>').join('')
     || '<div class="small text-muted py-1">No open tickets.</div>';
   const dealBadge = (stage) => ({ New: 'bg-secondary', Qualified: 'bg-info text-dark', Proposal: 'bg-primary', Negotiation: 'bg-warning text-dark', Won: 'bg-success', Lost: 'bg-danger' }[stage] || 'bg-secondary');
-  const dealsHtml = (data.deals || []).map(dl =>
+  const dealsHtml = (data.deals || []).filter(dl => dl.stage !== 'Won' && dl.stage !== 'Lost').map(dl =>
     '<div class="border-bottom py-1"><div class="d-flex justify-content-between align-items-center gap-2"><a href="#" class="small text-decoration-none fw-semibold" onclick="crm360OpenDealBoard();return false;">' + escapeHtml(dl.title || '') + '</a>'
     + '<span class="badge ' + dealBadge(dl.stage) + '">' + escapeHtml(dl.stage || '') + '</span></div>'
     + '<div class="small text-muted">' + crmMoney(dl.value) + (dl.expected_close ? ' · close ' + escapeHtml(String(dl.expected_close).slice(0, 10)) : '') + (dl.owner_name ? ' · ' + escapeHtml(dl.owner_name) : '') + '</div></div>').join('')
-    || '<div class="small text-muted py-1">No deals yet.</div>';
+    || '<div class="small text-muted py-1">No open deals.</div>';
   const tasksHtml = (data.open_tasks || []).map(tk =>
     '<div class="border-bottom py-1 d-flex justify-content-between align-items-center gap-2"><div><div class="small fw-semibold">' + escapeHtml(tk.title || '') + '</div>'
     + '<div class="small text-muted">' + (tk.due_at ? 'due ' + escapeHtml(String(tk.due_at).slice(0, 16).replace('T', ' ')) + ' · ' : '') + escapeHtml(tk.priority || 'Normal') + (tk.assigned_agent_name ? ' · ' + escapeHtml(tk.assigned_agent_name) : '') + '</div></div>'
@@ -3802,7 +3802,7 @@ async function renderCrm360(id) {
     + '<textarea class="form-control form-control-sm mb-1" id="crm360-ticket-desc" rows="2" placeholder="Description (optional)"></textarea>'
     + '<button type="button" class="btn btn-sm btn-primary" onclick="crm360CreateTicket()">Create ticket</button>'
     + '<div class="small text-muted mt-1">It opens in the ticket workspace, where you assign it, set a due date and work it.</div></div></div>';
-  const dealsCard = '<div class="card"><div class="card-body py-2"><div class="fw-semibold mb-1">Deals</div>' + dealsHtml
+  const dealsCard = '<div class="card"><div class="card-body py-2"><div class="fw-semibold mb-1">Open deals</div>' + dealsHtml
     + '<div class="d-flex gap-1 mt-2"><input class="form-control form-control-sm" id="crm360-deal-title" placeholder="New deal title…" style="flex:2"><input type="number" min="0" step="any" class="form-control form-control-sm" id="crm360-deal-value" placeholder="Value" style="max-width:110px"><select class="form-select form-select-sm" id="crm360-deal-stage" style="width:auto"><option>New</option><option>Qualified</option><option>Proposal</option><option>Negotiation</option></select><button type="button" class="btn btn-sm btn-primary" onclick="crm360AddDeal()">Add</button></div>'
     + '<button type="button" class="btn btn-sm btn-outline-primary mt-2" onclick="crmNewQuotation(crmSelectedId)">🧾 New quotation for this customer</button>'
     + '</div></div>';
