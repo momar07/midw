@@ -2471,19 +2471,32 @@ function quoFontsReady() {
     } catch (e) { return false; }
 }
 function ensureQuoFonts() {
+    // A font download must NEVER take the middleware down: every
+    // stream and request gets an error handler, and if the folder
+    // cannot be created the PDF feature simply stays off.
     const fsx = require('fs');
     try { fsx.mkdirSync(QUO_FONT_DIR, { recursive: true }); } catch (e) {}
     for (const kind of Object.keys(QUO_FONT_FILES)) {
         const dest = quoFontPath(kind);
         try { if (fsx.statSync(dest).size > 50000) continue; } catch (e) {}
+        let dirOk = false;
+        try { dirOk = fsx.existsSync(QUO_FONT_DIR); } catch (e) {}
+        if (!dirOk) { console.warn('[crm] quotation fonts: folder ' + QUO_FONT_DIR + ' unavailable — PDF stays off'); continue; }
         const url = 'https://raw.githubusercontent.com/google/fonts/main/ofl/amiri/' + QUO_FONT_FILES[kind];
         const tmp = dest + '.tmp';
-        const out = fsx.createWriteStream(tmp);
-        https.get(url, (resp) => {
-            if (resp.statusCode !== 200) { try { fsx.unlinkSync(tmp); } catch (e) {} return; }
-            resp.pipe(out);
-            out.on('finish', () => out.close(() => { try { fsx.renameSync(tmp, dest); console.log('[crm] quotation font ready: ' + QUO_FONT_FILES[kind]); } catch (e) {} }));
-        }).on('error', () => { try { fsx.unlinkSync(tmp); } catch (e) {} });
+        let out;
+        try { out = fsx.createWriteStream(tmp); } catch (e) { continue; }
+        out.on('error', () => { try { fsx.unlinkSync(tmp); } catch (e) {} });
+        let req;
+        try {
+            req = https.get(url, (resp) => {
+                if (resp.statusCode !== 200) { try { out.destroy(); fsx.unlinkSync(tmp); } catch (e) {} return; }
+                resp.on('error', () => { try { out.destroy(); fsx.unlinkSync(tmp); } catch (e) {} });
+                resp.pipe(out);
+                out.on('finish', () => out.close(() => { try { fsx.renameSync(tmp, dest); console.log('[crm] quotation font ready: ' + QUO_FONT_FILES[kind]); } catch (e) {} }));
+            });
+        } catch (e) { try { out.destroy(); } catch (e2) {} continue; }
+        req.on('error', () => { try { out.destroy(); fsx.unlinkSync(tmp); } catch (e) {} });
     }
 }
 try { ensureQuoFonts(); } catch (e) {}
