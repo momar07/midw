@@ -340,6 +340,87 @@ const TABLES = [
     + 'INDEX idx_deals_stage (stage), '
     + 'INDEX idx_deals_owner (owner_agent_id)'
     + ')',
+    // Campaigns module (2026-12-02): one module, three channels
+    // (call / whatsapp / sms). Leads carry their own owner from the
+    // campaign distribution — separate from customer ownership.
+    'CREATE TABLE IF NOT EXISTS crm_campaigns ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'name VARCHAR(160) NOT NULL, '
+    + "channel VARCHAR(16) NOT NULL DEFAULT 'whatsapp', "
+    + 'mode VARCHAR(16) NULL, '
+    + "status VARCHAR(16) NOT NULL DEFAULT 'draft', "
+    + 'audience TEXT NULL, '
+    + 'message_text TEXT NULL, '
+    + 'script_notes TEXT NULL, '
+    + 'channel_account_id INT NULL, '
+    + 'sms_provider_id INT NULL, '
+    + 'strategy VARCHAR(24) NULL, '
+    + 'rate_per_min INT NOT NULL DEFAULT 20, '
+    + "work_start VARCHAR(5) NOT NULL DEFAULT '09:00', "
+    + "work_end VARCHAR(5) NOT NULL DEFAULT '21:00', "
+    + "work_days VARCHAR(32) NOT NULL DEFAULT '0,1,2,3,4,5,6', "
+    + 'retry_max INT NOT NULL DEFAULT 2, '
+    + 'retry_delay_min INT NOT NULL DEFAULT 60, '
+    + 'start_at DATETIME NULL, '
+    + 'created_by_agent_id INT NULL, '
+    + 'started_at DATETIME NULL, '
+    + 'finished_at DATETIME NULL, '
+    + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP, '
+    + 'updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, '
+    + 'INDEX idx_camp_status (status)'
+    + ')',
+    'CREATE TABLE IF NOT EXISTS crm_campaign_agents ('
+    + 'campaign_id INT NOT NULL, '
+    + 'agent_id INT NOT NULL, '
+    + 'PRIMARY KEY (campaign_id, agent_id)'
+    + ')',
+    'CREATE TABLE IF NOT EXISTS crm_campaign_leads ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'campaign_id INT NOT NULL, '
+    + 'customer_id INT NULL, '
+    + 'phone VARCHAR(20) NOT NULL, '
+    + 'name VARCHAR(160) NULL, '
+    + 'extra TEXT NULL, '
+    + 'owner_agent_id INT NULL, '
+    + "state VARCHAR(16) NOT NULL DEFAULT 'new', "
+    + 'attempts INT NOT NULL DEFAULT 0, '
+    + 'next_attempt_at DATETIME NULL, '
+    + 'last_result VARCHAR(60) NULL, '
+    + 'last_error VARCHAR(300) NULL, '
+    + 'wa_ticket_id INT NULL, '
+    + 'provider_msg_id VARCHAR(120) NULL, '
+    + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP, '
+    + 'updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, '
+    + 'INDEX idx_clead_camp_state (campaign_id, state), '
+    + 'INDEX idx_clead_phone (phone), '
+    + 'INDEX idx_clead_owner (owner_agent_id)'
+    + ')',
+    'CREATE TABLE IF NOT EXISTS crm_campaign_attempts ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'campaign_id INT NOT NULL, '
+    + 'lead_id INT NOT NULL, '
+    + 'agent_id INT NULL, '
+    + 'result VARCHAR(60) NULL, '
+    + 'detail VARCHAR(300) NULL, '
+    + 'ref VARCHAR(120) NULL, '
+    + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP, '
+    + 'INDEX idx_catt_camp (campaign_id), '
+    + 'INDEX idx_catt_lead (lead_id)'
+    + ')',
+    'CREATE TABLE IF NOT EXISTS crm_sms_providers ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'name VARCHAR(120) NOT NULL, '
+    + 'config TEXT NULL, '
+    + 'secret VARCHAR(300) NULL, '
+    + 'webhook_token VARCHAR(48) NULL, '
+    + 'is_active TINYINT(1) DEFAULT 1, '
+    + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP'
+    + ')',
+    'CREATE TABLE IF NOT EXISTS crm_dnc ('
+    + 'phone VARCHAR(20) PRIMARY KEY, '
+    + 'reason VARCHAR(200) NULL, '
+    + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP'
+    + ')',
     // Saved customer segments: a named filter set applied to the directory.
     'CREATE TABLE IF NOT EXISTS crm_segments ('
     + 'id INT AUTO_INCREMENT PRIMARY KEY, '
@@ -720,6 +801,7 @@ const PERMISSION_DEFAULTS = {
     'companies.edit': { agent: 'none', supervisor: 'any' },
     'quotations.edit': { agent: 'own', supervisor: 'any' },
     'quotations.catalog': { agent: 'none', supervisor: 'any' },
+    'campaigns.edit': { agent: 'own', supervisor: 'any' },
 };
 let permCache = null;
 let permCacheAt = 0;
@@ -883,6 +965,8 @@ module.exports = {
     getSettings,
     setSetting,
     eligibleAgents,
+    agentLoads,
+    agentScores,
     pickDistAgent,
     assignOwner,
     markFirstContact,

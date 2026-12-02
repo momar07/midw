@@ -890,6 +890,31 @@
     <div id="crm-quo-edit-wrap"></div>
   </div>
 
+  <div class="view" id="view-crm-campaigns">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+      <strong class="fs-6">Campaigns</strong>
+      <div class="d-flex flex-wrap gap-2 align-items-center">
+        <div class="btn-group btn-group-sm" role="group">
+          <button class="btn btn-outline-secondary active" type="button" id="crm-camp-f-all" onclick="crmCampFilter('')">All</button>
+          <button class="btn btn-outline-secondary" type="button" id="crm-camp-f-whatsapp" onclick="crmCampFilter('whatsapp')">WhatsApp</button>
+          <button class="btn btn-outline-secondary" type="button" id="crm-camp-f-call" onclick="crmCampFilter('call')">Calls</button>
+          <button class="btn btn-outline-secondary" type="button" id="crm-camp-f-sms" onclick="crmCampFilter('sms')">SMS</button>
+        </div>
+        <button class="btn btn-sm btn-outline-secondary" type="button" onclick="loadCampaigns()">Refresh</button>
+        <button class="btn btn-sm btn-primary" type="button" onclick="crmNewCampaign()">＋ New Campaign</button>
+      </div>
+    </div>
+    <div id="crm-camp-grid" class="row g-2"><div class="col-12 text-muted small p-2">Loading…</div></div>
+  </div>
+
+  <div class="view" id="view-crm-campaign-edit">
+    <div id="crm-camp-edit-wrap"></div>
+  </div>
+
+  <div class="view" id="view-crm-campaign">
+    <div id="crm-camp-monitor-wrap"></div>
+  </div>
+
   <div class="view" id="view-crm-settings">
     <div class="card mb-2">
       <div class="card-header"><strong>CRM Settings</strong></div>
@@ -1043,6 +1068,34 @@
         <div class="mt-3 d-flex gap-2 align-items-center">
           <button type="button" class="btn btn-primary" onclick="saveCrmSources()">Save sources</button>
           <span class="small text-muted" id="crm-src-msg"></span>
+        </div>
+      </div>
+    </div>
+    <div class="card mb-2 admin-only supervisor-ok">
+      <div class="card-header"><strong>SMS providers — connect any API</strong></div>
+      <div class="card-body">
+        <p class="small text-muted mb-2">Campaigns send SMS through a provider you connect here. The request is built from the template: use <code>{phone}</code>, <code>{message}</code> and <code>{sender}</code> in the URL and parameters. The secret is stored on the server and never shown again. Delivery reports can post back to the webhook URL shown per provider.</p>
+        <div id="crm-sms-list"><div class="text-muted small">Loading…</div></div>
+        <div class="border-top pt-2 mt-2">
+          <div class="row g-2">
+            <div class="col-md-3"><label class="form-label small mb-1">Provider name</label><input class="form-control form-control-sm" id="crm-sms-name" placeholder="e.g. My SMS gateway"></div>
+            <div class="col-md-5"><label class="form-label small mb-1">Base URL</label><input class="form-control form-control-sm" id="crm-sms-url" placeholder="https://api.provider.com/send"></div>
+            <div class="col-md-2"><label class="form-label small mb-1">Method</label><select class="form-select form-select-sm" id="crm-sms-method"><option>POST</option><option>GET</option></select></div>
+            <div class="col-md-2"><label class="form-label small mb-1">Body</label><select class="form-select form-select-sm" id="crm-sms-body"><option value="json">JSON</option><option value="form">Form</option></select></div>
+            <div class="col-md-3"><label class="form-label small mb-1">Auth</label><select class="form-select form-select-sm" id="crm-sms-auth"><option value="none">None</option><option value="api_key_header">API key header</option><option value="bearer">Bearer token</option><option value="basic">Basic</option><option value="param">As a parameter</option></select></div>
+            <div class="col-md-3"><label class="form-label small mb-1">Auth name (header / param)</label><input class="form-control form-control-sm" id="crm-sms-authname" placeholder="e.g. X-API-Key or api_key"></div>
+            <div class="col-md-3"><label class="form-label small mb-1">Secret / key</label><input class="form-control form-control-sm" id="crm-sms-secret" placeholder="stored on the server only"></div>
+            <div class="col-md-3"><label class="form-label small mb-1">Sender ID</label><input class="form-control form-control-sm" id="crm-sms-sender" placeholder="e.g. NELO"></div>
+            <div class="col-md-6"><label class="form-label small mb-1">Parameters (JSON, with placeholders)</label><input class="form-control form-control-sm" id="crm-sms-params" value='{"to":"{phone}","text":"{message}","from":"{sender}"}'></div>
+            <div class="col-md-3"><label class="form-label small mb-1">Success = response contains (optional)</label><input class="form-control form-control-sm" id="crm-sms-success" placeholder="e.g. &quot;success&quot;"></div>
+            <div class="col-md-3"><label class="form-label small mb-1">Message-id JSON path (optional)</label><input class="form-control form-control-sm" id="crm-sms-idpath" placeholder="e.g. data.id"></div>
+          </div>
+          <div class="d-flex flex-wrap gap-2 align-items-center mt-2">
+            <button type="button" class="btn btn-sm btn-primary" onclick="crmSmsAdd()">+ Add provider</button>
+            <input class="form-control form-control-sm" id="crm-sms-testphone" placeholder="Test phone" style="width:170px">
+            <span class="small text-muted">Test sends from each provider row below.</span>
+            <span class="small text-muted" id="crm-sms-msg"></span>
+          </div>
         </div>
       </div>
     </div>
@@ -1429,6 +1482,9 @@ function showView(name) {
     if (name === 'crm-automation') { initAutomation(); applyCrmDeepLinkLayout(); }
     if (name === 'crm-products') { loadCrmProductsPage(); applyCrmDeepLinkLayout(); }
     if (name === 'crm-quotations') { loadQuotationsPage(); applyCrmDeepLinkLayout(); }
+    if (name === 'crm-campaigns') { loadCampaigns(); applyCrmDeepLinkLayout(); }
+    if (name === 'crm-campaign-edit') { applyCrmDeepLinkLayout(); }
+    if (name === 'crm-campaign') { applyCrmDeepLinkLayout(); }
     if (name === 'crm-quotation-edit') { applyCrmDeepLinkLayout(); }
     if (name === 'crm-selftest') { applyCrmDeepLinkLayout(); }
     if (name === 'crm-sales') { initDealsBoard(); }
@@ -2928,6 +2984,7 @@ function openSocket() {
       else if (msg.type === 'crm_sla_breach') handleCrmSlaBreach(msg);
       else if (msg.type === 'crm_lead_breach') handleCrmLeadBreach(msg);
       else if (msg.type === 'crm_quotation') handleCrmQuotationEvent(msg);
+      else if (msg.type === 'crm_campaign') handleCrmCampaignEvent(msg);
       else if (msg.type === 'crm_bell') crmBellRefreshCount();
       else if (msg.type === 'crm_rule_notify') showCrmToast('Rule · ' + (msg.rule || ''), msg.message || 'Automation fired');
       else if (msg.type === 'crm_call_logged') handleCrmCallLogged(msg);
@@ -4462,8 +4519,414 @@ async function crmBellGo(id, linkKind, linkId) {
   else if (linkKind === 'customer_deal') { showView('crm'); await selectCrmCustomer(linkId); crm360SetKind('deal'); }
   else if (linkKind === 'ticket') { openTicketWorkspace(linkId); }
   else if (linkKind === 'quotation') { crmOpenQuotationEditor(linkId); }
+  else if (linkKind === 'campaign') { crmOpenCampaign(linkId); }
   else if (linkKind === 'task') { showView('crm-my-tasks'); }
   else if (linkKind === 'wa_ticket') { crmOpenWhatsapp(linkId); }
+}
+
+
+// ----- Campaigns (channel-colored cards, design 2) -----
+const CAMP_CH = {
+  whatsapp: { label: 'WhatsApp', color: '#25d366', soft: '#e7f9f0', icon: '💬' },
+  call: { label: 'Call', color: '#0d6efd', soft: '#e7f0fe', icon: '📞' },
+  sms: { label: 'SMS', color: '#6f42c1', soft: '#f0eafd', icon: '✉️' },
+};
+const CAMP_STATUS = {
+  draft: ['Draft', 'secondary'], scheduled: ['Scheduled', 'info'], running: ['Running', 'success'],
+  paused: ['Paused', 'warning'], done: ['Done', 'primary'], cancelled: ['Cancelled', 'dark'],
+};
+const CAMP_LEAD_STATES = ['new', 'queued', 'sending', 'sent', 'delivered', 'replied', 'failed'];
+let crmCampaignsCache = [];
+let crmCampFilterCh = '';
+let crmCampEdit = null;
+let crmCampMonitorId = null;
+let crmCampMonitorTimer = null;
+let crmCampLeadsPage = 1;
+let crmCampLeadsState = '';
+
+function campRing(pct, color, size) {
+  size = size || 64;
+  const inner = Math.round(size * 0.76);
+  return '<div style="width:' + size + 'px;height:' + size + 'px;border-radius:50%;background:conic-gradient(' + color + ' 0 ' + pct + '%,#e6eaee ' + pct + '% 100%);display:flex;align-items:center;justify-content:center;flex:none"><div style="width:' + inner + 'px;height:' + inner + 'px;border-radius:50%;background:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:12px">' + pct + '%</div></div>';
+}
+function campStatusPill(st) {
+  const m = CAMP_STATUS[st] || [st, 'secondary'];
+  return '<span class="badge bg-' + m[1] + '">' + m[0] + '</span>';
+}
+function campTile(label, val, color) {
+  return '<div style="flex:1;background:#fff;border:1px solid #e3e8ee;border-radius:10px;padding:8px 10px;border-inline-start:4px solid ' + color + '"><div style="font-size:16px;font-weight:800;line-height:1.1">' + val + '</div><div style="font-size:10.5px;color:#5a6b7a">' + label + '</div></div>';
+}
+
+async function loadCampaigns() {
+  const grid = el('crm-camp-grid');
+  try {
+    const d = await apiJson('/api/crm/campaigns');
+    crmCampaignsCache = (d && d.campaigns) || [];
+    renderCampaignCards();
+  } catch (e) {
+    if (grid) grid.innerHTML = '<div class="col-12 text-danger small p-2">' + escapeHtml(e.message || 'load failed') + '</div>';
+  }
+}
+function crmCampFilter(ch) {
+  crmCampFilterCh = ch || '';
+  ['all', 'whatsapp', 'call', 'sms'].forEach(k => {
+    const b = el('crm-camp-f-' + k);
+    if (b) b.classList.toggle('active', (ch || '') === (k === 'all' ? '' : k));
+  });
+  renderCampaignCards();
+}
+function renderCampaignCards() {
+  const grid = el('crm-camp-grid');
+  if (!grid) return;
+  const rows = crmCampaignsCache.filter(c => !crmCampFilterCh || c.channel === crmCampFilterCh);
+  if (!rows.length) { grid.innerHTML = '<div class="col-12 text-muted small p-2">No campaigns yet. Create the first one.</div>'; return; }
+  grid.innerHTML = rows.map(c => {
+    const ch = CAMP_CH[c.channel] || CAMP_CH.whatsapp;
+    const s = c.stats || { total: 0, pct: 0, by_state: {} };
+    const by = s.by_state || {};
+    return '<div class="col-md-6 col-xl-4"><div class="card h-100" style="border-top:4px solid ' + ch.color + ';cursor:pointer" onclick="crmOpenCampaign(' + c.id + ')">'
+      + '<div class="card-body py-3">'
+      + '<div class="d-flex justify-content-between align-items-start gap-2"><div class="fw-bold">' + ch.icon + ' ' + escapeHtml(c.name || '') + '</div>' + campStatusPill(c.status) + '</div>'
+      + '<div class="d-flex align-items-center gap-3 mt-2">' + campRing(s.pct || 0, ch.color, 58)
+      + '<div class="small text-muted"><div><strong class="text-dark">' + (s.total || 0) + '</strong> numbers</div>'
+      + '<div>' + ch.label + (c.channel === 'call' ? ' · ' + escapeHtml(c.mode || '') : '') + '</div>'
+      + '<div>' + (c.agent_ids || []).length + ' agent(s) · ' + (c.rate_per_min || 20) + '/min</div></div></div>'
+      + '<div class="d-flex gap-2 mt-3">'
+      + campTile('Sent', (by.sent || 0) + (by.delivered || 0), ch.color)
+      + campTile('Replied', by.replied || 0, '#0dcaf0')
+      + campTile('Failed', by.failed || 0, '#dc3545')
+      + '</div></div></div></div>';
+  }).join('');
+}
+
+// ----- Live monitor -----
+function crmOpenCampaign(id) {
+  crmCampMonitorId = Number(id);
+  crmCampLeadsPage = 1;
+  crmCampLeadsState = '';
+  showView('crm-campaign');
+  loadCampaignMonitor();
+  if (crmCampMonitorTimer) clearInterval(crmCampMonitorTimer);
+  crmCampMonitorTimer = setInterval(() => {
+    const v = el('view-crm-campaign');
+    if (v && v.classList.contains('active') && !document.hidden && crmCampMonitorId) loadCampaignMonitor(true);
+  }, 5000);
+}
+async function loadCampaignMonitor(soft) {
+  const wrap = el('crm-camp-monitor-wrap');
+  if (!wrap || !crmCampMonitorId) return;
+  try {
+    const d = await apiJson('/api/crm/campaigns/' + crmCampMonitorId + '/monitor');
+    if (!d || !d.ok) throw new Error('load failed');
+    renderCampaignMonitor(d);
+    loadCampaignLeads();
+  } catch (e) {
+    if (!soft) wrap.innerHTML = '<div class="text-danger small p-2">' + escapeHtml(e.message || 'load failed') + '</div>';
+  }
+}
+function renderCampaignMonitor(d) {
+  const wrap = el('crm-camp-monitor-wrap');
+  const c = d.campaign;
+  const ch = CAMP_CH[c.channel] || CAMP_CH.whatsapp;
+  const s = d.stats || { total: 0, pct: 0, by_state: {} };
+  const by = s.by_state || {};
+  const waiting = (by.new || 0) + (by.queued || 0) + (by.sending || 0);
+  const controls = []
+    .concat(c.status === 'draft' || c.status === 'scheduled' ? ['<button class="btn btn-sm btn-success" onclick="crmCampAction(\'launch\')">▶ Launch</button>'] : [])
+    .concat(c.status === 'running' ? ['<button class="btn btn-sm btn-warning" onclick="crmCampAction(\'pause\')">⏸ Pause</button>'] : [])
+    .concat(c.status === 'paused' ? ['<button class="btn btn-sm btn-success" onclick="crmCampAction(\'resume\')">▶ Resume</button>'] : [])
+    .concat(['draft', 'paused', 'scheduled'].includes(c.status) ? ['<button class="btn btn-sm btn-outline-secondary" onclick="crmEditCampaign(' + c.id + ')">✎ Edit</button>'] : [])
+    .concat(!['done', 'cancelled'].includes(c.status) ? ['<button class="btn btn-sm btn-outline-danger" onclick="crmCampAction(\'cancel\')">■ Cancel</button>'] : [])
+    .join(' ');
+  const agentChips = (d.per_agent || []).filter(a => a.owner_agent_id).map(a =>
+    '<span style="background:' + ch.soft + ';border-radius:20px;padding:4px 11px;font-size:11.5px">' + escapeHtml(a.name || ('Agent ' + a.owner_agent_id)) + ' · ' + a.assigned + ' assigned · ' + (a.reached || 0) + ' reached · ' + (a.replied || 0) + ' replied</span>').join(' ')
+    || '<span class="text-muted small">No agent assignments yet (pool).</span>';
+  const recent = (d.recent || []).map(a =>
+    '<div class="d-flex justify-content-between border-bottom py-1 small"><span>' + escapeHtml(a.lead_name || a.phone || '') + ' <span class="text-muted">' + escapeHtml(a.phone || '') + '</span></span><span>' + escapeHtml(a.result || '') + (a.detail ? ' <span class="text-muted">· ' + escapeHtml(String(a.detail).slice(0, 60)) + '</span>' : '') + '</span><span class="text-muted">' + escapeHtml(fmtWhen(a.created_at)) + '</span></div>').join('')
+    || '<div class="text-muted small">No activity yet.</div>';
+  wrap.innerHTML =
+    '<div class="card mb-2" style="border-top:4px solid ' + ch.color + '"><div class="card-body">'
+    + '<div class="d-flex flex-wrap gap-3 align-items-center">' + campRing(s.pct || 0, ch.color, 72)
+    + '<div style="flex:1;min-width:220px"><div class="d-flex flex-wrap gap-2 align-items-center"><span class="fw-bold fs-6">' + escapeHtml(c.name || '') + '</span>' + campStatusPill(c.status)
+    + '<span class="badge" style="background:' + ch.color + '">' + ch.icon + ' ' + ch.label + (c.channel === 'call' ? ' · ' + escapeHtml(c.mode || '') : '') + '</span></div>'
+    + '<div class="small text-muted mt-1">' + (s.total || 0) + ' numbers · ' + (c.rate_per_min || 20) + '/min · hours ' + escapeHtml(c.work_start || '') + '–' + escapeHtml(c.work_end || '')
+    + (c.started_at ? ' · started ' + escapeHtml(fmtWhen(c.started_at)) : '') + (c.finished_at ? ' · finished ' + escapeHtml(fmtWhen(c.finished_at)) : '') + '</div>'
+    + (c.channel === 'call' ? '<div class="small text-warning mt-1">The call engine arrives in phase 2 — this campaign can be designed now; launching unlocks then.</div>' : '')
+    + '</div><div class="d-flex flex-wrap gap-2 align-items-center">' + controls + '</div></div>'
+    + (c.channel !== 'call' && !['done', 'cancelled'].includes(c.status)
+      ? '<div class="d-flex flex-wrap gap-2 align-items-center mt-3 border-top pt-2"><span class="small text-muted">Test send:</span><input class="form-control form-control-sm" id="crm-camp-test-phone" placeholder="Phone" style="width:170px"><button class="btn btn-sm btn-outline-primary" onclick="crmCampTestSend()">Send test</button><span class="small text-muted">Sends the campaign message to one number now.</span></div>' : '')
+    + '</div></div>'
+    + '<div class="d-flex flex-wrap gap-2 mb-2">'
+    + campTile('Sent / delivered', (by.sent || 0) + (by.delivered || 0), ch.color)
+    + campTile('Replied', by.replied || 0, '#0dcaf0')
+    + campTile('Waiting', waiting, '#ffc107')
+    + campTile('Failed', by.failed || 0, '#dc3545')
+    + campTile('Total', s.total || 0, '#6c757d')
+    + '</div>'
+    + '<div class="card mb-2"><div class="card-body py-2"><div class="small fw-bold mb-2">Agents & distribution</div><div class="d-flex flex-wrap gap-2">' + agentChips + '</div></div></div>'
+    + '<div class="row g-2"><div class="col-lg-8"><div class="card"><div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2"><strong>Customers</strong>'
+    + '<div class="btn-group btn-group-sm">' + [''].concat(CAMP_LEAD_STATES).map(st => '<button class="btn btn-outline-secondary' + (crmCampLeadsState === st ? ' active' : '') + '" onclick="crmCampLeadsFilter(\'' + st + '\')">' + (st || 'All') + '</button>').join('') + '</div></div>'
+    + '<div class="card-body p-0"><div id="crm-camp-leads"><div class="text-muted small p-3">Loading…</div></div></div>'
+    + '<div class="card-footer d-flex justify-content-between align-items-center"><button class="btn btn-sm btn-outline-secondary" onclick="crmCampLeadsNav(-1)">← Prev</button><span class="small text-muted" id="crm-camp-leads-info"></span><button class="btn btn-sm btn-outline-secondary" onclick="crmCampLeadsNav(1)">Next →</button></div>'
+    + '</div></div>'
+    + '<div class="col-lg-4"><div class="card"><div class="card-header"><strong>Latest activity</strong></div><div class="card-body py-2">' + recent + '</div></div></div></div>';
+}
+async function loadCampaignLeads() {
+  const box = el('crm-camp-leads');
+  if (!box || !crmCampMonitorId) return;
+  try {
+    const q = '/api/crm/campaigns/' + crmCampMonitorId + '/leads?page=' + crmCampLeadsPage + (crmCampLeadsState ? '&state=' + encodeURIComponent(crmCampLeadsState) : '');
+    const d = await apiJson(q);
+    const rows = (d && d.leads) || [];
+    box.innerHTML = rows.length
+      ? '<div class="table-responsive"><table class="table table-sm table-hover align-middle mb-0"><thead class="table-light"><tr><th>Customer</th><th>Phone</th><th>Owner</th><th>State</th><th>Tries</th><th>Last result</th></tr></thead><tbody>'
+        + rows.map(l => '<tr><td>' + escapeHtml(l.name || '—') + '</td><td>' + escapeHtml(l.phone || '') + '</td><td>' + escapeHtml(l.owner_name || '—') + '</td><td><span class="badge bg-' + (l.state === 'replied' ? 'info' : l.state === 'failed' ? 'danger' : l.state === 'sent' || l.state === 'delivered' ? 'success' : l.state === 'sending' ? 'primary' : 'secondary') + '">' + escapeHtml(l.state) + '</span></td><td>' + (l.attempts || 0) + '</td><td class="small text-muted">' + escapeHtml(l.last_error || l.last_result || '') + '</td></tr>').join('')
+        + '</tbody></table></div>'
+      : '<div class="text-muted small p-3">No customers in this state.</div>';
+    const info = el('crm-camp-leads-info');
+    if (info) info.textContent = 'Page ' + (d.page || 1) + ' of ' + (d.pages || 1) + ' · ' + (d.total || 0) + ' customer(s)';
+  } catch (e) {
+    box.innerHTML = '<div class="text-danger small p-3">' + escapeHtml(e.message || 'load failed') + '</div>';
+  }
+}
+function crmCampLeadsFilter(st) { crmCampLeadsState = st || ''; crmCampLeadsPage = 1; loadCampaignMonitor(true); }
+function crmCampLeadsNav(dir) { crmCampLeadsPage = Math.max(1, crmCampLeadsPage + dir); loadCampaignLeads(); }
+async function crmCampAction(action) {
+  if (!crmCampMonitorId) return;
+  if (action === 'cancel' && !window.confirm('Cancel this campaign? Numbers not yet processed will stay untouched.')) return;
+  const r = await apiJson('/api/crm/campaigns/' + crmCampMonitorId + '/' + action, { method: 'POST', body: JSON.stringify({}) }).catch(e => ({ __err: e.message }));
+  if (r && r.__err) { showCrmToast(r.__err, 'danger'); return; }
+  showCrmToast('Campaign ' + action + ' ✓', 'success');
+  loadCampaignMonitor();
+}
+async function crmCampTestSend() {
+  const phone = (el('crm-camp-test-phone') || {}).value || '';
+  if (!phone.trim()) { showCrmToast('Type the test phone first', 'warning'); return; }
+  const r = await apiJson('/api/crm/campaigns/' + crmCampMonitorId + '/test-send', { method: 'POST', body: JSON.stringify({ phone }) }).catch(e => ({ __err: e.message }));
+  if (r && r.__err) { showCrmToast(r.__err, 'danger'); return; }
+  if (r && r.ok) showCrmToast('Test message sent ✓', 'success');
+  else showCrmToast((r && r.error) || 'Test send failed', 'danger');
+}
+function handleCrmCampaignEvent(msg) {
+  if (msg && msg.text) showCrmToast(msg.text, 'info');
+  const listView = el('view-crm-campaigns');
+  if (listView && listView.classList.contains('active')) loadCampaigns();
+  if (msg && msg.campaign && crmCampMonitorId && Number(msg.campaign.id) === Number(crmCampMonitorId)) loadCampaignMonitor(true);
+}
+
+// ----- Create / edit wizard -----
+async function crmNewCampaign() {
+  crmCampEdit = { id: null, importRows: null, segments: [], tags: [], providers: [] };
+  await crmCampWizardPrep();
+  renderCampWizard({ channel: 'whatsapp', work_days: [0, 1, 2, 3, 4, 5, 6], rate_per_min: 20, retry_max: 2, retry_delay_min: 60, work_start: '09:00', work_end: '21:00' });
+  showView('crm-campaign-edit');
+}
+async function crmEditCampaign(id) {
+  const d = await apiJson('/api/crm/campaigns/' + id).catch(() => null);
+  if (!d || !d.ok) { showCrmToast('Campaign not found', 'danger'); return; }
+  crmCampEdit = { id: Number(id), importRows: null, segments: [], tags: [], providers: [] };
+  await crmCampWizardPrep();
+  renderCampWizard(d.campaign);
+  showView('crm-campaign-edit');
+}
+async function crmCampWizardPrep() {
+  if (!crmAgentsList.length) await loadCrmAgentsForSelects().catch(() => {});
+  const seg = await apiJson('/api/crm/segments').catch(() => null);
+  crmCampEdit.segments = (seg && seg.segments) || [];
+  const tg = await apiJson('api/crm/tags').catch(() => null);
+  crmCampEdit.tags = (tg && (tg.tags || tg.rows)) || [];
+  const pv = await apiJson('/api/crm/sms-providers').catch(() => null);
+  crmCampEdit.providers = (pv && pv.providers) || [];
+}
+function renderCampWizard(c) {
+  const wrap = el('crm-camp-edit-wrap');
+  if (!wrap) return;
+  const ch = CAMP_CH[c.channel] || CAMP_CH.whatsapp;
+  const days = String(c.work_days || '0,1,2,3,4,5,6').split(',').map(x => parseInt(x, 10));
+  const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const agentBoxes = (crmAgentsList || []).map(a =>
+    '<label class="border rounded px-2 py-1 small d-inline-flex gap-1 align-items-center"><input type="checkbox" class="crm-camp-agent" value="' + a.id + '"' + ((c.agent_ids || []).map(Number).includes(Number(a.id)) ? ' checked' : '') + '> ' + escapeHtml(a.username || '') + ' (' + escapeHtml(a.sip_extension || '') + ')</label>').join(' ');
+  wrap.innerHTML =
+    '<div class="d-flex justify-content-between align-items-center mb-2"><strong class="fs-6">' + (c.id ? 'Edit campaign' : 'New campaign') + '</strong><button class="btn btn-sm btn-outline-secondary" onclick="showView(\'crm-campaigns\')">← All campaigns</button></div>'
+    + '<div class="card mb-2" style="border-top:4px solid ' + ch.color + '"><div class="card-body">'
+    + '<div class="row g-2">'
+    + '<div class="col-md-5"><label class="form-label small mb-1">Campaign name</label><input class="form-control form-control-sm" id="crm-camp-f-name" value="' + escapeHtml(c.name || '') + '" placeholder="e.g. December customers"></div>'
+    + '<div class="col-md-2"><label class="form-label small mb-1">Channel</label><select class="form-select form-select-sm" id="crm-camp-f-channel" onchange="crmCampWizardChannel()"><option value="whatsapp"' + (c.channel === 'whatsapp' ? ' selected' : '') + '>WhatsApp</option><option value="sms"' + (c.channel === 'sms' ? ' selected' : '') + '>SMS</option><option value="call"' + (c.channel === 'call' ? ' selected' : '') + '>Call</option></select></div>'
+    + '<div class="col-md-2" id="crm-camp-mode-wrap" style="display:' + (c.channel === 'call' ? '' : 'none') + '"><label class="form-label small mb-1">Call mode</label><select class="form-select form-select-sm" id="crm-camp-f-mode"><option value="manual">Manual</option><option value="preview">Preview</option><option value="progressive">Progressive</option><option value="predictive">Predictive</option></select></div>'
+    + '<div class="col-md-3" id="crm-camp-provider-wrap" style="display:' + (c.channel === 'sms' ? '' : 'none') + '"><label class="form-label small mb-1">SMS provider</label><select class="form-select form-select-sm" id="crm-camp-f-provider">' + (crmCampEdit.providers || []).filter(p => p.is_active).map(p => '<option value="' + p.id + '"' + (Number(c.sms_provider_id) === Number(p.id) ? ' selected' : '') + '>' + escapeHtml(p.name) + '</option>').join('') + '</select></div>'
+    + '</div>'
+    + (c.channel === 'call' ? '<div class="alert alert-warning small mt-2 mb-0">The call engine arrives in phase 2 — design the campaign now; launching unlocks when the engine lands.</div>' : '')
+    + '</div></div>'
+    + '<div class="card mb-2"><div class="card-header"><strong>1 · Audience</strong></div><div class="card-body">'
+    + '<div class="row g-2">'
+    + '<div class="col-md-4"><label class="form-label small mb-1">Saved segment</label><select class="form-select form-select-sm" id="crm-camp-f-segment"><option value="">— none —</option>' + (crmCampEdit.segments || []).map(s => '<option value="' + s.id + '">' + escapeHtml(s.name) + '</option>').join('') + '</select></div>'
+    + '<div class="col-md-4"><label class="form-label small mb-1">…or a customer category</label><input class="form-control form-control-sm" id="crm-camp-f-category" placeholder="category code"></div>'
+    + '<div class="col-md-4"><label class="form-label small mb-1">…or a tag</label><select class="form-select form-select-sm" id="crm-camp-f-tag"><option value="">— none —</option>' + (crmCampEdit.tags || []).map(t => '<option value="' + t.id + '">' + escapeHtml(t.name) + '</option>').join('') + '</select></div>'
+    + '<div class="col-md-6"><label class="form-label small mb-1">…or paste numbers (one per line, “phone | name” works too)</label><textarea class="form-control form-control-sm" id="crm-camp-f-manual" rows="3" placeholder="01001234567 | Ahmed Samy"></textarea></div>'
+    + '<div class="col-md-6"><label class="form-label small mb-1">…or upload a CSV / Excel file (phone + name columns; extra columns become {variables})</label><input type="file" class="form-control form-control-sm" id="crm-camp-f-file" accept=".csv,.xlsx,.xls" onchange="crmCampImportFile()"><div class="small text-muted mt-1" id="crm-camp-import-info">' + (crmCampEdit.importRows ? crmCampEdit.importRows.length + ' row(s) imported' : 'No file imported.') + '</div></div>'
+    + '</div>'
+    + '<div class="d-flex gap-2 align-items-center mt-2"><button class="btn btn-sm btn-outline-primary" onclick="crmCampPreviewAudience()">Preview counts</button><span class="small" id="crm-camp-aud-report"></span></div>'
+    + (c.id ? '<div class="small text-muted mt-1">Audience changes apply on save only while the campaign is still a draft.</div>' : '')
+    + '</div></div>'
+    + '<div class="card mb-2"><div class="card-header"><strong>2 · ' + (c.channel === 'call' ? 'Script & notes for the agent' : 'Message') + '</strong></div><div class="card-body">'
+    + (c.channel === 'call'
+      ? '<textarea class="form-control form-control-sm" id="crm-camp-f-script" rows="4" placeholder="What the agent should say / know about this campaign">' + escapeHtml(c.script_notes || '') + '</textarea>'
+      : '<textarea class="form-control form-control-sm" id="crm-camp-f-message" rows="4" placeholder="Hello {name}, …">' + escapeHtml(c.message_text || '') + '</textarea>'
+        + '<div class="small text-muted mt-1">Variables: {name} {phone} {company} {city} {email} + any extra column from the imported file.</div>')
+    + '</div></div>'
+    + '<div class="card mb-2"><div class="card-header"><strong>3 · Agents & distribution</strong></div><div class="card-body">'
+    + '<div class="d-flex flex-wrap gap-2 mb-2">' + (agentBoxes || '<span class="text-muted small">No agents found.</span>') + '</div>'
+    + '<div class="row g-2"><div class="col-md-4"><label class="form-label small mb-1">Distribution strategy</label><select class="form-select form-select-sm" id="crm-camp-f-strategy"><option value="">System default (CRM Settings)</option><option value="round_robin"' + (c.strategy === 'round_robin' ? ' selected' : '') + '>Round Robin</option><option value="least_loaded"' + (c.strategy === 'least_loaded' ? ' selected' : '') + '>Least Loaded</option><option value="top_kpi"' + (c.strategy === 'top_kpi' ? ' selected' : '') + '>Top KPI</option><option value="pool"' + (c.strategy === 'pool' ? ' selected' : '') + '>Pool (no pre-assignment)</option></select></div></div>'
+    + '</div></div>'
+    + '<div class="card mb-2"><div class="card-header"><strong>4 · Pacing & schedule</strong></div><div class="card-body"><div class="row g-2">'
+    + '<div class="col-md-2"><label class="form-label small mb-1">Rate / minute</label><input type="number" class="form-control form-control-sm" id="crm-camp-f-rate" value="' + (c.rate_per_min || 20) + '" min="1" max="600"></div>'
+    + '<div class="col-md-2"><label class="form-label small mb-1">Work from</label><input type="time" class="form-control form-control-sm" id="crm-camp-f-wstart" value="' + escapeHtml(c.work_start || '09:00') + '"></div>'
+    + '<div class="col-md-2"><label class="form-label small mb-1">Work to</label><input type="time" class="form-control form-control-sm" id="crm-camp-f-wend" value="' + escapeHtml(c.work_end || '21:00') + '"></div>'
+    + '<div class="col-md-2"><label class="form-label small mb-1">Retries</label><input type="number" class="form-control form-control-sm" id="crm-camp-f-retry" value="' + (c.retry_max != null ? c.retry_max : 2) + '" min="0" max="10"></div>'
+    + '<div class="col-md-2"><label class="form-label small mb-1">Retry after (min)</label><input type="number" class="form-control form-control-sm" id="crm-camp-f-retrydelay" value="' + (c.retry_delay_min || 60) + '" min="1"></div>'
+    + '<div class="col-md-2"><label class="form-label small mb-1">Start at (optional)</label><input type="datetime-local" class="form-control form-control-sm" id="crm-camp-f-start" value="' + (c.start_at ? String(c.start_at).replace(' ', 'T').slice(0, 16) : '') + '"></div>'
+    + '<div class="col-12"><label class="form-label small mb-1">Work days</label><div class="d-flex flex-wrap gap-2">' + dayNames.map((dn, i) => '<label class="small d-inline-flex gap-1 align-items-center"><input type="checkbox" class="crm-camp-day" value="' + i + '"' + (days.includes(i) ? ' checked' : '') + '> ' + dn + '</label>').join('') + '</div></div>'
+    + '</div></div></div>'
+    + '<div class="d-flex gap-2"><button class="btn btn-primary" onclick="crmCampSave(false)">' + (c.id ? 'Save changes' : 'Save draft') + '</button>'
+    + (c.id ? '' : '<button class="btn btn-success" onclick="crmCampSave(true)">Save & launch</button>')
+    + '<span class="small text-muted align-self-center" id="crm-camp-save-msg"></span></div>';
+  if (c.mode && el('crm-camp-f-mode')) el('crm-camp-f-mode').value = c.mode;
+}
+function crmCampWizardChannel() {
+  // Re-render the wizard with the newly picked channel, keeping the name.
+  const name = (el('crm-camp-f-name') || {}).value || '';
+  const cur = crmCampEdit && crmCampEdit.current ? crmCampEdit.current : {};
+  renderCampWizard(Object.assign({}, cur, { id: crmCampEdit.id || null, name, channel: (el('crm-camp-f-channel') || {}).value || 'whatsapp', work_days: [0, 1, 2, 3, 4, 5, 6], rate_per_min: 20, retry_max: 2, retry_delay_min: 60, work_start: '09:00', work_end: '21:00' }));
+}
+function crmCampCollectSources() {
+  const sources = [];
+  const seg = (el('crm-camp-f-segment') || {}).value;
+  if (seg) sources.push({ kind: 'segment', id: Number(seg) });
+  const cat = ((el('crm-camp-f-category') || {}).value || '').trim();
+  const tag = (el('crm-camp-f-tag') || {}).value;
+  if (cat || tag) sources.push({ kind: 'filter', category: cat || null, tag_id: tag ? Number(tag) : null });
+  const manual = ((el('crm-camp-f-manual') || {}).value || '').trim();
+  if (manual) sources.push({ kind: 'manual', text: manual });
+  if (crmCampEdit && crmCampEdit.importRows && crmCampEdit.importRows.length) sources.push({ kind: 'import', rows: crmCampEdit.importRows });
+  return sources;
+}
+async function crmCampPreviewAudience() {
+  const sources = crmCampCollectSources();
+  const box = el('crm-camp-aud-report');
+  if (!sources.length) { if (box) box.textContent = 'Pick at least one source first.'; return; }
+  const d = await apiJson('/api/crm/campaigns/audience-preview', { method: 'POST', body: JSON.stringify({ sources }) }).catch(e => ({ __err: e.message }));
+  if (!box) return;
+  if (d && d.__err) { box.textContent = d.__err; return; }
+  const r = (d && d.report) || {};
+  box.innerHTML = '<strong>' + (r.added || 0) + '</strong> numbers will enter · ' + (r.input || 0) + ' in · ' + (r.dupes || 0) + ' duplicates · ' + (r.dnc || 0) + ' on the DNC list · ' + (r.invalid || 0) + ' invalid';
+}
+async function crmCampImportFile() {
+  const inp = el('crm-camp-f-file');
+  const info = el('crm-camp-import-info');
+  if (!inp || !inp.files || !inp.files.length) return;
+  const file = inp.files[0];
+  const dataUrl = await new Promise((resolve, reject) => { const fr = new FileReader(); fr.onload = () => resolve(fr.result); fr.onerror = reject; fr.readAsDataURL(file); });
+  const d = await apiJson('/api/crm/campaigns/import', { method: 'POST', body: JSON.stringify({ filename: file.name, content_base64: String(dataUrl).split(',')[1] || '' }) }).catch(e => ({ __err: e.message }));
+  if (d && d.__err) { if (info) info.textContent = d.__err; return; }
+  crmCampEdit.importRows = (d && d.rows) || [];
+  if (info) info.textContent = crmCampEdit.importRows.length + ' row(s) imported from ' + file.name;
+}
+async function crmCampSave(launch) {
+  const channel = (el('crm-camp-f-channel') || {}).value || 'whatsapp';
+  const body = {
+    name: ((el('crm-camp-f-name') || {}).value || '').trim(),
+    channel,
+    mode: channel === 'call' ? ((el('crm-camp-f-mode') || {}).value || 'progressive') : undefined,
+    sms_provider_id: channel === 'sms' ? Number((el('crm-camp-f-provider') || {}).value || 0) || null : null,
+    message_text: channel === 'call' ? undefined : ((el('crm-camp-f-message') || {}).value || ''),
+    script_notes: channel === 'call' ? ((el('crm-camp-f-script') || {}).value || '') : undefined,
+    strategy: (el('crm-camp-f-strategy') || {}).value || null,
+    rate_per_min: Number((el('crm-camp-f-rate') || {}).value || 20),
+    work_start: (el('crm-camp-f-wstart') || {}).value || '09:00',
+    work_end: (el('crm-camp-f-wend') || {}).value || '21:00',
+    work_days: Array.from(document.querySelectorAll('.crm-camp-day:checked')).map(x => Number(x.value)),
+    retry_max: Number((el('crm-camp-f-retry') || {}).value || 0),
+    retry_delay_min: Number((el('crm-camp-f-retrydelay') || {}).value || 60),
+    start_at: (el('crm-camp-f-start') || {}).value || null,
+    agent_ids: Array.from(document.querySelectorAll('.crm-camp-agent:checked')).map(x => Number(x.value)),
+    sources: crmCampCollectSources(),
+  };
+  if (!body.name) { showCrmToast('Give the campaign a name', 'warning'); return; }
+  const msg = el('crm-camp-save-msg');
+  let r;
+  if (crmCampEdit && crmCampEdit.id) {
+    body.rebuild_audience = true;
+    r = await apiJson('/api/crm/campaigns/' + crmCampEdit.id, { method: 'PUT', body: JSON.stringify(body) }).catch(e => ({ __err: e.message }));
+  } else {
+    r = await apiJson('/api/crm/campaigns', { method: 'POST', body: JSON.stringify(body) }).catch(e => ({ __err: e.message }));
+  }
+  if (r && r.__err) { showCrmToast(r.__err, 'danger'); return; }
+  const id = (r.campaign && r.campaign.id) || crmCampEdit.id;
+  const rep = r.audience_report;
+  showCrmToast('Campaign saved' + (rep ? ' · audience: ' + rep.added + ' numbers (' + rep.dupes + ' dupes, ' + rep.dnc + ' DNC, ' + rep.invalid + ' invalid)' : ''), 'success');
+  if (launch && id) {
+    const lr = await apiJson('/api/crm/campaigns/' + id + '/launch', { method: 'POST', body: JSON.stringify({}) }).catch(e => ({ __err: e.message }));
+    if (lr && lr.__err) showCrmToast(lr.__err, 'danger');
+    else showCrmToast('Campaign launched ✓', 'success');
+  }
+  if (id) crmOpenCampaign(id);
+  else showView('crm-campaigns');
+}
+
+// ----- SMS providers (CRM Settings) -----
+let crmSmsProvidersCache = [];
+async function loadSmsProviders() {
+  const box = el('crm-sms-list');
+  if (!box) return;
+  const d = await apiJson('/api/crm/sms-providers').catch(() => null);
+  crmSmsProvidersCache = (d && d.providers) || [];
+  box.innerHTML = crmSmsProvidersCache.length ? crmSmsProvidersCache.map(p => {
+    const cfg = p.config || {};
+    const dlr = location.origin + '/cc/api/crm/sms/dlr/' + p.id + '?t=' + (p.webhook_token || '');
+    return '<div class="d-flex flex-wrap gap-2 align-items-center border rounded px-2 py-2 mb-2">'
+      + '<strong>' + escapeHtml(p.name) + '</strong>'
+      + '<span class="badge bg-' + (p.is_active ? 'success' : 'secondary') + '">' + (p.is_active ? 'Active' : 'Off') + '</span>'
+      + '<span class="small text-muted">' + escapeHtml(cfg.method || 'POST') + ' ' + escapeHtml(cfg.base_url || '') + '</span>'
+      + '<span class="small text-muted">secret: ' + (p.secret_set ? 'set' : 'not set') + '</span>'
+      + '<span class="ms-auto d-flex gap-2"><button class="btn btn-sm btn-outline-primary" onclick="crmSmsTest(' + p.id + ')">Send test</button>'
+      + '<button class="btn btn-sm btn-outline-secondary" onclick="crmSmsToggle(' + p.id + ',' + (p.is_active ? 'false' : 'true') + ')">' + (p.is_active ? 'Deactivate' : 'Activate') + '</button></span>'
+      + '<div class="w-100 small text-muted">Delivery webhook: <code>' + escapeHtml(dlr) + '</code></div></div>';
+  }).join('') : '<div class="text-muted small">No providers yet — add the first one below.</div>';
+}
+async function crmSmsAdd() {
+  let params = {};
+  try { params = JSON.parse((el('crm-sms-params') || {}).value || '{}'); } catch (e) { showCrmToast('Parameters must be valid JSON', 'danger'); return; }
+  const config = {
+    base_url: ((el('crm-sms-url') || {}).value || '').trim(),
+    method: (el('crm-sms-method') || {}).value || 'POST',
+    body_type: (el('crm-sms-body') || {}).value || 'json',
+    auth_type: (el('crm-sms-auth') || {}).value || 'none',
+    auth_name: ((el('crm-sms-authname') || {}).value || '').trim(),
+    sender: ((el('crm-sms-sender') || {}).value || '').trim(),
+    params,
+    success_contains: ((el('crm-sms-success') || {}).value || '').trim(),
+    id_path: ((el('crm-sms-idpath') || {}).value || '').trim(),
+  };
+  const name = ((el('crm-sms-name') || {}).value || '').trim();
+  if (!name || !config.base_url) { showCrmToast('Name and base URL are required', 'warning'); return; }
+  const r = await apiJson('/api/crm/sms-providers', { method: 'POST', body: JSON.stringify({ name, config, secret: (el('crm-sms-secret') || {}).value || '' }) }).catch(e => ({ __err: e.message }));
+  if (r && r.__err) { showCrmToast(r.__err, 'danger'); return; }
+  if (el('crm-sms-msg')) el('crm-sms-msg').textContent = 'Saved ' + new Date().toLocaleTimeString();
+  showCrmToast('SMS provider added', 'success');
+  loadSmsProviders();
+}
+async function crmSmsToggle(id, on) {
+  const r = await apiJson('/api/crm/sms-providers/' + id, { method: 'PUT', body: JSON.stringify({ is_active: on }) }).catch(e => ({ __err: e.message }));
+  if (r && r.__err) { showCrmToast(r.__err, 'danger'); return; }
+  loadSmsProviders();
+}
+async function crmSmsTest(id) {
+  const phone = ((el('crm-sms-testphone') || {}).value || '').trim();
+  if (!phone) { showCrmToast('Type the test phone in the field above first', 'warning'); return; }
+  const r = await apiJson('/api/crm/sms-providers/' + id + '/test', { method: 'POST', body: JSON.stringify({ phone, message: 'NELO test SMS' }) }).catch(e => ({ __err: e.message }));
+  if (r && r.__err) { showCrmToast(r.__err, 'danger'); return; }
+  if (r && r.ok) showCrmToast('Test SMS accepted by the provider ✓', 'success');
+  else showCrmToast((r && r.error) || 'Provider refused the test', 'danger');
 }
 
 function handleCrmQuotationEvent(msg) {
@@ -6037,6 +6500,7 @@ const CRM_PERM_LABELS = {
   'companies.edit': 'Edit a company',
   'quotations.edit': 'Create / edit / send a quotation',
   'quotations.catalog': 'Manage the product catalog',
+  'campaigns.edit': 'Create / run campaigns',
 };
 let crmPermMatrix = {};
 async function loadCrmPermissions() {
@@ -6099,6 +6563,7 @@ async function initCrmSettings() {
     crmDispEnabledChanged();
     loadCrmDispositions();
     loadCrmSources();
+    loadSmsProviders();
     loadCrmPermissions();
   } catch (e) { showCrmToast(e.message || 'Settings load failed', 'danger'); }
 }
@@ -6631,9 +7096,9 @@ async function runFeSelftest() {
     feCheck('fixtures created through the API', !!fx.customerId && !!fx.ticketId && !!fx.dealId, JSON.stringify(fx));
 
     await feStep('static: every CRM view exists', async () => {
-      const views = ['view-crm', 'view-crm-tickets', 'view-crm-ticket', 'view-crm-my-tasks', 'view-crm-sales', 'view-crm-reports', 'view-crm-companies', 'view-crm-settings', 'view-crm-scorecard', 'view-crm-automation', 'view-crm-selftest'];
+      const views = ['view-crm', 'view-crm-tickets', 'view-crm-ticket', 'view-crm-my-tasks', 'view-crm-sales', 'view-crm-reports', 'view-crm-companies', 'view-crm-settings', 'view-crm-scorecard', 'view-crm-automation', 'view-crm-selftest', 'view-crm-campaigns', 'view-crm-campaign-edit', 'view-crm-campaign'];
       const missing = views.filter(v => !el(v));
-      feCheck('all 11 CRM views in the DOM', missing.length === 0, 'missing: ' + missing.join(', '));
+      feCheck('all 14 CRM views in the DOM', missing.length === 0, 'missing: ' + missing.join(', '));
     });
     await feStep('static: every onclick handler resolves', async () => {
       const missing = {};
@@ -6646,6 +7111,18 @@ async function runFeSelftest() {
       });
       const names = Object.keys(missing);
       feCheck('all inline onclick handlers are defined functions', names.length === 0, 'missing: ' + names.join(', '));
+    });
+    await feStep('campaigns list + monitor + wizard render', async () => {
+      const camp = await apiJson('/api/crm/campaigns', { method: 'POST', body: JSON.stringify({ name: TAG + ' campaign', channel: 'whatsapp', message_text: 'Hello {name}', sources: [{ kind: 'manual', text: '0100' + String(3000000 + (Date.now() % 700000)) }] }) });
+      fx.campaignId = camp && camp.campaign && camp.campaign.id;
+      showView('crm-campaigns');
+      await feWaitFor('campaigns grid fixture card', () => feText('crm-camp-grid').includes(TAG + ' campaign'));
+      feCheck('campaigns list renders the fixture campaign card', true);
+      crmOpenCampaign(fx.campaignId);
+      await feWaitFor('campaign monitor', () => feText('crm-camp-monitor-wrap').includes(TAG + ' campaign'));
+      feCheck('campaign monitor renders with its KPI tiles', feText('crm-camp-monitor-wrap').includes('Waiting'));
+      await crmNewCampaign();
+      feCheck('campaign wizard opens with its form', !!el('crm-camp-f-name'));
     });
     await feStep('customers directory renders the fixture', async () => {
       showView('crm');

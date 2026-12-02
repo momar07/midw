@@ -164,6 +164,7 @@ const fx = {
     dispositions: [],
     sources: [],
     products: [],
+    campaigns: [], smsProviders: [], dnc: [],
 };
 let A1 = null; // first active agent
 let A2 = null; // second active agent (may be null)
@@ -728,6 +729,111 @@ async function testSources() {
     }
 }
 
+// ---------------------------------------------------------------- campaigns
+async function testCampaigns() {
+    group('Campaigns · providers, audience, distribution, runner');
+    let providerId = null;
+    await step('SMS provider create + graceful test failure', async () => {
+        const r = await api('POST', '/api/crm/sms-providers', {
+            name: TAG + ' Provider',
+            config: { base_url: 'http://127.0.0.1:9/send', method: 'POST', body_type: 'json', auth_type: 'none', params: { to: '{phone}', text: '{message}' } },
+            secret: 'test-secret',
+        });
+        check('SMS provider created', r.status === 201 && !!r.json && !!r.json.provider && !!r.json.provider.id, 'HTTP ' + r.status + ' ' + r.text.slice(0, 120));
+        check('provider secret is never echoed', !!r.json && !!r.json.provider && r.json.provider.secret_set === true && !('secret' in r.json.provider), JSON.stringify(r.json && r.json.provider).slice(0, 120));
+        if (r.json && r.json.provider) { providerId = r.json.provider.id; fx.smsProviders.push(providerId); }
+        if (providerId) {
+            const t = await api('POST', '/api/crm/sms-providers/' + providerId + '/test', { phone: phone(970), message: 'self-test' });
+            check('test-send to an unreachable provider fails gracefully (ok=false)', t.status === 200 && !!t.json && t.json.ok === false, 'HTTP ' + t.status + ' ' + t.text.slice(0, 120));
+        }
+    });
+
+    let dncPhone = null;
+    await step('DNC add', async () => {
+        const r = await api('POST', '/api/crm/dnc', { phone: phone(977), reason: TAG });
+        check('DNC number stored', r.status === 200 && !!r.json && !!r.json.phone, 'HTTP ' + r.status);
+        if (r.json && r.json.phone) { dncPhone = r.json.phone; fx.dnc.push(dncPhone); }
+    });
+
+    await step('audience build counts dupes / DNC / invalid', async () => {
+        const text = [phone(981) + ' | ' + TAG + ' One', phone(981), phone(977), '123', phone(982) + ' | ' + TAG + ' Two'].join('\n');
+        const r = await api('POST', '/api/crm/campaigns', {
+            name: TAG + ' WA draft', channel: 'whatsapp', message_text: 'Hello {name}',
+            sources: [{ kind: 'manual', text }],
+        });
+        check('campaign created (201)', r.status === 201 && !!r.json && !!r.json.campaign && !!r.json.campaign.id, 'HTTP ' + r.status + ' ' + r.text.slice(0, 120));
+        if (r.json && r.json.campaign) fx.campaigns.push(r.json.campaign.id);
+        const rep = (r.json && r.json.audience_report) || {};
+        check('audience report: 2 added', Number(rep.added) === 2, JSON.stringify(rep));
+        check('audience report: 1 dupe', Number(rep.dupes) === 1, JSON.stringify(rep));
+        check('audience report: 1 DNC excluded', Number(rep.dnc) === 1, JSON.stringify(rep));
+        check('audience report: 1 invalid', Number(rep.invalid) === 1, JSON.stringify(rep));
+    });
+
+    await step('SMS launch without a provider is refused (422)', async () => {
+        const r = await api('POST', '/api/crm/campaigns', {
+            name: TAG + ' SMS no provider', channel: 'sms', message_text: 'hi',
+            sources: [{ kind: 'manual', text: phone(983) }],
+        });
+        if (r.json && r.json.campaign) fx.campaigns.push(r.json.campaign.id);
+        check('campaign created', r.status === 201 && !!r.json && !!r.json.campaign, 'HTTP ' + r.status);
+        if (r.json && r.json.campaign) {
+            const l = await api('POST', '/api/crm/campaigns/' + r.json.campaign.id + '/launch', {});
+            check('launch refused without a provider (422)', l.status === 422, 'HTTP ' + l.status + ' ' + l.text.slice(0, 120));
+        }
+    });
+
+    await step('call campaign launch waits for phase 2 (422)', async () => {
+        const r = await api('POST', '/api/crm/campaigns', {
+            name: TAG + ' Call draft', channel: 'call', mode: 'predictive', script_notes: 'self-test',
+            sources: [{ kind: 'manual', text: phone(984) }],
+        });
+        if (r.json && r.json.campaign) fx.campaigns.push(r.json.campaign.id);
+        check('call campaign created', r.status === 201 && !!r.json && !!r.json.campaign, 'HTTP ' + r.status);
+        if (r.json && r.json.campaign) {
+            const l = await api('POST', '/api/crm/campaigns/' + r.json.campaign.id + '/launch', {});
+            check('call launch refused in phase 1 (422)', l.status === 422, 'HTTP ' + l.status + ' ' + l.text.slice(0, 120));
+        }
+    });
+
+    await step('round-robin distribution + SMS runner drains to done/failed', async () => {
+        if (!providerId) throw new Error('no provider from the earlier step');
+        if (!A2) { console.log('  (note: only one active agent — distribution alternation checks skipped)'); }
+        const agentIds = A2 ? [A1.id, A2.id] : [A1.id];
+        const text = [985, 986, 987, 988].map(n => phone(n)).join('\n');
+        const r = await api('POST', '/api/crm/campaigns', {
+            name: TAG + ' SMS run', channel: 'sms', message_text: 'Hello {name}', sms_provider_id: providerId,
+            strategy: 'round_robin', agent_ids: agentIds, retry_max: 0, rate_per_min: 120,
+            work_start: '00:00', work_end: '23:59', work_days: [0, 1, 2, 3, 4, 5, 6],
+            sources: [{ kind: 'manual', text }],
+        });
+        check('SMS campaign created', r.status === 201 && !!r.json && !!r.json.campaign && !!r.json.campaign.id, 'HTTP ' + r.status + ' ' + r.text.slice(0, 120));
+        if (!r.json || !r.json.campaign) return;
+        const cid = r.json.campaign.id;
+        fx.campaigns.push(cid);
+        const l = await api('POST', '/api/crm/campaigns/' + cid + '/launch', {});
+        check('SMS campaign launched', l.status === 200 && !!l.json && l.json.campaign && l.json.campaign.status === 'running', 'HTTP ' + l.status + ' ' + l.text.slice(0, 120));
+        const leads = await q('SELECT owner_agent_id FROM crm_campaign_leads WHERE campaign_id = ? ORDER BY id', [cid]);
+        check('every lead has an owner', leads.length === 4 && leads.every(x => x.owner_agent_id), 'owners=' + leads.map(x => x.owner_agent_id).join(','));
+        if (A2 && leads.length === 4) {
+            const seq = leads.map(x => Number(x.owner_agent_id));
+            check('round-robin alternates A1/A2', seq[0] === Number(A1.id) && seq[1] === Number(A2.id) && seq[2] === Number(A1.id) && seq[3] === Number(A2.id), 'seq=' + seq.join(','));
+        }
+        const done = await waitFor('SMS campaign drains to done', async () => {
+            const row = await q1('SELECT status FROM crm_campaigns WHERE id = ?', [cid]);
+            return row && row.status === 'done' ? row : null;
+        }, 60000);
+        check('campaign completes when the audience is drained', !!done);
+        const failed = await q("SELECT COUNT(*) AS n FROM crm_campaign_leads WHERE campaign_id = ? AND state = 'failed'", [cid]);
+        check('unreachable provider leaves every lead failed (none lost)', Number(failed[0].n) === 4, 'failed=' + failed[0].n);
+    });
+
+    await step('campaigns list refuses anonymous callers (401)', async () => {
+        const r = await apiAnon('GET', '/api/crm/campaigns');
+        check('anon GET /api/crm/campaigns refused (401)', r.status === 401, 'HTTP ' + r.status);
+    });
+}
+
 async function testAuto() {
     group('Automation · instant triggers');
     let custA = null;
@@ -843,6 +949,14 @@ async function testAuto() {
 async function cleanup() {
     console.log('\n== Cleanup');
     try {
+        for (const id of fx.campaigns) {
+            await q('DELETE FROM crm_campaign_attempts WHERE campaign_id = ?', [id]);
+            await q('DELETE FROM crm_campaign_leads WHERE campaign_id = ?', [id]);
+            await q('DELETE FROM crm_campaign_agents WHERE campaign_id = ?', [id]);
+            await q('DELETE FROM crm_campaigns WHERE id = ?', [id]);
+        }
+        for (const id of fx.smsProviders) await q('DELETE FROM crm_sms_providers WHERE id = ?', [id]);
+        for (const p of fx.dnc) await q('DELETE FROM crm_dnc WHERE phone = ?', [p]);
         for (const id of fx.rules) {
             await api('DELETE', '/api/crm/rules/' + id);
             await q('DELETE FROM crm_rule_runs WHERE rule_id = ?', [id]);
@@ -940,7 +1054,7 @@ async function cleanup() {
     console.log('Options: keep=' + KEEP + ' · only=' + (ONLY || 'all') + ' · verbose=' + VERBOSE);
     await snapshotSettings();
     try {
-        if (!ONLY || ONLY === 'api') { await testApi(); await testSources(); }
+        if (!ONLY || ONLY === 'api') { await testApi(); await testSources(); await testCampaigns(); }
         if (!ONLY || ONLY === 'flows') await testFlows();
         if (!ONLY || ONLY === 'auto') { await testWrapup(); await testAuto(); }
     } finally {

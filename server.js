@@ -3365,6 +3365,18 @@ app.post('/api/crm/selftest/cleanup', async (req, res) => {
             const [dr] = await cp.execute('DELETE FROM crm_rules WHERE name LIKE ?', [like]);
             counts.rules = dr.affectedRows;
         }
+        const [camps] = await cp.execute('SELECT id FROM crm_campaigns WHERE name LIKE ?', [like]);
+        for (const cm of camps) {
+            await cp.execute('DELETE FROM crm_campaign_attempts WHERE campaign_id = ?', [cm.id]);
+            await cp.execute('DELETE FROM crm_campaign_leads WHERE campaign_id = ?', [cm.id]);
+            await cp.execute('DELETE FROM crm_campaign_agents WHERE campaign_id = ?', [cm.id]);
+        }
+        if (camps.length) {
+            const [dc] = await cp.execute('DELETE FROM crm_campaigns WHERE name LIKE ?', [like]);
+            counts.campaigns = dc.affectedRows;
+        }
+        const [dpv] = await cp.execute('DELETE FROM crm_sms_providers WHERE name LIKE ?', [like]);
+        counts.sms_providers = dpv.affectedRows;
         await cp.execute('DELETE FROM crm_segments WHERE name LIKE ?', [like]);
         await cp.execute('DELETE FROM crm_ticket_templates WHERE name LIKE ?', [like]);
         await cp.execute('DELETE FROM crm_tags WHERE name LIKE ?', [like]);
@@ -3582,7 +3594,24 @@ app.get('/internal/crm/owner-by-phone', async (req, res) => {
             + 'FROM crm_customers c LEFT JOIN asterisk.cc_agents a ON a.id = c.assigned_agent_id '
             + 'WHERE c.phone_normalized LIKE ? OR EXISTS (SELECT 1 FROM crm_customer_phones p WHERE p.customer_id = c.id AND p.phone_normalized LIKE ?) '
             + 'LIMIT 1', ['%' + last10, '%' + last10]);
-        if (!rows.length) return res.json({ ok: true, found: false });
+        if (!rows.length || !rows[0].owner_agent_id) {
+            // Campaign fallback: an active WhatsApp campaign lead for
+            // this number names its owner when the customer has none.
+            const [lrows] = await crmdb.pool.execute(
+                'SELECT l.owner_agent_id, a.issabel_user_id AS owner_issabel_user_id, COALESCE(a.agent_name, a.username) AS owner_name '
+                + 'FROM crm_campaign_leads l JOIN crm_campaigns c ON c.id = l.campaign_id LEFT JOIN asterisk.cc_agents a ON a.id = l.owner_agent_id '
+                + "WHERE l.phone LIKE ? AND l.owner_agent_id IS NOT NULL AND c.channel = 'whatsapp' AND c.status IN ('running', 'paused', 'done') AND l.state IN ('sent', 'delivered', 'replied') "
+                + 'ORDER BY l.id DESC LIMIT 1', ['%' + last10]);
+            if (lrows.length) {
+                const settings2 = await crmdb.getSettings();
+                return res.json({
+                    ok: true, found: true, customer_id: rows.length ? rows[0].customer_id : null,
+                    owner_agent_id: lrows[0].owner_agent_id, owner_issabel_user_id: lrows[0].owner_issabel_user_id || null,
+                    owner_name: lrows[0].owner_name || null, owner_ring_seconds: settings2.owner_ring_seconds, via_campaign: true,
+                });
+            }
+            if (!rows.length) return res.json({ ok: true, found: false });
+        }
         const r = rows[0];
         const settings = await crmdb.getSettings();
         res.json({
@@ -3659,6 +3688,22 @@ app.post('/internal/crm/whatsapp-reply', async (req, res) => {
     try {
         const phone = String((req.body || {}).phone || '').trim();
         if (!phone) return res.status(400).json({ error: 'phone is required' });
+        // Campaigns: a reply closes the loop on any sent campaign lead
+        // for this number (imported numbers may not be CRM customers).
+        try {
+            const last10 = crmdb.normalizePhone(phone).slice(-10);
+            if (last10) {
+                const [lrows] = await crmdb.pool.execute(
+                    "SELECT l.id, l.campaign_id, l.owner_agent_id, c.name AS camp_name FROM crm_campaign_leads l JOIN crm_campaigns c ON c.id = l.campaign_id WHERE l.phone LIKE ? AND c.channel = 'whatsapp' AND l.state IN ('sent', 'delivered', 'sending') ORDER BY l.id DESC LIMIT 5", ['%' + last10]);
+                for (const l of lrows) {
+                    await crmdb.pool.execute("UPDATE crm_campaign_leads SET state = 'replied', last_result = 'replied' WHERE id = ?", [l.id]);
+                    await crmdb.pool.execute('INSERT INTO crm_campaign_attempts (campaign_id, lead_id, agent_id, result) VALUES (?, ?, ?, ?)', [l.campaign_id, l.id, l.owner_agent_id, 'replied']);
+                    if (l.owner_agent_id) crmNotify({ agentIds: [l.owner_agent_id], kind: 'campaign_reply', title: 'Campaign reply · ' + l.camp_name, body: 'A customer replied to your campaign message', link_kind: 'campaign', link_id: l.campaign_id });
+                    const cc = await campLoad(l.campaign_id);
+                    if (cc) campBroadcast(cc, 'reply', 'Reply on campaign · ' + l.camp_name);
+                }
+            }
+        } catch (e) { /* campaign marking is best-effort */ }
         const cust = await crmdb.findCustomerByPhone(phone).catch(() => null);
         if (!cust) return res.json({ ok: true, matched: false });
         const [rows] = await crmdb.pool.execute(
@@ -3675,6 +3720,745 @@ app.post('/internal/crm/whatsapp-reply', async (req, res) => {
         res.json({ ok: true, matched: rows.length > 0, quotations: rows.map(r => r.id) });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
+
+// =====================================================================
+// Campaigns module (2026-12-02): one module, three channels (call /
+// whatsapp / sms). Phase 1 ships the core + WhatsApp dispatch over
+// the existing WA queue (/internal/crm-send) + SMS over a generic
+// provider API. Call campaigns can be created and configured; the
+// call engine lands in phase 2, so launching one is refused (422).
+// =====================================================================
+const CAMP_CHANNELS = ['whatsapp', 'sms', 'call'];
+const CAMP_CALL_MODES = ['manual', 'preview', 'progressive', 'predictive'];
+
+function campParseJson(v, dflt) { try { return v ? JSON.parse(v) : dflt; } catch (e) { return dflt; } }
+
+async function campLoad(id) {
+    const [rows] = await crmdb.pool.execute('SELECT * FROM crm_campaigns WHERE id = ? LIMIT 1', [id]);
+    if (!rows.length) return null;
+    const c = rows[0];
+    const [ags] = await crmdb.pool.execute('SELECT agent_id FROM crm_campaign_agents WHERE campaign_id = ?', [id]);
+    c.agent_ids = ags.map(r => Number(r.agent_id));
+    return c;
+}
+
+async function campStats(id) {
+    const [rows] = await crmdb.pool.execute(
+        'SELECT state, COUNT(*) AS n FROM crm_campaign_leads WHERE campaign_id = ? GROUP BY state', [id]);
+    const by = {};
+    let total = 0;
+    for (const r of rows) { by[r.state] = Number(r.n); total += Number(r.n); }
+    const done = (by.sent || 0) + (by.delivered || 0) + (by.replied || 0) + (by.failed || 0) + (by.done || 0) + (by.answered || 0);
+    const open = (by.new || 0) + (by.queued || 0) + (by.sending || 0) + (by.calling || 0);
+    return { total, by_state: by, done, open, pct: total ? Math.round(done * 100 / total) : 0 };
+}
+
+function campBroadcast(c, event, text) {
+    if (!adminSessions || !adminSessions.size) return;
+    const msg = JSON.stringify({ type: 'crm_campaign', event, campaign: { id: c.id, name: c.name, channel: c.channel, status: c.status }, text: text || '', time: now() });
+    const targets = new Set((c.agent_ids || []).map(Number));
+    if (c.created_by_agent_id) targets.add(Number(c.created_by_agent_id));
+    for (const entry of adminSessions) {
+        if (!entry.ws || entry.ws.readyState !== 1) continue;
+        const isAdmin = entry.isAdmin || entry.role === 'admin';
+        if (isAdmin || (entry.agent_id && targets.has(Number(entry.agent_id)))) { try { entry.ws.send(msg); } catch (e) {} }
+    }
+}
+
+function campRender(template, lead, customer) {
+    const extra = campParseJson(lead.extra, {}) || {};
+    const vars = {
+        name: lead.name || (customer && customer.full_name) || '',
+        phone: lead.phone || '',
+        company: (customer && customer.company) || extra.company || '',
+        email: (customer && customer.email) || extra.email || '',
+        city: (customer && customer.city) || extra.city || '',
+    };
+    for (const k of Object.keys(extra)) { if (vars[k] === undefined || vars[k] === '') vars[k] = extra[k]; }
+    return String(template || '').replace(/\{(\w+)\}/g, (m, k) => (vars[k] !== undefined && vars[k] !== null && vars[k] !== '') ? String(vars[k]) : m);
+}
+
+// Distribute unowned open leads over the campaign's SELECTED agents
+// using the CRM distribution strategies (per-campaign override, else
+// the system default from CRM Settings).
+async function campDistribute(campaign) {
+    const agentIds = (campaign.agent_ids || []).map(Number).filter(Boolean);
+    if (!agentIds.length) return { assigned: 0 };
+    const settings = await crmdb.getSettings();
+    const strategy = campaign.strategy || settings.distribution_strategy || 'least_loaded';
+    if (strategy === 'pool' || strategy === 'manual') return { assigned: 0, strategy };
+    const [leads] = await crmdb.pool.execute(
+        "SELECT id FROM crm_campaign_leads WHERE campaign_id = ? AND owner_agent_id IS NULL AND state IN ('new', 'queued') ORDER BY id", [campaign.id]);
+    if (!leads.length) return { assigned: 0, strategy };
+    const loads = await crmdb.agentLoads();
+    const scores = strategy === 'top_kpi' ? await crmdb.agentScores() : {};
+    const counts = {};
+    agentIds.forEach(id => { counts[id] = 0; });
+    const sorted = agentIds.slice().sort((a, b) => (scores[b] || 0) - (scores[a] || 0));
+    const bag = [];
+    if (strategy === 'top_kpi') sorted.forEach((id, i) => { const w = sorted.length - i; for (let k = 0; k < w; k++) bag.push(id); });
+    let rr = 0;
+    for (const lead of leads) {
+        let pick;
+        if (strategy === 'round_robin') { pick = agentIds[rr % agentIds.length]; rr++; }
+        else if (strategy === 'top_kpi') { pick = bag[rr % bag.length]; rr++; }
+        else pick = agentIds.reduce((best, id) => (((loads[id] || 0) + counts[id]) < ((loads[best] || 0) + counts[best]) ? id : best), agentIds[0]);
+        counts[pick]++;
+        await crmdb.pool.execute('UPDATE crm_campaign_leads SET owner_agent_id = ? WHERE id = ?', [pick, lead.id]);
+    }
+    return { assigned: leads.length, strategy };
+}
+
+// Resolve an audience spec into clean lead rows: dedupe by last-10,
+// DNC exclusion, invalid numbers counted — never silently dropped.
+async function campResolveAudience(sources) {
+    const seen = new Map();
+    const report = { input: 0, dupes: 0, invalid: 0, dnc: 0, added: 0 };
+    const [dncRows] = await crmdb.pool.execute('SELECT phone FROM crm_dnc');
+    const dnc = new Set(dncRows.map(r => r.phone));
+    const push = (phoneRaw, name, customerId, extra) => {
+        report.input++;
+        const phone = crmdb.normalizePhone(phoneRaw);
+        if (!phone || phone.length < 7) { report.invalid++; return; }
+        if (dnc.has(phone)) { report.dnc++; return; }
+        if (seen.has(phone)) { report.dupes++; return; }
+        seen.set(phone, { phone, name: name || '', customer_id: customerId || null, extra: extra || {} });
+    };
+    for (const src of (sources || [])) {
+        if (!src || !src.kind) continue;
+        if (src.kind === 'segment' && src.id) {
+            const [sRows] = await crmdb.pool.execute('SELECT filters FROM crm_segments WHERE id = ? LIMIT 1', [Number(src.id)]);
+            if (!sRows.length) continue;
+            const filters = campParseJson(sRows[0].filters, {}) || {};
+            const { where, vals } = crmSegmentWhere(filters);
+            const [rows] = await crmdb.pool.execute(
+                'SELECT c.id, c.full_name, c.primary_phone FROM crm_customers c ' + (where.length ? 'WHERE ' + where.join(' AND ') : '') + ' LIMIT 3000', vals);
+            for (const r of rows) push(r.primary_phone, r.full_name, r.id, {});
+        } else if (src.kind === 'filter') {
+            const filters = { category: src.category || null, tag_id: src.tag_id || null, owner_id: src.owner_id || null, company_id: src.company_id || null, city: src.city || null, source: src.source || null };
+            const { where, vals } = crmSegmentWhere(filters);
+            const [rows] = await crmdb.pool.execute(
+                'SELECT c.id, c.full_name, c.primary_phone FROM crm_customers c ' + (where.length ? 'WHERE ' + where.join(' AND ') : '') + ' LIMIT 3000', vals);
+            for (const r of rows) push(r.primary_phone, r.full_name, r.id, {});
+        } else if (src.kind === 'manual' && src.text) {
+            for (const line of String(src.text).split(/[\n,;]+/)) {
+                const t = line.trim();
+                if (!t) continue;
+                const parts = t.split(/[|\t]/).map(x => x.trim());
+                push(parts[0], parts[1] || '', null, {});
+            }
+        } else if (src.kind === 'import' && Array.isArray(src.rows)) {
+            for (const r of src.rows) push(r.phone, r.name, null, (r.extra && typeof r.extra === 'object') ? r.extra : {});
+        }
+    }
+    report.added = seen.size;
+    return { rows: Array.from(seen.values()), report };
+}
+
+async function campBuildAudience(campaignId, sources) {
+    const { rows, report } = await campResolveAudience(sources);
+    for (const r of rows) {
+        await crmdb.pool.execute(
+            'INSERT INTO crm_campaign_leads (campaign_id, customer_id, phone, name, extra) VALUES (?, ?, ?, ?, ?)',
+            [campaignId, r.customer_id, r.phone, r.name || null, JSON.stringify(r.extra || {})]);
+    }
+    return report;
+}
+
+// ---------------------------------------------------------------------
+// SMS providers: a generic HTTP connector. Config JSON holds base_url,
+// method, auth style, a params template with {phone}/{message}/{sender}
+// placeholders and a success rule; the secret lives in its own column
+// and is never echoed back.
+// ---------------------------------------------------------------------
+function campSmsPublic(p) {
+    return { id: p.id, name: p.name, config: campParseJson(p.config, {}) || {}, secret_set: !!p.secret, webhook_token: p.webhook_token || null, is_active: !!p.is_active, created_at: p.created_at };
+}
+function campSmsSubstitute(s, vars) {
+    return String(s || '').replace(/\{(\w+)\}/g, (m, k) => (vars[k] !== undefined && vars[k] !== null) ? String(vars[k]) : m);
+}
+async function campSendSms(provider, phone, message, senderOverride) {
+    const cfg = campParseJson(provider.config, {}) || {};
+    const secret = provider.secret || '';
+    const vars = { phone: String(phone || ''), message: String(message || ''), sender: senderOverride || cfg.sender || '' };
+    const baseUrl = campSmsSubstitute(cfg.base_url || '', vars);
+    if (!baseUrl) return { ok: false, error: 'provider has no base_url' };
+    const params = {};
+    for (const k of Object.keys(cfg.params || {})) params[k] = campSmsSubstitute(cfg.params[k], vars);
+    const headers = {};
+    let url = baseUrl;
+    let body = null;
+    const method = (cfg.method || 'POST').toUpperCase();
+    if (cfg.auth_type === 'api_key_header' && cfg.auth_name) headers[cfg.auth_name] = secret;
+    else if (cfg.auth_type === 'bearer') headers.Authorization = 'Bearer ' + secret;
+    else if (cfg.auth_type === 'basic') headers.Authorization = 'Basic ' + Buffer.from(secret).toString('base64');
+    else if (cfg.auth_type === 'param' && cfg.auth_name) params[cfg.auth_name] = secret;
+    if (method === 'GET') {
+        const qs = new URLSearchParams(params).toString();
+        if (qs) url += (url.indexOf('?') === -1 ? '?' : '&') + qs;
+    } else if ((cfg.body_type || 'json') === 'form') {
+        headers['Content-Type'] = 'application/x-www-form-urlencoded';
+        body = new URLSearchParams(params).toString();
+    } else {
+        headers['Content-Type'] = 'application/json';
+        body = JSON.stringify(params);
+    }
+    let resp, text;
+    try {
+        const ctl = new AbortController();
+        const to = setTimeout(() => ctl.abort(), 15000);
+        resp = await fetch(url, { method, headers, body, signal: ctl.signal });
+        clearTimeout(to);
+        text = await resp.text();
+    } catch (e) { return { ok: false, error: 'provider unreachable: ' + e.message }; }
+    let ok = resp.status >= 200 && resp.status < 300;
+    if (ok && cfg.success_contains) ok = text.indexOf(cfg.success_contains) !== -1;
+    let msgId = null;
+    if (cfg.id_path) {
+        try {
+            let cur = JSON.parse(text);
+            for (const p of String(cfg.id_path).split('.')) cur = (cur === null || cur === undefined) ? null : cur[p];
+            if (cur) msgId = String(cur);
+        } catch (e) { /* id extraction is best-effort */ }
+    }
+    return { ok, status: resp.status, error: ok ? null : ('provider refused: HTTP ' + resp.status + ' ' + text.slice(0, 120)), provider_msg_id: msgId, raw: text.slice(0, 300) };
+}
+
+app.get('/api/crm/sms-providers', async (req, res) => {
+    try {
+        const [rows] = await crmdb.pool.execute('SELECT * FROM crm_sms_providers ORDER BY name');
+        res.json({ ok: true, providers: rows.map(campSmsPublic) });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.post('/api/crm/sms-providers', async (req, res) => {
+    if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
+    try {
+        const b = req.body || {};
+        const name = String(b.name || '').trim();
+        if (!name) return res.status(400).json({ error: 'name is required' });
+        const config = (b.config && typeof b.config === 'object') ? b.config : {};
+        const token = crypto.randomBytes(12).toString('hex');
+        const [r] = await crmdb.pool.execute(
+            'INSERT INTO crm_sms_providers (name, config, secret, webhook_token) VALUES (?, ?, ?, ?)',
+            [name.slice(0, 120), JSON.stringify(config), b.secret ? String(b.secret).slice(0, 300) : null, token]);
+        const [rows] = await crmdb.pool.execute('SELECT * FROM crm_sms_providers WHERE id = ? LIMIT 1', [r.insertId]);
+        res.status(201).json({ ok: true, provider: campSmsPublic(rows[0]) });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.put('/api/crm/sms-providers/:id', async (req, res) => {
+    if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
+    try {
+        const id = parseInt(req.params.id, 10);
+        const b = req.body || {};
+        const [cur] = await crmdb.pool.execute('SELECT * FROM crm_sms_providers WHERE id = ? LIMIT 1', [id]);
+        if (!cur.length) return res.status(404).json({ error: 'not found' });
+        const name = b.name !== undefined ? String(b.name).trim().slice(0, 120) : cur[0].name;
+        const config = (b.config && typeof b.config === 'object') ? b.config : campParseJson(cur[0].config, {});
+        const secret = (b.secret !== undefined && String(b.secret) !== '') ? String(b.secret).slice(0, 300) : cur[0].secret;
+        const isActive = b.is_active !== undefined ? (b.is_active ? 1 : 0) : cur[0].is_active;
+        await crmdb.pool.execute('UPDATE crm_sms_providers SET name = ?, config = ?, secret = ?, is_active = ? WHERE id = ?',
+            [name, JSON.stringify(config), secret, isActive, id]);
+        const [rows] = await crmdb.pool.execute('SELECT * FROM crm_sms_providers WHERE id = ? LIMIT 1', [id]);
+        res.json({ ok: true, provider: campSmsPublic(rows[0]) });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.post('/api/crm/sms-providers/:id/test', async (req, res) => {
+    if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
+    try {
+        const id = parseInt(req.params.id, 10);
+        const [rows] = await crmdb.pool.execute('SELECT * FROM crm_sms_providers WHERE id = ? LIMIT 1', [id]);
+        if (!rows.length) return res.status(404).json({ error: 'not found' });
+        const phone = crmdb.normalizePhone((req.body || {}).phone || '');
+        if (!phone) return res.status(400).json({ error: 'a valid phone is required' });
+        const r = await campSendSms(rows[0], phone, String((req.body || {}).message || 'NELO test message').slice(0, 600));
+        res.json({ ok: r.ok, status: r.status || null, error: r.error || null, provider_msg_id: r.provider_msg_id || null });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+// Delivery reports from the provider (token-guarded, per provider).
+app.post('/api/crm/sms/dlr/:id', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        const [rows] = await crmdb.pool.execute('SELECT * FROM crm_sms_providers WHERE id = ? LIMIT 1', [id]);
+        if (!rows.length) return res.status(404).json({ error: 'not found' });
+        const token = String((req.query && req.query.t) || (req.body || {}).token || '');
+        if (!rows[0].webhook_token || token !== rows[0].webhook_token) return res.status(401).json({ error: 'unauthorized' });
+        const b = req.body || {};
+        const msgId = String(b.provider_msg_id || b.message_id || b.id || '');
+        const status = String(b.status || b.state || '').toLowerCase();
+        if (msgId && /deliver|success|sent/.test(status)) {
+            await crmdb.pool.execute("UPDATE crm_campaign_leads SET state = 'delivered', last_result = 'delivered' WHERE provider_msg_id = ? AND state = 'sent'", [msgId]);
+        }
+        res.json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ---------------------------------------------------------------------
+// DNC list (do-not-contact): consulted by every audience build.
+// ---------------------------------------------------------------------
+app.get('/api/crm/dnc', async (req, res) => {
+    try {
+        const [rows] = await crmdb.pool.execute('SELECT phone, reason, created_at FROM crm_dnc ORDER BY created_at DESC LIMIT 500');
+        res.json({ ok: true, dnc: rows });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.post('/api/crm/dnc', async (req, res) => {
+    if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
+    try {
+        const phone = crmdb.normalizePhone((req.body || {}).phone || '');
+        if (!phone) return res.status(400).json({ error: 'a valid phone is required' });
+        await crmdb.pool.execute('INSERT INTO crm_dnc (phone, reason) VALUES (?, ?) ON DUPLICATE KEY UPDATE reason = VALUES(reason)',
+            [phone, String((req.body || {}).reason || '').slice(0, 200) || null]);
+        res.json({ ok: true, phone });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.delete('/api/crm/dnc/:phone', async (req, res) => {
+    if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
+    try {
+        await crmdb.pool.execute('DELETE FROM crm_dnc WHERE phone = ?', [crmdb.normalizePhone(req.params.phone)]);
+        res.json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ---------------------------------------------------------------------
+// Campaigns CRUD + lifecycle.
+// ---------------------------------------------------------------------
+function campPublic(c, stats) {
+    return {
+        id: c.id, name: c.name, channel: c.channel, mode: c.mode, status: c.status,
+        audience: campParseJson(c.audience, null),
+        message_text: c.message_text, script_notes: c.script_notes,
+        channel_account_id: c.channel_account_id, sms_provider_id: c.sms_provider_id,
+        strategy: c.strategy, rate_per_min: c.rate_per_min,
+        work_start: c.work_start, work_end: c.work_end, work_days: c.work_days,
+        retry_max: c.retry_max, retry_delay_min: c.retry_delay_min,
+        start_at: c.start_at, created_by_agent_id: c.created_by_agent_id,
+        started_at: c.started_at, finished_at: c.finished_at, created_at: c.created_at,
+        agent_ids: c.agent_ids || [], stats: stats || null,
+    };
+}
+async function campVisible(req, c) {
+    if (!c) return false;
+    const auth = req.crmAuth || {};
+    if (auth.role !== 'agent') return true;
+    if (auth.is_supervisor) return true;
+    if (Number(c.created_by_agent_id) === Number(auth.agent_id)) return true;
+    return (c.agent_ids || []).map(Number).includes(Number(auth.agent_id));
+}
+
+app.get('/api/crm/campaigns', async (req, res) => {
+    try {
+        const [rows] = await crmdb.pool.execute('SELECT * FROM crm_campaigns ORDER BY id DESC LIMIT 200');
+        const out = [];
+        for (const r of rows) {
+            const c = await campLoad(r.id);
+            if (await campVisible(req, c)) out.push(campPublic(c, await campStats(c.id)));
+        }
+        res.json({ ok: true, campaigns: out });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/crm/campaigns/audience-preview', async (req, res) => {
+    try {
+        const sources = (req.body || {}).sources;
+        if (!Array.isArray(sources) || !sources.length) return res.status(400).json({ error: 'sources are required' });
+        const { rows, report } = await campResolveAudience(sources);
+        res.json({ ok: true, report, sample: rows.slice(0, 5).map(r => ({ phone: r.phone, name: r.name })) });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/crm/campaigns/import', async (req, res) => {
+    try {
+        const b = req.body || {};
+        const buf = b.content_base64 ? Buffer.from(String(b.content_base64), 'base64') : null;
+        if (!buf || !buf.length) return res.status(400).json({ error: 'file content is required' });
+        const fname = String(b.filename || '').toLowerCase();
+        let rawRows = [];
+        if (/\.csv$/.test(fname)) {
+            const text = buf.toString('utf8');
+            rawRows = campParseCsv(text);
+        } else if (/\.xlsx$|\.xls$/.test(fname)) {
+            let XLSX = null;
+            try { XLSX = require('xlsx'); } catch (e) { return res.status(501).json({ error: 'excel support is being installed — try a CSV, or run the update and retry' }); }
+            const wb = XLSX.read(buf, { type: 'buffer' });
+            const ws = wb.Sheets[wb.SheetNames[0]];
+            rawRows = XLSX.utils.sheet_to_json(ws, { defval: '' });
+        } else {
+            return res.status(400).json({ error: 'only .csv / .xlsx / .xls files are supported' });
+        }
+        const rows = [];
+        for (const r of rawRows) {
+            const keys = Object.keys(r || {});
+            if (!keys.length) continue;
+            const find = (re) => keys.find(k => re.test(k));
+            const phoneKey = find(/phone|mobile|number|رقم|هاتف|موبايل|جوال/i) || keys[0];
+            const nameKey = find(/name|اسم/i);
+            const extra = {};
+            for (const k of keys) { if (k !== phoneKey && k !== nameKey) extra[k] = r[k]; }
+            rows.push({ phone: String(r[phoneKey] === undefined ? '' : r[phoneKey]), name: nameKey ? String(r[nameKey] || '') : '', extra });
+            if (rows.length >= 10000) break;
+        }
+        res.json({ ok: true, rows, total: rows.length });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Minimal CSV reader: header row + quoted cells with commas/newlines.
+function campParseCsv(text) {
+    const rows = [];
+    let row = [], cell = '', quoted = false;
+    const src = String(text || '').replace(/^\uFEFF/, '');
+    for (let i = 0; i < src.length; i++) {
+        const ch = src[i];
+        if (quoted) {
+            if (ch === '"') { if (src[i + 1] === '"') { cell += '"'; i++; } else quoted = false; }
+            else cell += ch;
+        } else if (ch === '"') quoted = true;
+        else if (ch === ',') { row.push(cell); cell = ''; }
+        else if (ch === '\n' || ch === '\r') {
+            if (ch === '\r' && src[i + 1] === '\n') i++;
+            row.push(cell); cell = '';
+            rows.push(row); row = [];
+        } else cell += ch;
+    }
+    if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+    const clean = rows.filter(r => r.some(c => String(c).trim() !== ''));
+    if (!clean.length) return [];
+    const headers = clean[0].map(h => String(h).trim());
+    return clean.slice(1).map(r => { const o = {}; headers.forEach((h, i) => { o[h || ('col' + i)] = r[i] === undefined ? '' : String(r[i]).trim(); }); return o; });
+}
+
+app.post('/api/crm/campaigns', async (req, res) => {
+    try {
+        const auth = req.crmAuth || {};
+        const creatorId = auth.agent_id ? Number(auth.agent_id) : null;
+        if (!(await crmCan(req, 'campaigns.edit', null, creatorId))) return res.status(403).json({ error: 'campaigns are not permitted for your role' });
+        const b = req.body || {};
+        const name = String(b.name || '').trim();
+        if (!name) return res.status(400).json({ error: 'name is required' });
+        const channel = CAMP_CHANNELS.includes(b.channel) ? b.channel : 'whatsapp';
+        const mode = channel === 'call' ? (CAMP_CALL_MODES.includes(b.mode) ? b.mode : 'progressive') : null;
+        const [r] = await crmdb.pool.execute(
+            'INSERT INTO crm_campaigns (name, channel, mode, message_text, script_notes, channel_account_id, sms_provider_id, strategy, rate_per_min, work_start, work_end, work_days, retry_max, retry_delay_min, start_at, created_by_agent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [name.slice(0, 160), channel, mode, b.message_text ? String(b.message_text).slice(0, 4000) : null,
+             b.script_notes ? String(b.script_notes).slice(0, 4000) : null,
+             b.channel_account_id ? Number(b.channel_account_id) : null,
+             b.sms_provider_id ? Number(b.sms_provider_id) : null,
+             b.strategy ? String(b.strategy).slice(0, 24) : null,
+             Math.min(600, Math.max(1, parseInt(b.rate_per_min, 10) || 20)),
+             String(b.work_start || '09:00').slice(0, 5), String(b.work_end || '21:00').slice(0, 5),
+             Array.isArray(b.work_days) ? b.work_days.map(x => parseInt(x, 10)).filter(x => x >= 0 && x <= 6).join(',') : '0,1,2,3,4,5,6',
+             Math.min(10, Math.max(0, parseInt(b.retry_max, 10) || 0)),
+             Math.min(10080, Math.max(1, parseInt(b.retry_delay_min, 10) || 60)),
+             b.start_at ? String(b.start_at).replace('T', ' ').slice(0, 19) : null,
+             creatorId]);
+        const id = r.insertId;
+        const agentIds = Array.isArray(b.agent_ids) ? b.agent_ids.map(x => parseInt(x, 10)).filter(Boolean) : [];
+        for (const aid of agentIds) {
+            await crmdb.pool.execute('INSERT IGNORE INTO crm_campaign_agents (campaign_id, agent_id) VALUES (?, ?)', [id, aid]);
+        }
+        let report = null;
+        if (Array.isArray(b.sources) && b.sources.length) {
+            await crmdb.pool.execute('UPDATE crm_campaigns SET audience = ? WHERE id = ?', [JSON.stringify(b.sources), id]);
+            report = await campBuildAudience(id, b.sources);
+        }
+        const c = await campLoad(id);
+        res.status(201).json({ ok: true, campaign: campPublic(c, await campStats(id)), audience_report: report });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/crm/campaigns/:id', async (req, res) => {
+    try {
+        const c = await campLoad(parseInt(req.params.id, 10));
+        if (!c || !(await campVisible(req, c))) return res.status(404).json({ error: 'not found' });
+        const [agents] = await crmdb.pool.execute(
+            'SELECT a.id, COALESCE(a.agent_name, a.username) AS name FROM crm_campaign_agents ca JOIN asterisk.cc_agents a ON a.id = ca.agent_id WHERE ca.campaign_id = ?', [c.id]);
+        res.json({ ok: true, campaign: campPublic(c, await campStats(c.id)), agents });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.put('/api/crm/campaigns/:id', async (req, res) => {
+    try {
+        const c = await campLoad(parseInt(req.params.id, 10));
+        if (!c) return res.status(404).json({ error: 'not found' });
+        if (!(await crmCan(req, 'campaigns.edit', c.created_by_agent_id, c.created_by_agent_id))) return res.status(403).json({ error: 'not your campaign' });
+        if (!['draft', 'paused', 'scheduled'].includes(c.status)) return res.status(409).json({ error: 'only draft, paused or scheduled campaigns can be edited' });
+        const b = req.body || {};
+        const fields = [];
+        const vals = [];
+        const set = (col, v) => { fields.push(col + ' = ?'); vals.push(v); };
+        if (b.name !== undefined) set('name', String(b.name).trim().slice(0, 160) || c.name);
+        if (b.message_text !== undefined) set('message_text', String(b.message_text).slice(0, 4000) || null);
+        if (b.script_notes !== undefined) set('script_notes', String(b.script_notes).slice(0, 4000) || null);
+        if (b.channel_account_id !== undefined) set('channel_account_id', b.channel_account_id ? Number(b.channel_account_id) : null);
+        if (b.sms_provider_id !== undefined) set('sms_provider_id', b.sms_provider_id ? Number(b.sms_provider_id) : null);
+        if (b.strategy !== undefined) set('strategy', b.strategy ? String(b.strategy).slice(0, 24) : null);
+        if (b.rate_per_min !== undefined) set('rate_per_min', Math.min(600, Math.max(1, parseInt(b.rate_per_min, 10) || 20)));
+        if (b.work_start !== undefined) set('work_start', String(b.work_start).slice(0, 5));
+        if (b.work_end !== undefined) set('work_end', String(b.work_end).slice(0, 5));
+        if (b.work_days !== undefined && Array.isArray(b.work_days)) set('work_days', b.work_days.map(x => parseInt(x, 10)).filter(x => x >= 0 && x <= 6).join(','));
+        if (b.retry_max !== undefined) set('retry_max', Math.min(10, Math.max(0, parseInt(b.retry_max, 10) || 0)));
+        if (b.retry_delay_min !== undefined) set('retry_delay_min', Math.min(10080, Math.max(1, parseInt(b.retry_delay_min, 10) || 60)));
+        if (b.start_at !== undefined) set('start_at', b.start_at ? String(b.start_at).replace('T', ' ').slice(0, 19) : null);
+        if (fields.length) { vals.push(c.id); await crmdb.pool.execute('UPDATE crm_campaigns SET ' + fields.join(', ') + ' WHERE id = ?', vals); }
+        if (Array.isArray(b.agent_ids)) {
+            await crmdb.pool.execute('DELETE FROM crm_campaign_agents WHERE campaign_id = ?', [c.id]);
+            for (const aid of b.agent_ids.map(x => parseInt(x, 10)).filter(Boolean)) {
+                await crmdb.pool.execute('INSERT IGNORE INTO crm_campaign_agents (campaign_id, agent_id) VALUES (?, ?)', [c.id, aid]);
+            }
+        }
+        let report = null;
+        if (b.rebuild_audience && Array.isArray(b.sources) && c.status === 'draft') {
+            await crmdb.pool.execute('DELETE FROM crm_campaign_leads WHERE campaign_id = ?', [c.id]);
+            await crmdb.pool.execute('UPDATE crm_campaigns SET audience = ? WHERE id = ?', [JSON.stringify(b.sources), c.id]);
+            report = await campBuildAudience(c.id, b.sources);
+        }
+        const fresh = await campLoad(c.id);
+        res.json({ ok: true, campaign: campPublic(fresh, await campStats(c.id)), audience_report: report });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/crm/campaigns/:id/leads', async (req, res) => {
+    try {
+        const c = await campLoad(parseInt(req.params.id, 10));
+        if (!c || !(await campVisible(req, c))) return res.status(404).json({ error: 'not found' });
+        const where = ['campaign_id = ?'];
+        const vals = [c.id];
+        if (req.query.state) { where.push('state = ?'); vals.push(String(req.query.state).slice(0, 16)); }
+        if (req.query.agent_id) { where.push('owner_agent_id = ?'); vals.push(parseInt(req.query.agent_id, 10)); }
+        if (req.query.q) { where.push('(phone LIKE ? OR name LIKE ?)'); vals.push('%' + String(req.query.q).slice(0, 60) + '%', '%' + String(req.query.q).slice(0, 60) + '%'); }
+        const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+        const limit = 50;
+        const [cnt] = await crmdb.pool.execute('SELECT COUNT(*) AS n FROM crm_campaign_leads WHERE ' + where.join(' AND '), vals);
+        const [rows] = await crmdb.pool.execute(
+            'SELECT l.*, COALESCE(a.agent_name, a.username) AS owner_name FROM crm_campaign_leads l LEFT JOIN asterisk.cc_agents a ON a.id = l.owner_agent_id WHERE '
+            + where.join(' AND ').replace(/campaign_id/g, 'l.campaign_id').replace(/state =/g, 'l.state =').replace(/owner_agent_id =/g, 'l.owner_agent_id =').replace(/phone LIKE/g, 'l.phone LIKE').replace(/name LIKE/g, 'l.name LIKE')
+            + ' ORDER BY l.id LIMIT ' + limit + ' OFFSET ' + ((page - 1) * limit), vals);
+        res.json({ ok: true, leads: rows, total: Number(cnt[0].n || 0), page, pages: Math.max(1, Math.ceil(Number(cnt[0].n || 0) / limit)) });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/crm/campaigns/:id/monitor', async (req, res) => {
+    try {
+        const c = await campLoad(parseInt(req.params.id, 10));
+        if (!c || !(await campVisible(req, c))) return res.status(404).json({ error: 'not found' });
+        const stats = await campStats(c.id);
+        const [perAgent] = await crmdb.pool.execute(
+            'SELECT l.owner_agent_id, COALESCE(a.agent_name, a.username) AS name, COUNT(*) AS assigned, '
+            + "SUM(l.state IN ('sent','delivered','replied')) AS reached, SUM(l.state = 'replied') AS replied, SUM(l.state = 'failed') AS failed "
+            + 'FROM crm_campaign_leads l LEFT JOIN asterisk.cc_agents a ON a.id = l.owner_agent_id WHERE l.campaign_id = ? GROUP BY l.owner_agent_id, name ORDER BY assigned DESC', [c.id]);
+        const [recent] = await crmdb.pool.execute(
+            'SELECT at.*, l.phone, l.name AS lead_name FROM crm_campaign_attempts at JOIN crm_campaign_leads l ON l.id = at.lead_id WHERE at.campaign_id = ? ORDER BY at.id DESC LIMIT 15', [c.id]);
+        res.json({ ok: true, campaign: campPublic(c, stats), stats, per_agent: perAgent, recent });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/crm/campaigns/:id/test-send', async (req, res) => {
+    try {
+        const c = await campLoad(parseInt(req.params.id, 10));
+        if (!c) return res.status(404).json({ error: 'not found' });
+        if (!(await crmCan(req, 'campaigns.edit', c.created_by_agent_id, c.created_by_agent_id))) return res.status(403).json({ error: 'not your campaign' });
+        const phone = crmdb.normalizePhone((req.body || {}).phone || '');
+        if (!phone) return res.status(400).json({ error: 'a valid test phone is required' });
+        const lead = { phone, name: (req.body || {}).name || 'Test', extra: '{}' };
+        const text = campRender(c.message_text, lead, null);
+        if (c.channel === 'whatsapp') {
+            const r = await waInternalPost('/internal/crm-send', { phone, mode: 'text', text, ref: 'campaign-test-' + c.id, contact_name: lead.name }, 20000);
+            return res.json({ ok: !!(r && r.ok), error: r && !r.ok ? (r.error || 'send refused') : null, ticket_id: r && r.json ? r.json.ticket_id : null });
+        }
+        if (c.channel === 'sms') {
+            if (!c.sms_provider_id) return res.status(422).json({ error: 'pick an SMS provider first' });
+            const [prows] = await crmdb.pool.execute('SELECT * FROM crm_sms_providers WHERE id = ? LIMIT 1', [c.sms_provider_id]);
+            if (!prows.length) return res.status(422).json({ error: 'SMS provider not found' });
+            const r = await campSendSms(prows[0], phone, text);
+            return res.json({ ok: r.ok, error: r.error || null, status: r.status || null });
+        }
+        return res.status(422).json({ error: 'call campaigns have no test send — the call engine arrives in phase 2' });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+async function campTransition(req, res, action) {
+    try {
+        const c = await campLoad(parseInt(req.params.id, 10));
+        if (!c) return res.status(404).json({ error: 'not found' });
+        if (!(await crmCan(req, 'campaigns.edit', c.created_by_agent_id, c.created_by_agent_id))) return res.status(403).json({ error: 'not your campaign' });
+        if (action === 'launch') {
+            if (!['draft', 'scheduled'].includes(c.status)) return res.status(409).json({ error: 'only a draft or scheduled campaign can be launched' });
+            if (c.channel === 'call') return res.status(422).json({ error: 'the call engine arrives in phase 2 — this campaign stays a ready draft until then' });
+            const stats = await campStats(c.id);
+            if (!stats.total) return res.status(422).json({ error: 'the audience is empty — add numbers first' });
+            if (c.channel === 'whatsapp' && !String(c.message_text || '').trim()) return res.status(422).json({ error: 'the message is empty' });
+            if (c.channel === 'sms') {
+                if (!c.sms_provider_id) return res.status(422).json({ error: 'pick an SMS provider first' });
+                const [prows] = await crmdb.pool.execute('SELECT id, is_active FROM crm_sms_providers WHERE id = ? LIMIT 1', [c.sms_provider_id]);
+                if (!prows.length || !prows[0].is_active) return res.status(422).json({ error: 'the SMS provider is missing or inactive' });
+                if (!String(c.message_text || '').trim()) return res.status(422).json({ error: 'the message is empty' });
+            }
+            const scheduled = c.start_at && new Date(String(c.start_at).replace(' ', 'T')) > new Date();
+            await crmdb.pool.execute("UPDATE crm_campaigns SET status = ?, started_at = COALESCE(started_at, NOW()) WHERE id = ?", [scheduled ? 'scheduled' : 'running', c.id]);
+            await campDistribute(await campLoad(c.id));
+            const fresh = await campLoad(c.id);
+            campBroadcast(fresh, scheduled ? 'scheduled' : 'launched', 'Campaign ' + (scheduled ? 'scheduled' : 'launched') + ' · ' + c.name);
+            crmNotify({ agentIds: [c.created_by_agent_id], supervisors: true, admins: true, excludeAgentId: (req.crmAuth || {}).agent_id || null, kind: 'campaign', title: 'Campaign ' + (scheduled ? 'scheduled' : 'launched') + ' · ' + c.name, body: stats.total + ' numbers · ' + c.channel, link_kind: 'campaign', link_id: c.id });
+            return res.json({ ok: true, campaign: campPublic(fresh, await campStats(c.id)) });
+        }
+        if (action === 'pause') {
+            if (c.status !== 'running') return res.status(409).json({ error: 'only a running campaign can be paused' });
+            await crmdb.pool.execute("UPDATE crm_campaigns SET status = 'paused' WHERE id = ?", [c.id]);
+        } else if (action === 'resume') {
+            if (c.status !== 'paused') return res.status(409).json({ error: 'only a paused campaign can be resumed' });
+            if (c.channel === 'call') return res.status(422).json({ error: 'the call engine arrives in phase 2' });
+            await crmdb.pool.execute("UPDATE crm_campaigns SET status = 'running' WHERE id = ?", [c.id]);
+            await campDistribute(await campLoad(c.id));
+        } else if (action === 'cancel') {
+            if (['done', 'cancelled'].includes(c.status)) return res.status(409).json({ error: 'campaign already finished' });
+            await crmdb.pool.execute("UPDATE crm_campaigns SET status = 'cancelled', finished_at = NOW() WHERE id = ?", [c.id]);
+        }
+        const fresh = await campLoad(c.id);
+        campBroadcast(fresh, action, 'Campaign ' + action + ' · ' + c.name);
+        res.json({ ok: true, campaign: campPublic(fresh, await campStats(c.id)) });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+}
+app.post('/api/crm/campaigns/:id/launch', (req, res) => campTransition(req, res, 'launch'));
+app.post('/api/crm/campaigns/:id/pause', (req, res) => campTransition(req, res, 'pause'));
+app.post('/api/crm/campaigns/:id/resume', (req, res) => campTransition(req, res, 'resume'));
+app.post('/api/crm/campaigns/:id/cancel', (req, res) => campTransition(req, res, 'cancel'));
+
+// ---------------------------------------------------------------------
+// Dispatch runner: every 5s, running campaigns inside their working
+// hours spend their per-minute rate on due leads.
+// ---------------------------------------------------------------------
+const campBudgetCarry = {};
+function campInWorkHours(c) {
+    const nowD = new Date();
+    const days = String(c.work_days || '0,1,2,3,4,5,6').split(',').map(x => parseInt(x, 10));
+    if (!days.includes(nowD.getDay())) return false;
+    const cur = nowD.getHours() * 60 + nowD.getMinutes();
+    const [sh, sm] = String(c.work_start || '09:00').split(':').map(x => parseInt(x, 10) || 0);
+    const [eh, em] = String(c.work_end || '21:00').split(':').map(x => parseInt(x, 10) || 0);
+    return cur >= sh * 60 + sm && cur < eh * 60 + em;
+}
+async function campLeadFailed(c, lead, attemptNo, err) {
+    const msg = String(err || 'failed').slice(0, 300);
+    const max = Number(c.retry_max) || 0;
+    if (attemptNo <= max) {
+        await crmdb.pool.execute("UPDATE crm_campaign_leads SET state = 'queued', attempts = ?, last_error = ?, next_attempt_at = DATE_ADD(NOW(), INTERVAL ? MINUTE) WHERE id = ?",
+            [attemptNo, msg, Number(c.retry_delay_min) || 60, lead.id]);
+        await crmdb.pool.execute('INSERT INTO crm_campaign_attempts (campaign_id, lead_id, agent_id, result, detail) VALUES (?, ?, ?, ?, ?)',
+            [c.id, lead.id, lead.owner_agent_id, 'retry_scheduled', msg]);
+    } else {
+        await crmdb.pool.execute("UPDATE crm_campaign_leads SET state = 'failed', attempts = ?, last_error = ?, last_result = 'failed' WHERE id = ?",
+            [attemptNo, msg, lead.id]);
+        await crmdb.pool.execute('INSERT INTO crm_campaign_attempts (campaign_id, lead_id, agent_id, result, detail) VALUES (?, ?, ?, ?, ?)',
+            [c.id, lead.id, lead.owner_agent_id, 'failed', msg]);
+    }
+}
+async function campLeadCustomer(lead) {
+    if (!lead.customer_id) return null;
+    const [rows] = await crmdb.pool.execute('SELECT full_name, company, email, city FROM crm_customers WHERE id = ? LIMIT 1', [lead.customer_id]);
+    return rows[0] || null;
+}
+async function campDispatchWhatsapp(c, budget) {
+    const [leads] = await crmdb.pool.execute(
+        "SELECT * FROM crm_campaign_leads WHERE campaign_id = ? AND (state = 'new' OR (state = 'queued' AND (next_attempt_at IS NULL OR next_attempt_at <= NOW()))) ORDER BY id LIMIT " + Math.max(1, budget), [c.id]);
+    for (const lead of leads) {
+        const customer = await campLeadCustomer(lead);
+        const text = campRender(c.message_text, lead, customer);
+        const r = await waInternalPost('/internal/crm-send', { phone: lead.phone, mode: 'text', text, ref: 'campaign-' + c.id + '-' + lead.id, contact_name: lead.name || undefined, channel_id: c.channel_account_id || undefined }, 20000);
+        const attemptNo = (lead.attempts || 0) + 1;
+        if (r && r.ok && r.json && r.json.queue_id) {
+            await crmdb.pool.execute("UPDATE crm_campaign_leads SET state = 'sending', attempts = ?, last_error = NULL WHERE id = ?", [attemptNo, lead.id]);
+            await crmdb.pool.execute('INSERT INTO crm_campaign_attempts (campaign_id, lead_id, agent_id, result, detail, ref) VALUES (?, ?, ?, ?, ?, ?)',
+                [c.id, lead.id, lead.owner_agent_id, 'queued', 'enqueued to the WhatsApp queue', String(r.json.queue_id)]);
+            if (r.json.ticket_id) await crmdb.pool.execute('UPDATE crm_campaign_leads SET wa_ticket_id = ? WHERE id = ?', [r.json.ticket_id, lead.id]);
+        } else {
+            await campLeadFailed(c, lead, attemptNo, (r && r.error) || 'send refused');
+            if (r && r.status === 409) {
+                await crmdb.pool.execute("UPDATE crm_campaigns SET status = 'paused' WHERE id = ?", [c.id]);
+                c.status = 'paused';
+                crmNotify({ supervisors: true, admins: true, kind: 'campaign', title: 'Campaign auto-paused · ' + c.name, body: 'No WhatsApp channel is available. Fix the channel, then resume the campaign.', link_kind: 'campaign', link_id: c.id });
+                campBroadcast(c, 'paused', 'Campaign auto-paused — no WhatsApp channel · ' + c.name);
+                break;
+            }
+        }
+    }
+}
+async function campPollWhatsapp(c) {
+    const [leads] = await crmdb.pool.execute(
+        "SELECT l.*, (SELECT ref FROM crm_campaign_attempts a WHERE a.lead_id = l.id AND a.result = 'queued' ORDER BY a.id DESC LIMIT 1) AS queue_id FROM crm_campaign_leads l WHERE l.campaign_id = ? AND l.state = 'sending' LIMIT 50", [c.id]);
+    for (const lead of leads) {
+        if (!lead.queue_id) continue;
+        const r = await waInternalGet('/internal/queue/' + lead.queue_id, 4000);
+        if (!r || !r.ok || !r.json) continue;
+        if (r.json.status === 'sent') {
+            await crmdb.pool.execute("UPDATE crm_campaign_leads SET state = 'sent', last_result = 'sent', last_error = NULL WHERE id = ?", [lead.id]);
+            await crmdb.pool.execute('INSERT INTO crm_campaign_attempts (campaign_id, lead_id, agent_id, result, detail) VALUES (?, ?, ?, ?, ?)',
+                [c.id, lead.id, lead.owner_agent_id, 'sent', 'provider accepted the message']);
+        } else if (r.json.status === 'failed' || r.json.status === 'cancelled') {
+            await campLeadFailed(c, lead, lead.attempts || 1, r.json.last_error || ('queue ' + r.json.status));
+        }
+    }
+}
+async function campDispatchSms(c, budget) {
+    if (!c.sms_provider_id) return;
+    const [prows] = await crmdb.pool.execute('SELECT * FROM crm_sms_providers WHERE id = ? LIMIT 1', [c.sms_provider_id]);
+    if (!prows.length || !prows[0].is_active) return;
+    const provider = prows[0];
+    const [leads] = await crmdb.pool.execute(
+        "SELECT * FROM crm_campaign_leads WHERE campaign_id = ? AND (state = 'new' OR (state = 'queued' AND (next_attempt_at IS NULL OR next_attempt_at <= NOW()))) ORDER BY id LIMIT " + Math.max(1, budget), [c.id]);
+    for (const lead of leads) {
+        const customer = await campLeadCustomer(lead);
+        const text = campRender(c.message_text, lead, customer);
+        const r = await campSendSms(provider, lead.phone, text);
+        const attemptNo = (lead.attempts || 0) + 1;
+        if (r.ok) {
+            await crmdb.pool.execute("UPDATE crm_campaign_leads SET state = 'sent', attempts = ?, last_result = 'sent', last_error = NULL, provider_msg_id = ? WHERE id = ?",
+                [attemptNo, r.provider_msg_id || null, lead.id]);
+            await crmdb.pool.execute('INSERT INTO crm_campaign_attempts (campaign_id, lead_id, agent_id, result, detail, ref) VALUES (?, ?, ?, ?, ?, ?)',
+                [c.id, lead.id, lead.owner_agent_id, 'sent', 'provider accepted (HTTP ' + (r.status || '?') + ')', r.provider_msg_id || null]);
+        } else {
+            await campLeadFailed(c, lead, attemptNo, r.error || 'provider refused');
+        }
+    }
+}
+async function campMaybeComplete(c) {
+    const stats = await campStats(c.id);
+    if (stats.total > 0 && stats.open === 0 && c.status === 'running') {
+        await crmdb.pool.execute("UPDATE crm_campaigns SET status = 'done', finished_at = NOW() WHERE id = ?", [c.id]);
+        c.status = 'done';
+        crmNotify({ agentIds: [c.created_by_agent_id], supervisors: true, admins: true, kind: 'campaign', title: 'Campaign finished · ' + c.name, body: stats.done + ' of ' + stats.total + ' numbers processed · ' + (stats.by_state.replied || 0) + ' replies', link_kind: 'campaign', link_id: c.id });
+        campBroadcast(c, 'done', 'Campaign finished · ' + c.name);
+    }
+}
+async function campDispatchTick() {
+    const [camps] = await crmdb.pool.execute("SELECT id FROM crm_campaigns WHERE status = 'running'");
+    for (const row of camps) {
+        const c = await campLoad(row.id);
+        if (!c || c.status !== 'running') continue;
+        if (campInWorkHours(c)) {
+            campBudgetCarry[c.id] = (campBudgetCarry[c.id] || 0) + (Number(c.rate_per_min) || 20) * (5 / 60);
+            const budget = Math.floor(campBudgetCarry[c.id]);
+            campBudgetCarry[c.id] -= budget;
+            if (budget > 0) {
+                if (c.channel === 'whatsapp') await campDispatchWhatsapp(c, budget);
+                else if (c.channel === 'sms') await campDispatchSms(c, budget);
+            }
+        }
+        if (c.channel === 'whatsapp') await campPollWhatsapp(c);
+        if (c.status === 'running') await campMaybeComplete(c);
+    }
+}
+setInterval(() => { campDispatchTick().catch(() => {}); }, 5000);
+// Scheduled campaigns flip to running at their start time.
+setInterval(async () => {
+    try {
+        const [rows] = await crmdb.pool.execute("SELECT id FROM crm_campaigns WHERE status = 'scheduled' AND start_at IS NOT NULL AND start_at <= NOW()");
+        for (const row of rows) {
+            await crmdb.pool.execute("UPDATE crm_campaigns SET status = 'running' WHERE id = ?", [row.id]);
+            const c = await campLoad(row.id);
+            await campDistribute(c);
+            campBroadcast(c, 'launched', 'Scheduled campaign started · ' + c.name);
+        }
+    } catch (e) { /* best-effort */ }
+}, 60000);
 
 app.post('/internal/crm/register-contact', async (req, res) => {
     if (!config.adminToken) return res.status(404).json({ error: 'the admin hook is off' });
