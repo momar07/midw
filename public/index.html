@@ -2696,6 +2696,7 @@ async function loadReports(resetPage) {
 
 function fmtSec(v){ if(v===null||v===undefined||v==='') return '—'; const n=Number(v); if(!Number.isFinite(n)) return escapeHtml(v); return fmtHMS(Math.max(0,Math.round(n))); }
 function fmtDateTime(v){ if(!v) return '-'; const d=new Date(v); return isNaN(d.getTime())?escapeHtml(v):(d.toLocaleDateString()+' '+d.toLocaleTimeString()); }
+function fmtWhen(v){ if(!v) return ''; const d=new Date(String(v).replace(' ','T')); return isNaN(d.getTime())?escapeHtml(v):(d.toLocaleDateString()+' '+d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})); }
 function fmtDateOnly(v){ if(!v) return '-'; const d=new Date(v); return isNaN(d.getTime())?escapeHtml(v):d.toLocaleDateString(); }
 function fmtTimeOnly(v){ if(!v) return '-'; const d=new Date(v); return isNaN(d.getTime())?escapeHtml(v):d.toLocaleTimeString(); }
 function pct(v){ if(v===null||v===undefined||v==='') return '—'; const n=Number(v); return Number.isFinite(n)? n.toFixed(1)+'%':'—'; }
@@ -4367,17 +4368,21 @@ async function crmBellRefreshCount() {
 }
 async function loadCrmBell() {
   const list = el('crm-bell-list');
-  const d = await apiJson('/api/crm/notifications?limit=30').catch(() => null);
-  if (!d || !d.ok) { if (list) list.innerHTML = '<div class="px-3 py-2 text-muted small">Could not load notifications.</div>'; return; }
-  crmBellSetCount(d.unread);
-  if (!list) return;
-  const rows = d.notifications || [];
-  list.innerHTML = rows.length ? rows.map(n =>
-    '<button type="button" class="dropdown-item text-wrap py-2 border-bottom' + (n.is_read ? '' : ' bg-light') + '" onclick="crmBellGo(' + n.id + ',\'' + (n.link_kind || '') + '\',' + (n.link_id || 'null') + ')">'
-    + '<div class="' + (n.is_read ? '' : 'fw-semibold') + ' small">' + escapeHtml(n.title || '') + '</div>'
-    + (n.body ? '<div class="small text-muted">' + escapeHtml(n.body) + '</div>' : '')
-    + '<div class="small text-muted">' + escapeHtml(fmtWhen(n.created_at)) + '</div></button>').join('')
-    : '<div class="px-3 py-2 text-muted small">No notifications yet.</div>';
+  try {
+    const d = await apiJson('/api/crm/notifications?limit=30').catch(() => null);
+    if (!d || !d.ok) { if (list) list.innerHTML = '<div class="px-3 py-2 text-muted small">Could not load notifications.</div>'; return; }
+    crmBellSetCount(d.unread);
+    if (!list) return;
+    const rows = d.notifications || [];
+    list.innerHTML = rows.length ? rows.map(n =>
+      '<button type="button" class="dropdown-item text-wrap py-2 border-bottom' + (n.is_read ? '' : ' bg-light') + '" onclick="crmBellGo(' + n.id + ',\'' + (n.link_kind || '') + '\',' + (n.link_id || 'null') + ')">'
+      + '<div class="' + (n.is_read ? '' : 'fw-semibold') + ' small">' + escapeHtml(n.title || '') + '</div>'
+      + (n.body ? '<div class="small text-muted">' + escapeHtml(n.body) + '</div>' : '')
+      + '<div class="small text-muted">' + escapeHtml(fmtWhen(n.created_at)) + '</div></button>').join('')
+      : '<div class="px-3 py-2 text-muted small">No notifications yet.</div>';
+  } catch (e) {
+    if (list) list.innerHTML = '<div class="px-3 py-2 text-muted small">Could not load notifications.</div>';
+  }
 }
 async function crmBellReadAll() {
   await apiJson('/api/crm/notifications/read-all', { method: 'POST', body: JSON.stringify({}) }).catch(() => null);
