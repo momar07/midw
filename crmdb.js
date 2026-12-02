@@ -271,6 +271,26 @@ const TABLES = [
     + 'INDEX idx_tasks_customer (customer_id, status), '
     + 'INDEX idx_tasks_assigned (assigned_agent_id, status, due_at)'
     + ')',
+    // Notification Center (Phase 1+2, his approval 2026-12-02): the
+    // persistent memory behind the dashboard bell. Toasts stay
+    // live-only; every important event ALSO writes a row here so an
+    // agent who was away finds it. recipient_agent_id = cc_agents.id;
+    // for_admins rows serve the platform-admin sessions (no agent id).
+    // Read rows are swept after 90 days; unread rows are never swept.
+    'CREATE TABLE IF NOT EXISTS crm_notifications ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'recipient_agent_id INT NULL, '
+    + 'for_admins TINYINT NOT NULL DEFAULT 0, '
+    + 'kind VARCHAR(40) NOT NULL, '
+    + 'title VARCHAR(200) NOT NULL, '
+    + 'body VARCHAR(500) NULL, '
+    + 'link_kind VARCHAR(30) NULL, '
+    + 'link_id INT NULL, '
+    + 'is_read TINYINT NOT NULL DEFAULT 0, '
+    + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP, '
+    + 'INDEX idx_notif_recipient (recipient_agent_id, is_read, created_at), '
+    + 'INDEX idx_notif_admins (for_admins, is_read, created_at)'
+    + ')',
     // Ticketing T3: the ticket thread (internal notes vs customer contact)
     // and the canned-response templates the composer offers.
     'CREATE TABLE IF NOT EXISTS crm_ticket_comments ('
@@ -400,6 +420,8 @@ async function ensureSchema() {
         'ALTER TABLE crm_customers ADD COLUMN owner_assigned_at DATETIME NULL');
     await addColumnIfMissing('crm_quotations', 'replied_at',
         'ALTER TABLE crm_quotations ADD COLUMN replied_at DATETIME NULL');
+    await addColumnIfMissing('crm_tasks', 'overdue_notified_at',
+        'ALTER TABLE crm_tasks ADD COLUMN overdue_notified_at DATETIME NULL');
     await addColumnIfMissing('crm_customers', 'first_contact_at',
         'ALTER TABLE crm_customers ADD COLUMN first_contact_at DATETIME NULL');
     await addColumnIfMissing('crm_customers', 'first_contact_breaches',

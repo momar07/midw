@@ -677,6 +677,21 @@ async function testSources() {
         const tl = await api('GET', '/api/crm/customers/' + custId + '/timeline?kind=quotation&limit=100');
         check('timeline kind=quotation filter returns only quotations', tl.status === 200 && !!tl.json && (tl.json.events || []).length > 0 && (tl.json.events || []).every(ev => ev.kind === 'quotation'),
             'HTTP ' + tl.status + ' n=' + (tl.json && tl.json.events ? tl.json.events.length : -1));
+        // Notification Center: the WA bridge writes supervisor rows,
+        // the admin bell scope reads them, read-all clears the count.
+        const nw = await api('POST', '/internal/notifications/wa', { kind: 'queue_waiting', ticket_id: 999001, queue_name: TAG });
+        check('WA bridge accepts a queue-waiting event', nw.status === 200 && !!nw.json && nw.json.ok === true, 'HTTP ' + nw.status);
+        const nList = await api('GET', '/api/crm/notifications?limit=50');
+        const nRow = nList.json && (nList.json.notifications || []).find(n => n.kind === 'wa_queue_waiting' && Number(n.link_id) === 999001);
+        check('the bell list shows the stored WA event', !!nRow, 'kinds=' + ((nList.json && nList.json.notifications || []).map(n => n.kind).join(',')));
+        check('unread count includes the new row', !!nList.json && Number(nList.json.unread) >= 1, 'unread=' + (nList.json && nList.json.unread));
+        const nBad = await api('POST', '/internal/notifications/wa', { kind: 'bogus' });
+        check('WA bridge refuses unknown kinds (400)', nBad.status === 400, 'HTTP ' + nBad.status);
+        const nAnon = await apiAnon('GET', '/api/crm/notifications');
+        check('bell list refuses anonymous callers (401)', nAnon.status === 401, 'HTTP ' + nAnon.status);
+        await api('POST', '/api/crm/notifications/read-all', {});
+        const nAfter = await api('GET', '/api/crm/notifications?limit=5');
+        check('read-all clears the unread count', !!nAfter.json && Number(nAfter.json.unread) === 0, 'unread=' + (nAfter.json && nAfter.json.unread));
     });
 
     // Issabel SSO identity: forged refused, real resolves + exchanges

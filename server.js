@@ -1304,11 +1304,13 @@ app.post('/api/crm/customers', async (req, res) => {
             const actorId = (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null;
             if (assigned) {
                 await crmdb.assignOwner(r.insertId, assigned, 'manual', actorId, false);
+                await crmNotifyLeadAssigned(r.insertId, assigned, actorId, 'manual create');
             } else {
                 const cset = await crmdb.getSettings();
                 if (cset.distribution_strategy !== 'manual') {
                     const picked = await crmPickAgent(cset.distribution_strategy, null);
                     if (picked) await crmdb.assignOwner(r.insertId, picked, 'auto · ' + cset.distribution_strategy, actorId, false);
+                    if (picked) await crmNotifyLeadAssigned(r.insertId, picked, actorId, 'auto-distribution');
                 }
             }
         } catch (e) { console.warn('crm distribution on create: ' + e.message); }
@@ -1390,6 +1392,7 @@ app.put('/api/crm/customers/:id', async (req, res) => {
                 try {
                     await crmdb.assignOwner(id, newAssigned, 'manual',
                         (req.crmAuth && req.crmAuth.agent_id) || null, false);
+                    await crmNotifyLeadAssigned(id, newAssigned, (req.crmAuth && req.crmAuth.agent_id) || null, 'manual assign');
                 } catch (e) { console.warn('crm assignOwner on update: ' + e.message); }
             }
         }
@@ -1767,6 +1770,143 @@ async function crmAgentById(id) {
     const [rows] = await crmdb.pool.execute('SELECT id, username, sip_extension FROM asterisk.cc_agents WHERE id = ? LIMIT 1', [id]);
     return rows[0] || null;
 }
+// ---- Notification Center (Phase 1+2, approved 2026-12-02) ----------
+// crmNotify writes the persistent bell rows for an event and nudges
+// the recipients' open dashboards ({type:'crm_bell'}) so the badge
+// updates live. Toasts are untouched — this is the memory behind
+// them. Audiences: agentIds (cc_agents ids), supervisors (every
+// is_supervisor agent), admins (platform-admin sessions, stored as
+// for_admins rows). excludeAgentId keeps an actor from being told
+// about their own action. Never throws.
+async function crmSupervisorAgentIds() {
+    try {
+        const [rows] = await pool.execute('SELECT id FROM cc_agents WHERE is_supervisor = 1');
+        return rows.map(r => Number(r.id)).filter(Boolean);
+    } catch (e) { return []; }
+}
+function crmPushBell(agentIdSet, admins) {
+    try {
+        if (!adminSessions || !adminSessions.size) return;
+        const msg = JSON.stringify({ type: 'crm_bell', time: now() });
+        for (const entry of adminSessions) {
+            if (!entry.ws || entry.ws.readyState !== 1) continue;
+            const mine = (entry.agent_id && agentIdSet.has(Number(entry.agent_id)))
+                || (admins && (entry.isAdmin || entry.role === 'admin'));
+            if (mine) { try { entry.ws.send(msg); } catch (e) {} }
+        }
+    } catch (e) {}
+}
+async function crmNotify(opts) {
+    try {
+        const o = opts || {};
+        const ids = new Set();
+        for (const id of (o.agentIds || [])) { const n = Number(id); if (n) ids.add(n); }
+        if (o.supervisors) for (const id of await crmSupervisorAgentIds()) ids.add(id);
+        if (o.excludeAgentId) ids.delete(Number(o.excludeAgentId));
+        const title = String(o.title || '').slice(0, 200);
+        if (!title) return;
+        const body = o.body ? String(o.body).slice(0, 500) : null;
+        const kind = String(o.kind || 'info').slice(0, 40);
+        const linkKind = o.link_kind ? String(o.link_kind).slice(0, 30) : null;
+        const linkId = o.link_id ? Number(o.link_id) : null;
+        for (const id of ids) {
+            await crmdb.pool.execute(
+                'INSERT INTO crm_notifications (recipient_agent_id, for_admins, kind, title, body, link_kind, link_id) VALUES (?, 0, ?, ?, ?, ?, ?)',
+                [id, kind, title, body, linkKind, linkId]);
+        }
+        if (o.admins) {
+            await crmdb.pool.execute(
+                'INSERT INTO crm_notifications (recipient_agent_id, for_admins, kind, title, body, link_kind, link_id) VALUES (NULL, 1, ?, ?, ?, ?, ?)',
+                [kind, title, body, linkKind, linkId]);
+        }
+        crmPushBell(ids, !!o.admins);
+    } catch (e) { /* the bell must never break the event itself */ }
+}
+function crmBellScope(req) {
+    const auth = getCrmAuth(req);
+    if (!auth) return null;
+    if (auth.agent_id) return { agentId: Number(auth.agent_id) };
+    if (auth.role === 'admin' || auth.admin === true) return { admins: true };
+    return null;
+}
+app.get('/api/crm/notifications', async (req, res) => {
+    const scope = crmBellScope(req);
+    if (!scope) return res.status(401).json({ error: 'not signed in' });
+    try {
+        const where = scope.agentId ? 'recipient_agent_id = ?' : 'for_admins = 1';
+        const arg = scope.agentId ? [scope.agentId] : [];
+        const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 30));
+        const [rows] = await crmdb.pool.execute(
+            'SELECT id, kind, title, body, link_kind, link_id, is_read, created_at FROM crm_notifications WHERE ' + where + ' ORDER BY id DESC LIMIT ' + limit, arg);
+        const [cnt] = await crmdb.pool.execute(
+            'SELECT COUNT(*) AS n FROM crm_notifications WHERE ' + where + ' AND is_read = 0', arg);
+        res.json({ ok: true, notifications: rows, unread: Number((cnt[0] && cnt[0].n) || 0) });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.post('/api/crm/notifications/read-all', async (req, res) => {
+    const scope = crmBellScope(req);
+    if (!scope) return res.status(401).json({ error: 'not signed in' });
+    try {
+        const where = scope.agentId ? 'recipient_agent_id = ?' : 'for_admins = 1';
+        const arg = scope.agentId ? [scope.agentId] : [];
+        await crmdb.pool.execute('UPDATE crm_notifications SET is_read = 1 WHERE ' + where + ' AND is_read = 0', arg);
+        res.json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.post('/api/crm/notifications/:id/read', async (req, res) => {
+    const scope = crmBellScope(req);
+    if (!scope) return res.status(401).json({ error: 'not signed in' });
+    try {
+        const where = scope.agentId ? 'recipient_agent_id = ?' : 'for_admins = 1';
+        const arg = scope.agentId ? [scope.agentId] : [];
+        arg.push(parseInt(req.params.id, 10) || 0);
+        await crmdb.pool.execute('UPDATE crm_notifications SET is_read = 1 WHERE ' + where + ' AND id = ?', arg);
+        res.json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+// The WhatsApp service reports supervisor-grade events here (a chat
+// waiting past its overflow window, a channel down for 5+ minutes, a
+// channel back up) and they land on the supervisors' bells.
+app.post('/internal/notifications/wa', async (req, res) => {
+    if (!config.adminToken) return res.status(404).json({ error: 'the admin hook is off' });
+    const header = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    if (header !== config.adminToken) return res.status(401).json({ error: 'unauthorized' });
+    const b = req.body || {};
+    const kind = String(b.kind || '');
+    if (kind === 'queue_waiting') {
+        await crmNotify({ supervisors: true, admins: true, kind: 'wa_queue_waiting', title: 'WhatsApp chat waiting too long', body: 'Ticket #' + (b.ticket_id || '') + (b.queue_name ? ' · queue ' + b.queue_name : ''), link_kind: 'wa_ticket', link_id: Number(b.ticket_id) || null });
+    } else if (kind === 'channel_down') {
+        await crmNotify({ supervisors: true, admins: true, kind: 'wa_channel_down', title: '🔴 WhatsApp channel is DOWN', body: String(b.detail || b.channel || 'A WhatsApp line has been down for over 5 minutes'), link_kind: null, link_id: null });
+    } else if (kind === 'channel_up') {
+        await crmNotify({ supervisors: true, admins: true, kind: 'wa_channel_up', title: '🟢 WhatsApp channel is back up', body: String(b.channel || ''), link_kind: null, link_id: null });
+    } else {
+        return res.status(400).json({ error: 'unknown kind' });
+    }
+    res.json({ ok: true });
+});
+
+async function crmNotifyLeadAssigned(customerId, agentId, actorAgentId, via) {
+    if (!agentId) return;
+    if (actorAgentId && Number(actorAgentId) === Number(agentId)) return;
+    let name = '';
+    try {
+        const [r] = await crmdb.pool.execute('SELECT full_name FROM crm_customers WHERE id = ?', [customerId]);
+        if (r.length) name = r[0].full_name || '';
+    } catch (e) {}
+    await crmNotify({ agentIds: [agentId], kind: 'lead_assigned', title: 'New lead assigned to you', body: name + (via ? ' · via ' + via : ''), link_kind: 'customer', link_id: customerId });
+}
+
+async function crmNotifyTaskAssigned(taskId, assigneeId, actorAgentId, title) {
+    if (!assigneeId) return;
+    if (actorAgentId && Number(actorAgentId) === Number(assigneeId)) return;
+    await crmNotify({ agentIds: [assigneeId], kind: 'task_assigned', title: 'Task assigned to you', body: title || '', link_kind: 'task', link_id: taskId || null });
+}
+async function crmNotifyDealAssigned(ownerId, actorAgentId, title, customerId) {
+    if (!ownerId) return;
+    if (actorAgentId && Number(actorAgentId) === Number(ownerId)) return;
+    await crmNotify({ agentIds: [ownerId], kind: 'deal_assigned', title: 'Deal assigned to you', body: title || '', link_kind: 'customer_deal', link_id: customerId || null });
+}
+
 async function crmNotifyTicketAssigned(ticketId, toAgentId, extra) {
     try {
         const [rows] = await crmdb.pool.execute(
@@ -1781,6 +1921,7 @@ async function crmNotifyTicketAssigned(ticketId, toAgentId, extra) {
         if (t.assigned_agent_ext) exts.push(String(t.assigned_agent_ext));
         if (toAgentId) { const ag = await crmAgentById(toAgentId); if (ag && ag.sip_extension) exts.push(String(ag.sip_extension)); }
         broadcastCrmToAdminsAndAgents(payload, exts);
+        await crmNotify({ agentIds: [toAgentId || t.assigned_agent_id], admins: true, kind: 'ticket_assigned', title: 'Ticket ' + (t.ticket_number || ('#' + t.id)) + ' assigned', body: (t.subject || '') + (t.customer_name ? ' · ' + t.customer_name : ''), link_kind: 'ticket', link_id: t.id });
     } catch (_) {}
 }
 
@@ -2179,6 +2320,7 @@ async function quoSaveItems(qid, items) {
 }
 
 function broadcastCrmQuotation(quo, event, text) {
+    crmNotify({ agentIds: [quo.owner_agent_id, quo.created_by_agent_id], admins: true, kind: 'quotation', title: text || ('Quotation ' + (quo.number || '') + ' ' + event), body: (quo.customer_name || '') + (quo.total != null ? ' · ' + quo.total : ''), link_kind: 'quotation', link_id: quo.id });
     if (!adminSessions || !adminSessions.size) return;
     const msg = JSON.stringify({
         type: 'crm_quotation', event,
@@ -2302,6 +2444,7 @@ app.post('/api/crm/quotations', async (req, res) => {
                     [customerId, 'Quotation ' + number, t.total, 'Proposal', ownerId, (auth && auth.agent_id) || null]);
                 dealId = dr.insertId;
                 await crmdb.pool.execute('UPDATE crm_quotations SET deal_id = ? WHERE id = ?', [dealId, qid]);
+                await crmNotifyDealAssigned(ownerId, (auth && auth.agent_id) || null, 'Quotation ' + number, customerId);
                 await crmdb.timeline({ customer_id: customerId, kind: 'deal', title: 'Deal created · Quotation ' + number, detail: 'Proposal · ' + t.total + ' (auto)', ref_type: 'deal', ref_id: dealId, actor_agent_id: (auth && auth.agent_id) || null });
                 await runCrmRules('deal_created', {
                     entity_type: 'deal', entity_id: dealId, customer_id: customerId,
@@ -2380,6 +2523,7 @@ async function quoApplySent(id, via, auth) {
              assignee, (auth && auth.agent_id) || null, 'Medium', due.toISOString().slice(0, 19).replace('T', ' ')]);
         taskId = tr.insertId;
         await crmdb.pool.execute('UPDATE crm_quotations SET followup_task_id = ? WHERE id = ?', [taskId, id]);
+        await crmNotifyTaskAssigned(taskId, assignee, (auth && auth.agent_id) || null, 'Follow up — ' + q.number);
     }
     await crmdb.timeline({ customer_id: q.customer_id, kind: 'quotation', title: 'Quotation ' + q.number + ' sent', detail: 'Total ' + q.total + ' ' + q.currency + (via === 'whatsapp' ? ' · via WhatsApp' : ''), ref_type: 'quotation', ref_id: id, actor_agent_id: (auth && auth.agent_id) || null });
     const after = await quoLoad(id);
@@ -2971,6 +3115,7 @@ function crmRuleMatch(rule, ctx) {
 }
 
 function broadcastCrmRuleNotify(rule, ctx, message) {
+    crmNotify({ supervisors: true, admins: true, kind: 'rule', title: 'Rule fired · ' + rule.name, body: message || '', link_kind: (ctx && ctx.ticket && ctx.ticket.id) ? 'ticket' : (ctx && ctx.customer_id ? 'customer' : null), link_id: (ctx && ctx.ticket && ctx.ticket.id) || (ctx && ctx.customer_id) || null });
     if (!adminSessions || !adminSessions.size) return;
     const msg = JSON.stringify({
         type: 'crm_rule_notify', rule: rule.name,
@@ -2998,6 +3143,7 @@ async function crmRuleAction(rule, act, ctx) {
             await crmNotifyTicketAssigned(ctx.ticket.id, agentId, { action: 'rule' });
         } else if (ctx.customer_id) {
             await crmdb.assignOwner(ctx.customer_id, agentId, 'rule · ' + rule.name, null, false);
+            await crmNotifyLeadAssigned(ctx.customer_id, agentId, null, 'rule · ' + rule.name);
         }
     } else if (act.type === 'create_task') {
         if (!ctx.customer_id) return;
@@ -3012,12 +3158,13 @@ async function crmRuleAction(rule, act, ctx) {
             }
         }
         const dueHours = Number(act.due_hours) || 0;
-        await cp.execute(
+        const [tr] = await cp.execute(
             'INSERT INTO crm_tasks (customer_id, ticket_id, title, assigned_agent_id, priority, due_at) VALUES (?, ?, ?, ?, ?, '
             + (dueHours > 0 ? 'DATE_ADD(NOW(), INTERVAL ? HOUR)' : 'NULL') + ')',
             dueHours > 0
                 ? [ctx.customer_id, (ctx.ticket && ctx.ticket.id) || null, String(act.title || 'Follow up'), assignee, act.priority || 'Medium', dueHours]
                 : [ctx.customer_id, (ctx.ticket && ctx.ticket.id) || null, String(act.title || 'Follow up'), assignee, act.priority || 'Medium']);
+        await crmNotifyTaskAssigned(tr.insertId, assignee, null, String(act.title || 'Follow up'));
     } else if (act.type === 'create_ticket') {
         if (!ctx.customer_id) return;
         const priority = ['Low', 'Medium', 'High', 'Urgent'].indexOf(String(act.priority)) !== -1 ? String(act.priority) : 'Medium';
@@ -3058,6 +3205,7 @@ async function crmRuleAction(rule, act, ctx) {
         const [r] = await cp.execute(
             'INSERT INTO crm_deals (customer_id, title, value, stage, owner_agent_id, created_by_agent_id) VALUES (?, ?, ?, ?, ?, NULL)',
             [ctx.customer_id, String(act.title || 'New deal'), Number(act.value) || 0, stage, owner]);
+        await crmNotifyDealAssigned(owner, null, String(act.title || 'New deal'), ctx.customer_id);
         await crmdb.timeline({
             customer_id: ctx.customer_id, kind: 'deal',
             title: 'Deal created by rule · ' + String(act.title || 'New deal'),
@@ -3406,6 +3554,7 @@ app.post('/api/crm/customers/distribute-pool', async (req, res) => {
             if (!picked) break;
             await crmdb.assignOwner(row.id, picked, 'pool · ' + settings.distribution_strategy,
                 (req.crmAuth && req.crmAuth.agent_id) || null, false);
+            await crmNotifyLeadAssigned(row.id, picked, (req.crmAuth && req.crmAuth.agent_id) || null, 'lead pool distribution');
             assignedCount++;
         }
         res.json({ ok: true, assigned: assignedCount, remaining: rows.length - assignedCount });
@@ -3648,6 +3797,9 @@ app.post('/api/crm/tickets/:id/comments', async (req, res) => {
             detail: body.slice(0, 500), ref_type: 'ticket', ref_id: id,
             actor_agent_id: authorId, actor_label: authorLabel,
         });
+        if (tRows[0].assigned_agent_id && Number(tRows[0].assigned_agent_id) !== Number(authorId || 0)) {
+            await crmNotify({ agentIds: [tRows[0].assigned_agent_id], kind: 'ticket_comment', title: 'New comment on your ticket ' + (tRows[0].ticket_number || ('#' + id)), body: (authorLabel ? authorLabel + ': ' : '') + body.slice(0, 200), link_kind: 'ticket', link_id: id });
+        }
         res.status(201).json({ ok: true, id: r.insertId });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -4029,6 +4181,7 @@ app.post('/api/crm/tasks', async (req, res) => {
                 ref_type: 'task', ref_id: r.insertId, actor_agent_id: createdBy,
             });
         }
+        await crmNotifyTaskAssigned(r.insertId, assigned, createdBy, title);
         res.status(201).json({ ok: true, id: r.insertId });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -4063,6 +4216,12 @@ app.patch('/api/crm/tasks/:id', async (req, res) => {
         if (!fields.length) return res.status(400).json({ error: 'no fields' });
         vals.push(id);
         await crmdb.pool.execute('UPDATE crm_tasks SET ' + fields.join(', ') + ' WHERE id = ?', vals);
+        if (b.assigned_agent_id !== undefined) {
+            const newAssignee = (b.assigned_agent_id === null || b.assigned_agent_id === '') ? null : (parseInt(b.assigned_agent_id, 10) || null);
+            if (newAssignee && Number(newAssignee) !== Number(cur[0].assigned_agent_id || 0)) {
+                await crmNotifyTaskAssigned(id, newAssignee, (req.crmAuth && req.crmAuth.agent_id) || null, cur[0].title);
+            }
+        }
         if (b.status !== undefined && cur[0].customer_id) {
             await crmdb.timeline({
                 customer_id: cur[0].customer_id, kind: 'task',
@@ -4389,6 +4548,7 @@ app.post('/api/crm/deals', async (req, res) => {
              b.notes ? String(b.notes) : null, by,
              (stage === 'Won' || stage === 'Lost') ? new Date() : null]);
         await crmdb.timeline({ customer_id: customerId, kind: 'deal', title: 'Deal created · ' + title, detail: stage + ' · ' + value, ref_type: 'deal', ref_id: r.insertId, actor_agent_id: by });
+        await crmNotifyDealAssigned(owner, by, title, customerId);
         await crmdb.markFirstContact(customerId);
         await runCrmRules('deal_created', {
             entity_type: 'deal', entity_id: r.insertId, customer_id: customerId,
@@ -4430,6 +4590,12 @@ app.patch('/api/crm/deals/:id', async (req, res) => {
         if (!fields.length) return res.status(400).json({ error: 'no fields' });
         vals.push(id);
         await crmdb.pool.execute('UPDATE crm_deals SET ' + fields.join(', ') + ' WHERE id = ?', vals);
+        if (b.owner_agent_id !== undefined) {
+            const newOwner = (b.owner_agent_id === null || b.owner_agent_id === '') ? null : (parseInt(b.owner_agent_id, 10) || null);
+            if (newOwner && Number(newOwner) !== Number(cur[0].owner_agent_id || 0)) {
+                await crmNotifyDealAssigned(newOwner, (req.crmAuth && req.crmAuth.agent_id) || null, cur[0].title, cur[0].customer_id);
+            }
+        }
         if (stageChange) {
             const by = (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null;
             await crmdb.timeline({ customer_id: cur[0].customer_id, kind: 'deal', title: 'Deal moved · ' + cur[0].title, detail: stageChange.from + ' → ' + stageChange.to, ref_type: 'deal', ref_id: id, actor_agent_id: by });
@@ -6297,6 +6463,17 @@ app.post('/internal/whatsapp/events', async (req, res) => {
             console.error('whatsapp bridge: the agent lookup failed: ' + e.message);
         }
     }
+    // A chat ASSIGNMENT also lands on the agent's bell (Notification
+    // Center): the phonebar toast is live-only, the bell row is how an
+    // agent who was away learns a chat became theirs.
+    if (body.kind === 'assigned' && body.assigned_ticket && typeof body.assigned_ticket === 'object') {
+        try {
+            const ag = await db.findAgentByIssabelIdentity(identity);
+            if (ag) {
+                await crmNotify({ agentIds: [ag.id], kind: 'wa_assigned', title: 'WhatsApp chat assigned to you', body: (body.assigned_ticket.contact_name || '') + (body.assigned_ticket.preview ? ' · ' + body.assigned_ticket.preview : ''), link_kind: 'wa_ticket', link_id: Number(body.assigned_ticket.id) || null });
+            }
+        } catch (e) { /* the bell never breaks the bridge */ }
+    }
     if (!entry || !entry.ws || entry.ws.readyState !== 1) {
         // The agent is offline: the snapshot is dropped on purpose. The bar
         // rebuilds its state from the next event after the agent logs in.
@@ -7338,6 +7515,7 @@ crmdb.ensureSchema().catch((e) => console.error('crm tables init failed: ' + e.m
 // assignee over the live socket, and leaves a mark on the customer's
 // timeline. The default breach action is notify-only, per the plan.
 function broadcastCrmSlaBreach(ticket, breach) {
+    crmNotify({ agentIds: [ticket.assigned_agent_id], supervisors: true, admins: true, kind: 'ticket_sla', title: 'Ticket SLA breached (' + breach + ')', body: (ticket.ticket_number || '') + ' · ' + (ticket.subject || '') + (ticket.customer_name ? ' · ' + ticket.customer_name : ''), link_kind: 'ticket', link_id: ticket.id });
     if (!adminSessions || !adminSessions.size) return;
     const msg = JSON.stringify({
         type: 'crm_sla_breach', breach,
@@ -7416,16 +7594,33 @@ async function crmSlaSweep() {
         crmSlaSweepBusy = false;
     }
 }
-setInterval(() => { crmSlaSweep().catch(() => {}); crmLeadSweep().catch(() => {}); crmTaskOverdueSweep().catch(() => {}); crmAutoLogCalls().catch(() => {}); crmQuotationSweep().catch(() => {}); }, 60000);
+setInterval(() => { crmSlaSweep().catch(() => {}); crmLeadSweep().catch(() => {}); crmTaskOverdueSweep().catch(() => {}); crmAutoLogCalls().catch(() => {}); crmQuotationSweep().catch(() => {}); crmNotifRetentionSweep().catch(() => {}); }, 60000);
+
+// Notification retention (D3): read rows older than 90 days are
+// deleted once a day; unread rows are never auto-deleted.
+let crmNotifRetentionDay = '';
+async function crmNotifRetentionSweep() {
+    const today = new Date().toDateString();
+    if (crmNotifRetentionDay === today) return;
+    crmNotifRetentionDay = today;
+    await crmdb.pool.execute('DELETE FROM crm_notifications WHERE is_read = 1 AND created_at < (NOW() - INTERVAL 90 DAY)').catch(() => {});
+}
 
 // Automation sweep trigger: open tasks past their due time fire once
 // per (task, due_at) — moving the due date re-arms them.
 async function crmTaskOverdueSweep() {
     try {
         const [rows] = await crmdb.pool.execute(
-            "SELECT id, customer_id, ticket_id, title, priority, due_at, assigned_agent_id FROM crm_tasks "
+            "SELECT id, customer_id, ticket_id, title, priority, due_at, assigned_agent_id, overdue_notified_at FROM crm_tasks "
             + "WHERE status = 'Open' AND due_at IS NOT NULL AND due_at < NOW() ORDER BY due_at ASC LIMIT 100");
         for (const t of rows) {
+            // Bell the assignee once per (task, due_at): moving the
+            // due date re-arms the notice, like the rule trigger.
+            const alreadyNotified = t.overdue_notified_at && String(t.overdue_notified_at) >= String(t.due_at);
+            if (!alreadyNotified && t.assigned_agent_id) {
+                await crmNotify({ agentIds: [t.assigned_agent_id], kind: 'task_overdue', title: 'Task overdue', body: t.title || '', link_kind: 'task', link_id: t.id });
+                await crmdb.pool.execute('UPDATE crm_tasks SET overdue_notified_at = NOW() WHERE id = ?', [t.id]);
+            }
             if (!t.customer_id) continue;
             await runCrmRules('task_overdue', {
                 entity_type: 'task', entity_id: t.id, customer_id: t.customer_id,
@@ -7454,6 +7649,7 @@ function crmExtFromChannel(channel) {
 }
 
 function broadcastCrmCallLogged(agentId, payload) {
+    crmNotify({ agentIds: [agentId], kind: 'call_logged', title: 'Call auto-logged — wrap-up waiting', body: (payload && payload.customer_name) || '', link_kind: 'customer_call', link_id: (payload && payload.customer_id) || null });
     if (!adminSessions || !adminSessions.size) return;
     const msg = JSON.stringify(Object.assign({ type: 'crm_call_logged', time: now() }, payload));
     for (const entry of adminSessions) {
@@ -7536,6 +7732,7 @@ async function crmAutoLogCalls() {
 }
 
 function broadcastCrmLeadBreach(cust, breaches, reassignedTo) {
+    crmNotify({ agentIds: [cust.assigned_agent_id], admins: true, kind: 'lead_breach', title: 'First-contact SLA breached', body: (cust.full_name || '') + (reassignedTo ? ' · reassigned to another agent' : ''), link_kind: 'customer', link_id: cust.id });
     if (!adminSessions || !adminSessions.size) return;
     const msg = JSON.stringify({
         type: 'crm_lead_breach',
@@ -7571,6 +7768,7 @@ async function crmLeadSweep() {
                 const next = await crmPickAgent(settings.distribution_strategy, c.assigned_agent_id);
                 if (next && next !== c.assigned_agent_id) {
                     reassignedTo = await crmdb.assignOwner(c.id, next, 'first-contact SLA breach', null, true);
+                    await crmNotifyLeadAssigned(c.id, next, null, 'first-contact SLA reassign');
                     await crmdb.pool.execute(
                         'UPDATE crm_customers SET first_contact_breaches = ? WHERE id = ?', [breaches, c.id]);
                 }

@@ -184,6 +184,16 @@
       <li class="nav-item admin-only"><a class="nav-link" href="#pauses" data-view="pauses" onclick="event.preventDefault();showView('pauses')">Pauses</a></li>
     </ul>
     <div class="d-flex align-items-center gap-2">
+      <span class="dropdown">
+        <button class="btn btn-sm btn-outline-light position-relative" type="button" id="crm-bell-btn" data-bs-toggle="dropdown" onclick="loadCrmBell()">🔔<span class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger" id="crm-bell-count" hidden>0</span></button>
+        <div class="dropdown-menu dropdown-menu-end shadow" style="width:360px;max-height:70vh;overflow:auto">
+          <div class="d-flex justify-content-between align-items-center px-3 py-2 border-bottom">
+            <strong>Notifications</strong>
+            <button class="btn btn-sm btn-link p-0" type="button" onclick="crmBellReadAll()">Mark all read</button>
+          </div>
+          <div id="crm-bell-list"><div class="px-3 py-2 text-muted small">Loading…</div></div>
+        </div>
+      </span>
       <span class="badge text-bg-secondary" id="identity-badge">Not signed in</span>
       <span class="navbar-text" id="status-line">not connected</span>
     </div>
@@ -2887,6 +2897,7 @@ function openSocket() {
       else if (msg.type === 'crm_sla_breach') handleCrmSlaBreach(msg);
       else if (msg.type === 'crm_lead_breach') handleCrmLeadBreach(msg);
       else if (msg.type === 'crm_quotation') handleCrmQuotationEvent(msg);
+      else if (msg.type === 'crm_bell') crmBellRefreshCount();
       else if (msg.type === 'crm_rule_notify') showCrmToast('Rule · ' + (msg.rule || ''), msg.message || 'Automation fired');
       else if (msg.type === 'crm_call_logged') handleCrmCallLogged(msg);
     };
@@ -2937,6 +2948,7 @@ async function fetchCrmSession() {
     authMode = d.role === 'agent' ? 'agent' : 'admin';
     currentAgent = d.role === 'agent' ? { id: d.agent_id, username: d.agent_name, extension: d.agent_ext } : null;
     updateIdentityBadge();
+    crmBellRefreshCount();
     if (d.session_token) {
       // The exchange: the introductory Issabel token dies here. The
       // session token lives in this tab only (sessionStorage), and
@@ -4334,6 +4346,55 @@ async function crmQuoListDelete(id) {
   if (!r || r.__err) { showCrmToast((r && r.__err) || 'Failed', 'danger'); return; }
   showCrmToast('Quotation deleted', 'success');
   loadQuotationsPage();
+}
+
+// ----- Notification Center bell -----
+// The bell is the persistent memory behind the toasts: rows come
+// from GET /api/crm/notifications (the caller's own rows only), the
+// badge refreshes on session load and on every {type:'crm_bell'}
+// nudge, and clicking a row marks it read and deep-links to the
+// record it is about.
+function crmBellSetCount(n) {
+  const b = el('crm-bell-count');
+  if (!b) return;
+  const v = Number(n) || 0;
+  b.hidden = !v;
+  b.textContent = v > 99 ? '99+' : String(v);
+}
+async function crmBellRefreshCount() {
+  const d = await apiJson('/api/crm/notifications?limit=1').catch(() => null);
+  if (d && d.ok) crmBellSetCount(d.unread);
+}
+async function loadCrmBell() {
+  const list = el('crm-bell-list');
+  const d = await apiJson('/api/crm/notifications?limit=30').catch(() => null);
+  if (!d || !d.ok) { if (list) list.innerHTML = '<div class="px-3 py-2 text-muted small">Could not load notifications.</div>'; return; }
+  crmBellSetCount(d.unread);
+  if (!list) return;
+  const rows = d.notifications || [];
+  list.innerHTML = rows.length ? rows.map(n =>
+    '<button type="button" class="dropdown-item text-wrap py-2 border-bottom' + (n.is_read ? '' : ' bg-light') + '" onclick="crmBellGo(' + n.id + ',\'' + (n.link_kind || '') + '\',' + (n.link_id || 'null') + ')">'
+    + '<div class="' + (n.is_read ? '' : 'fw-semibold') + ' small">' + escapeHtml(n.title || '') + '</div>'
+    + (n.body ? '<div class="small text-muted">' + escapeHtml(n.body) + '</div>' : '')
+    + '<div class="small text-muted">' + escapeHtml(fmtWhen(n.created_at)) + '</div></button>').join('')
+    : '<div class="px-3 py-2 text-muted small">No notifications yet.</div>';
+}
+async function crmBellReadAll() {
+  await apiJson('/api/crm/notifications/read-all', { method: 'POST', body: JSON.stringify({}) }).catch(() => null);
+  crmBellSetCount(0);
+  loadCrmBell();
+}
+async function crmBellGo(id, linkKind, linkId) {
+  await apiJson('/api/crm/notifications/' + id + '/read', { method: 'POST', body: JSON.stringify({}) }).catch(() => null);
+  crmBellRefreshCount();
+  if (!linkKind || !linkId) return;
+  if (linkKind === 'customer') { showView('crm'); selectCrmCustomer(linkId); }
+  else if (linkKind === 'customer_call') { showView('crm'); await selectCrmCustomer(linkId); crm360SetKind('call'); }
+  else if (linkKind === 'customer_deal') { showView('crm'); await selectCrmCustomer(linkId); crm360SetKind('deal'); }
+  else if (linkKind === 'ticket') { openTicketWorkspace(linkId); }
+  else if (linkKind === 'quotation') { crmOpenQuotationEditor(linkId); }
+  else if (linkKind === 'task') { showView('crm-my-tasks'); }
+  else if (linkKind === 'wa_ticket') { crmOpenWhatsapp(linkId); }
 }
 
 function handleCrmQuotationEvent(msg) {
@@ -6606,6 +6667,12 @@ async function runFeSelftest() {
       await crmNewQuotation(fx.customerId);
       await feWaitFor('quotation editor', () => !!el('crm-quo-items-body'));
       feCheck('quotation editor opens for the fixture customer', !!(crmQuoEdit && Number(crmQuoEdit.customer_id) === Number(fx.customerId)));
+    });
+    await feStep('notification bell renders and loads', async () => {
+      feCheck('bell button exists in the header', !!el('crm-bell-btn') && !!el('crm-bell-count'));
+      await loadCrmBell();
+      await feWaitFor('bell list', () => { const t = feText('crm-bell-list'); return !!t && t.indexOf('Loading') === -1; });
+      feCheck('bell dropdown loads its list', true);
     });
     await feStep('global search finds the fixture customer', async () => {
       showView('crm');
