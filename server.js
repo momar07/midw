@@ -1823,7 +1823,13 @@ async function crmNotify(opts) {
     } catch (e) { /* the bell must never break the event itself */ }
 }
 function crmBellScope(req) {
-    const auth = getCrmAuth(req);
+    // Prefer the identity the /api/crm middleware already resolved:
+    // a fresh page load refreshes the badge with the one-time Issabel
+    // token still pending, and the raw getCrmAuth view of that token
+    // has no agent_id yet — the badge stayed empty until the first
+    // click (which runs after the session exchange). req.crmAuth is
+    // the resolved agent/admin identity in both worlds.
+    const auth = req.crmAuth || getCrmAuth(req);
     if (!auth) return null;
     if (auth.agent_id) return { agentId: Number(auth.agent_id) };
     if (auth.role === 'admin' || auth.admin === true) return { admins: true };

@@ -717,6 +717,9 @@ async function testSources() {
             check('the exchange returns a session token', !!(sess.json && sess.json.session_token), '');
             const replay = await apiAnon('GET', '/api/crm/session?issabel_sso=' + encodeURIComponent(good));
             check('the same identity token cannot be replayed', replay.status === 401, 'HTTP ' + replay.status);
+            const bellTok = mint(linked.issabel_username, ssoSecret);
+            const bell = await apiAnon('GET', '/api/crm/notifications?limit=1&issabel_sso=' + encodeURIComponent(bellTok));
+            check('the bell count resolves on a fresh Issabel token (pre-exchange)', bell.status === 200 && !!bell.json && typeof bell.json.unread === 'number', 'HTTP ' + bell.status);
         } else {
             console.log('  (note: no agent with an issabel_username — positive SSO resolution checks skipped)');
         }

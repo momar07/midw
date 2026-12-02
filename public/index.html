@@ -4439,9 +4439,9 @@ async function loadCrmBell() {
     if (!list) return;
     const rows = d.notifications || [];
     list.innerHTML = rows.length ? rows.map(n =>
-      '<button type="button" class="dropdown-item text-wrap py-2 border-bottom' + (n.is_read ? '' : ' bg-light') + '" onclick="crmBellGo(' + n.id + ',\'' + (n.link_kind || '') + '\',' + (n.link_id || 'null') + ')">'
-      + '<div class="' + (n.is_read ? '' : 'fw-semibold') + ' small">' + escapeHtml(n.title || '') + '</div>'
-      + (n.body ? '<div class="small text-muted">' + escapeHtml(n.body) + '</div>' : '')
+      '<button type="button" class="dropdown-item text-wrap py-2 border-bottom" style="' + (n.is_read ? '' : 'background:#e9f5ff;box-shadow:inset 3px 0 0 #0d6efd') + '" onclick="crmBellGo(' + n.id + ',\'' + (n.link_kind || '') + '\',' + (n.link_id || 'null') + ')">'
+      + '<div class="small ' + (n.is_read ? 'text-muted' : 'fw-bold') + '">' + (n.is_read ? '' : '<span class="d-inline-block rounded-circle me-1" style="width:8px;height:8px;background:#0d6efd;vertical-align:middle"></span>') + escapeHtml(n.title || '') + '</div>'
+      + (n.body ? '<div class="small ' + (n.is_read ? 'text-muted' : '') + '">' + escapeHtml(n.body) + '</div>' : '')
       + '<div class="small text-muted">' + escapeHtml(fmtWhen(n.created_at)) + '</div></button>').join('')
       : '<div class="px-3 py-2 text-muted small">No notifications yet.</div>';
   } catch (e) {
