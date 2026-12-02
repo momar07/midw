@@ -130,6 +130,28 @@ create_module cc_crm_automation crm-automation
 create_module cc_crm_selftest crm-selftest
 
 #-----------------------------------------------------------------------------
+# adopt the owner's own CRM modules (created by hand in Issabel before
+# the installer grew these views): same directories, same menu rows —
+# only the shell is replaced with the minting one, so their identity
+# comes from the Issabel session like every other page. The old shell
+# is kept once as index.php.pre-sso.bak.
+#-----------------------------------------------------------------------------
+adopt_module() {
+    local dir=$1
+    local hash=$2
+    if [ -d "$MODULES_DIR/$dir" ]; then
+        if [ -f "$MODULES_DIR/$dir/index.php" ] && ! grep -q "issabel_sso" "$MODULES_DIR/$dir/index.php"; then
+            cp -n "$MODULES_DIR/$dir/index.php" "$MODULES_DIR/$dir/index.php.pre-sso.bak" 2>/dev/null || true
+        fi
+        create_module "$dir" "$hash"
+    fi
+}
+adopt_module crm_customers crm-customers
+adopt_module crm_tickets crm-tickets
+adopt_module crm_sales crm-sales
+adopt_module crm_reports crm-reports
+
+#-----------------------------------------------------------------------------
 # the loader race of the theme
 #-----------------------------------------------------------------------------
 # The theme shows a loading overlay while the frame of a module loads and
