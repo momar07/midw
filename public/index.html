@@ -612,10 +612,6 @@
           <div class="card-header d-flex justify-content-between align-items-center gap-2 flex-wrap">
             <strong id="crm-profile-title">New Customer Profile</strong>
             <div class="d-flex gap-2 flex-wrap align-items-center">
-              <ul class="nav nav-tabs crm-subtabs border-0">
-                <li class="nav-item"><button class="nav-link active" type="button" id="crm-subtab-profile" onclick="setCrmSubtab('profile')">Profile &amp; Timeline</button></li>
-                <li class="nav-item"><button class="nav-link" type="button" id="crm-subtab-tickets" onclick="setCrmSubtab('tickets')">Tickets</button></li>
-              </ul>
               <button class="btn btn-sm btn-outline-secondary admin-only" id="crm-simulate-btn">Simulate Call Pop</button>
               <button class="btn btn-sm btn-outline-secondary" id="crm-edit-toggle" onclick="crmToggleEditForm()">✎ Close editor</button>
               <button class="btn btn-sm btn-primary" id="crm-save-customer-btn">Save Profile</button>
@@ -668,23 +664,6 @@
               </div>
             </details>
           </div>
-          <div class="card-body crm-form-compact d-none" id="crm-customer-tickets-pane">
-            <div class="mb-3 border rounded p-2">
-              <div class="fw-semibold mb-2">+ New Ticket</div>
-              <div class="row g-2">
-                <div class="col-md-6"><input class="form-control" id="crm-new-ticket-subject" placeholder="Subject"></div>
-                <div class="col-md-3"><select class="form-select" id="crm-new-ticket-category"><option>General</option><option>Complaint</option><option>Technical Support</option><option>Sales / Quote</option><option>Billing</option></select></div>
-                <div class="col-md-3"><select class="form-select" id="crm-new-ticket-priority"><option>Low</option><option selected>Medium</option><option>High</option><option>Urgent</option></select></div>
-                <div class="col-md-4"><select class="form-select" id="crm-new-ticket-assignee"><option value="">Assign to...</option></select></div>
-                <div class="col-md-4"><input type="datetime-local" class="form-control" id="crm-new-ticket-due"></div>
-                <div class="col-md-4 d-grid"><button class="btn btn-primary" id="crm-create-ticket-btn" type="button">Create Ticket</button></div>
-                <div class="col-12"><textarea class="form-control" id="crm-new-ticket-desc" rows="2" placeholder="Description"></textarea></div>
-              </div>
-              <div class="small text-muted mt-1" id="crm-ticket-msg"></div>
-            </div>
-            <div class="fw-semibold mb-2">Open / Recent Tickets</div>
-            <div id="crm-customer-tickets-list" class="table-responsive" style="max-height:320px;overflow:auto"></div>
-          </div>
         </div>
 
         <div id="crm-profile-bottom">
@@ -704,12 +683,6 @@
               </div>
               <div class="small text-muted mt-1" id="crm-log-msg"></div>
             </div>
-          </div>
-        </div>
-        <div id="crm-tickets-bottom" class="d-none">
-          <div class="card crm-timeline-card">
-            <div class="card-header py-2 d-flex justify-content-between align-items-center"><strong>Ticket Details &amp; Audit</strong><span class="small text-muted" id="crm-ticket-detail-meta"></span></div>
-            <div class="card-body p-0"><div class="crm-timeline list-group list-group-flush" id="crm-ticket-detail"><div class="list-group-item text-muted">Select a ticket to view audit history.</div></div></div>
           </div>
         </div>
       </div>
@@ -1256,8 +1229,6 @@ function applyCrmDeepLinkLayout() {
   deepLinkedCrm = deep;
   const subtabs = document.querySelectorAll('.crm-subtabs');
   subtabs.forEach(st => st.style.display = (deep && (h === 'crm-customers' || h === 'crm-tickets')) ? 'none' : '');
-  if (h === 'crm-customers') setCrmSubtab('profile');
-  if (h === 'crm-tickets') setCrmSubtab('tickets');
 }
 function showView(name) {
     const raw = name;
@@ -3327,7 +3298,6 @@ function crmDirSourceChanged() { crmSourceFilter = el('crm-dir-source') ? (el('c
 let crmLogContext = { cdr_uniqueid: '', agent_ext: '' };
 let crmCustomerTickets = [];
 let crmQueueTickets = [];
-let crmSubtab = 'profile';
 
 function crmTagClass(tagOrCat) {
   const v = String(tagOrCat || 'Normal').toUpperCase();
@@ -3491,16 +3461,6 @@ async function crmPoolAssign(customerId, selectId) {
   } catch (e) { showCrmToast(e.message || 'Assign failed', 'danger'); }
 }
 
-function setCrmSubtab(tab) {
-  crmSubtab = tab === 'tickets' ? 'tickets' : 'profile';
-  if (el('crm-subtab-profile')) el('crm-subtab-profile').classList.toggle('active', crmSubtab === 'profile');
-  if (el('crm-subtab-tickets')) el('crm-subtab-tickets').classList.toggle('active', crmSubtab === 'tickets');
-  if (el('crm-profile-pane')) el('crm-profile-pane').classList.toggle('d-none', crmSubtab !== 'profile');
-  if (el('crm-customer-tickets-pane')) el('crm-customer-tickets-pane').classList.toggle('d-none', crmSubtab !== 'tickets');
-  if (el('crm-profile-bottom')) el('crm-profile-bottom').classList.toggle('d-none', crmSubtab !== 'profile');
-  if (el('crm-tickets-bottom')) el('crm-tickets-bottom').classList.toggle('d-none', crmSubtab !== 'tickets');
-  if (crmSubtab === 'tickets' && crmSelectedId) renderCrmCustomerTickets(crmCustomerTickets || []);
-}
 
 // The editor lives in a right slide-over drawer: the form used to
 // expand inline under the (ever-growing) 360 timeline. The nodes
@@ -3587,6 +3547,45 @@ async function crmOpenWhatsapp(ticketId) {
   if (w) w.location = url; else window.open(url, '_blank');
   if (!data || !data.ok) showCrmToast('WhatsApp opened without a signed-in link — if it asks for sign-in, open WhatsApp Tickets from the Issabel menu.', 'warning');
 }
+
+// The 360's WhatsApp buttons: land on THIS customer's chat. The
+// cached first-open id only exists after the WhatsApp tab loaded —
+// resolve it on demand so the button works from any tab and can
+// never point at the previous customer's conversation.
+async function crm360OpenWhatsapp() {
+  if (crm360WaFirstOpen) { crmOpenWhatsapp(crm360WaFirstOpen); return; }
+  const id = crmSelectedId;
+  if (!id) { crmOpenWhatsapp(null); return; }
+  const data = await apiJson('/api/crm/customers/' + id + '/whatsapp').catch(() => null);
+  const rows = (data && data.tickets) || [];
+  const open = rows.find(t => String(t.status || '').toLowerCase() !== 'closed') || rows[0];
+  if (open) crm360WaFirstOpen = open.id;
+  crmOpenWhatsapp(open ? open.id : null);
+}
+
+function crm360NewTicket() {
+  crm360SetKind('ticket');
+  [120, 350, 800].forEach(ms => setTimeout(() => { const s = el('crm360-ticket-subject'); if (s) s.focus(); }, ms));
+}
+
+async function crm360CreateTicket() {
+  const id = crmSelectedId;
+  if (!id) return;
+  const subject = ((el('crm360-ticket-subject') && el('crm360-ticket-subject').value) || '').trim();
+  if (!subject) { showCrmToast('Give the ticket a subject first', 'danger'); return; }
+  const body = {
+    customer_id: id,
+    subject,
+    category: (el('crm360-ticket-category') && el('crm360-ticket-category').value) || 'General',
+    priority: (el('crm360-ticket-priority') && el('crm360-ticket-priority').value) || 'Medium',
+    description: ((el('crm360-ticket-desc') && el('crm360-ticket-desc').value) || '').trim(),
+  };
+  const data = await apiJson('/api/crm/tickets', { method: 'POST', body: JSON.stringify(body) }).catch(e => ({ __err: e.message || 'Failed' }));
+  if (data && data.__err) { showCrmToast(data.__err, 'danger'); return; }
+  showCrmToast('Ticket created: ' + (data.ticket_number || ''), 'success');
+  if (data.id) openTicketWorkspace(data.id);
+  else renderCrm360(id);
+}
 let crm360Events = [];
 
 function crm360Fmt(ts) {
@@ -3608,6 +3607,7 @@ const CRM360_KIND_META = {
 async function renderCrm360(id) {
   const wrap = el('crm-360-wrap');
   if (!wrap || !id) return;
+  crm360WaFirstOpen = null; // never carry one customer's chat to another
   // Rescue the Log Call card before any rebuild wipes the wrap's content.
   const logCardEl = el('crm-log-card');
   const logHome = el('crm-profile-bottom');
@@ -3653,6 +3653,13 @@ async function renderCrm360(id) {
     + sumRow('call', '📞', 'Calls', st.calls || 0)
     + '<div class="small text-muted mt-2">This panel follows the timeline tabs — pick one above.</div></div></div>';
   const ticketsCard = '<div class="card"><div class="card-body py-2"><div class="fw-semibold mb-1">Open tickets</div>' + tickets + '</div></div>';
+  const ticketCreateCard = '<div class="card"><div class="card-body py-2"><div class="fw-semibold mb-1">＋ New ticket</div>'
+    + '<input class="form-control form-control-sm mb-1" id="crm360-ticket-subject" placeholder="Subject">'
+    + '<div class="d-flex gap-1 mb-1"><select class="form-select form-select-sm" id="crm360-ticket-category"><option>General</option><option>Complaint</option><option>Technical Support</option><option>Sales / Quote</option><option>Billing</option></select>'
+    + '<select class="form-select form-select-sm" id="crm360-ticket-priority" style="width:auto"><option>Low</option><option selected>Medium</option><option>High</option><option>Urgent</option></select></div>'
+    + '<textarea class="form-control form-control-sm mb-1" id="crm360-ticket-desc" rows="2" placeholder="Description (optional)"></textarea>'
+    + '<button type="button" class="btn btn-sm btn-primary" onclick="crm360CreateTicket()">Create ticket</button>'
+    + '<div class="small text-muted mt-1">It opens in the ticket workspace, where you assign it, set a due date and work it.</div></div></div>';
   const dealsCard = '<div class="card"><div class="card-body py-2"><div class="fw-semibold mb-1">Deals</div>' + dealsHtml
     + '<div class="d-flex gap-1 mt-2"><input class="form-control form-control-sm" id="crm360-deal-title" placeholder="New deal title…" style="flex:2"><input type="number" min="0" step="any" class="form-control form-control-sm" id="crm360-deal-value" placeholder="Value" style="max-width:110px"><select class="form-select form-select-sm" id="crm360-deal-stage" style="width:auto"><option>New</option><option>Qualified</option><option>Proposal</option><option>Negotiation</option></select><button type="button" class="btn btn-sm btn-primary" onclick="crm360AddDeal()">Add</button></div>'
     + '</div></div>';
@@ -3665,10 +3672,10 @@ async function renderCrm360(id) {
   const waPhones = (data.phones && data.phones.length) ? data.phones : (c.primary_phone ? [{ phone: c.primary_phone, label: 'Primary' }] : []);
   const waCard = '<div class="card"><div class="card-body py-2"><div class="fw-semibold mb-1">Message on WhatsApp</div>'
     + (waPhones.map(p => '<div class="d-flex justify-content-between align-items-center border-bottom py-1"><span class="small mono">' + escapeHtml(p.phone || '') + '</span><span class="badge bg-light text-dark border">' + escapeHtml(p.label || 'phone') + '</span></div>').join('') || '<div class="small text-muted py-1">No phone on file.</div>')
-    + '<button type="button" class="btn btn-sm btn-success mt-2" onclick="crmOpenWhatsapp(crm360WaFirstOpen)">💬 Open his chat in WhatsApp</button>'
+    + '<button type="button" class="btn btn-sm btn-success mt-2" onclick="crm360OpenWhatsapp()">💬 Open his chat in WhatsApp</button>'
     + '<div class="small text-muted mt-1">His conversations are listed on the left — click one to open it in the module, where sending respects the queue, the guardrails and the 24h window.</div></div></div>';
   let sideHtml = summaryHtml;
-  if (crm360Kind === 'ticket') sideHtml = ticketsCard;
+  if (crm360Kind === 'ticket') sideHtml = '<div class="d-flex flex-column gap-2">' + ticketCreateCard + ticketsCard + '</div>';
   else if (crm360Kind === 'deal') sideHtml = dealsCard;
   else if (crm360Kind === 'task') sideHtml = tasksCard;
   else if (crm360Kind === 'call') sideHtml = '<div id="crm360-log-slot"></div>';
@@ -3699,8 +3706,8 @@ async function renderCrm360(id) {
     + '<div class="d-flex gap-1">'
     + (!c.assigned_agent_id && authMode === 'agent' && crmPerm('customers.claim') !== 'none' ? '<button type="button" class="btn btn-sm btn-primary" onclick="crmPoolClaim(' + c.id + ')">✋ Claim</button>' : '')
     + '<button type="button" class="btn btn-sm btn-success" onclick="crm360Call()">📞 Call</button>'
-    + '<button type="button" class="btn btn-sm btn-outline-success" onclick="crmOpenWhatsapp(crm360WaFirstOpen)">💬 WhatsApp</button>'
-    + '<button type="button" class="btn btn-sm btn-outline-primary" onclick="setCrmSubtab(\'tickets\')">🎫 New Ticket</button>'
+    + '<button type="button" class="btn btn-sm btn-outline-success" onclick="crm360OpenWhatsapp()">💬 WhatsApp</button>'
+    + '<button type="button" class="btn btn-sm btn-outline-primary" onclick="crm360NewTicket()">🎫 New Ticket</button>'
     + '<button type="button" class="btn btn-sm btn-outline-secondary" onclick="crm360OpenTasks()">✔ Tasks</button>'
     + '</div></div></div></div>'
     + '<div class="row g-2 mb-2">'
@@ -3902,7 +3909,6 @@ async function selectCrmCustomer(id) {
   crmToggleEditForm(false);
   renderCrmTimeline(data.interactions || []);
   crmCustomerTickets = data.tickets || [];
-  renderCrmCustomerTickets(crmCustomerTickets);
   renderCrmCustomerList();
   crm360Kind = '';
   renderCrm360(id);
@@ -4043,60 +4049,6 @@ function dueClass(due) {
 function ticketStatusOptions(cur) {
   return ['Open','In Progress','Waiting Customer','Escalated','Closed'].map(s => '<option value="'+s+'"'+(s===cur?' selected':'')+'>'+s+'</option>').join('');
 }
-function renderCrmCustomerTickets(tickets) {
-  crmCustomerTickets = tickets || [];
-  const wrap = el('crm-customer-tickets-list');
-  if (!wrap) return;
-  if (!tickets || !tickets.length) { wrap.innerHTML = '<div class="text-muted small p-2">No tickets for this customer.</div>'; return; }
-  wrap.innerHTML = '<table class="table table-sm align-middle mb-0"><thead><tr><th>Ticket</th><th>Subject</th><th>Priority</th><th>Status</th><th>Assignee</th><th>Due</th><th></th></tr></thead><tbody>' + tickets.map(t => {
-    const due = t.due_at ? crmFmtDate(t.due_at) : '—';
-    return '<tr class="crm-ticket-row '+dueClass(t.due_at)+'">'
-      + '<td class="mono"><a href="#" onclick="event.preventDefault();openTicketWorkspace('+t.id+')">'+escapeHtml(t.ticket_number||('#'+t.id))+'</a></td>'
-      + '<td>'+escapeHtml(t.subject||'')+'</td>'
-      + '<td><span class="badge bg-light text-dark border">'+escapeHtml(t.priority||'')+'</span></td>'
-      + '<td><select class="form-select form-select-sm" style="width:auto" onchange="updateCrmTicketStatus('+t.id+', this.value)">'+ticketStatusOptions(t.status||'Open')+'</select></td>'
-      + '<td>'+escapeHtml(t.assigned_agent_name||'Unassigned')+'</td>'
-      + '<td class="small">'+escapeHtml(due)+'</td>'
-      + '<td><button class="btn btn-sm btn-outline-primary" onclick="openTransferModal('+t.id+')">Transfer</button></td>'
-      + '</tr>';
-  }).join('') + '</tbody></table>';
-}
-
-async function loadCrmTicketDetail(id) {
-  const data = await apiJson('api/crm/tickets/' + id).catch(()=>null);
-  if (!data || !data.ticket) return;
-  if (el('crm-ticket-detail-meta')) el('crm-ticket-detail-meta').textContent = (data.ticket.ticket_number || ('#'+id)) + ' · ' + (data.ticket.subject || '');
-  const logs = data.logs || [];
-  if (el('crm-ticket-detail')) el('crm-ticket-detail').innerHTML = logs.length ? logs.map(l => '<div class="list-group-item crm-log-item"><div class="d-flex justify-content-between"><strong>'+escapeHtml(l.action_type||'')+'</strong><span class="small text-muted mono">'+escapeHtml(crmFmtDate(l.created_at))+'</span></div><div class="small text-muted">'+escapeHtml(l.from_agent_name||'')+' → '+escapeHtml(l.to_agent_name||'')+' · '+escapeHtml(l.old_status||'')+' → '+escapeHtml(l.new_status||'')+'</div><div class="small">'+escapeHtml(l.note||'')+'</div></div>').join('') : '<div class="list-group-item text-muted">No audit logs.</div>';
-}
-
-async function updateCrmTicketStatus(id, status) {
-  await apiJson('api/crm/tickets/' + id, { method:'PATCH', body: JSON.stringify({ status }) }).catch(()=>null);
-  if (crmSelectedId) await selectCrmCustomer(crmSelectedId);
-  if ((location.hash||'').indexOf('crm-tickets') !== -1) loadTicketsQueue();
-}
-
-async function createCrmTicket() {
-  const customerId = parseInt(el('crm-customer-id') && el('crm-customer-id').value, 10);
-  if (!Number.isFinite(customerId) || customerId <= 0) { if (el('crm-ticket-msg')) el('crm-ticket-msg').textContent = 'Select/save a customer first.'; return; }
-  const body = {
-    customer_id: customerId,
-    subject: (el('crm-new-ticket-subject') && el('crm-new-ticket-subject').value || '').trim(),
-    category: (el('crm-new-ticket-category') && el('crm-new-ticket-category').value) || 'General',
-    priority: (el('crm-new-ticket-priority') && el('crm-new-ticket-priority').value) || 'Medium',
-    assigned_agent_id: (el('crm-new-ticket-assignee') && el('crm-new-ticket-assignee').value) || '',
-    due_at: (el('crm-new-ticket-due') && el('crm-new-ticket-due').value) || '',
-    description: (el('crm-new-ticket-desc') && el('crm-new-ticket-desc').value || '').trim(),
-  };
-  if (!body.subject) { if (el('crm-ticket-msg')) el('crm-ticket-msg').textContent = 'Subject required.'; return; }
-  const data = await apiJson('api/crm/tickets', { method:'POST', body: JSON.stringify(body) }).catch(e => ({ __err: e.message || 'Failed' }));
-  if (data && data.__err) { if (el('crm-ticket-msg')) el('crm-ticket-msg').textContent = data.__err; return; }
-  if (el('crm-ticket-msg')) el('crm-ticket-msg').textContent = 'Ticket created: ' + (data.ticket_number || '');
-  ['crm-new-ticket-subject','crm-new-ticket-desc','crm-new-ticket-due'].forEach(id => { if (el(id)) el(id).value = ''; });
-  await selectCrmCustomer(customerId);
-  if ((location.hash||'').indexOf('crm-tickets') !== -1) loadTicketsQueue();
-}
-
 function openTransferModal(ticketId) {
   if (el('crm-transfer-ticket-id')) el('crm-transfer-ticket-id').value = String(ticketId || '');
   if (el('crm-transfer-note')) el('crm-transfer-note').value = '';
@@ -4426,7 +4378,6 @@ async function twTaskDone(id) {
 function twOpen360() {
   if (!crmWs || !crmWs.ticket) return;
   showView('crm');
-  setCrmSubtab('profile');
   selectCrmCustomer(crmWs.ticket.customer_id);
 }
 
@@ -4633,7 +4584,6 @@ async function crmSaveCompanyDetail() {
 }
 function crmOpenCompanyCustomer(id) {
   showView('crm');
-  setCrmSubtab('profile');
   selectCrmCustomer(id);
 }
 
@@ -4692,7 +4642,7 @@ async function crmRunGlobalSearch(q) {
   panel.innerHTML = html || '<div class="p-3 text-muted small">No results for “' + escapeHtml(q) + '”.</div>';
   panel.style.display = '';
 }
-function crmGoCustomer(id) { crmHideGlobalResults(); showView('crm'); setCrmSubtab('profile'); selectCrmCustomer(id); }
+function crmGoCustomer(id) { crmHideGlobalResults(); showView('crm'); selectCrmCustomer(id); }
 function crmGoTicket(id) { crmHideGlobalResults(); openTicketWorkspace(id); }
 function crmGoCompany(id) { crmHideGlobalResults(); showView('crm-companies'); loadCrmCompanyDetail(id); }
 
@@ -6159,10 +6109,9 @@ function handleCrmSlaBreach(msg) {
 }
 
 async function openTicketCustomer(customerId, ticketId) {
+  if (ticketId) { openTicketWorkspace(ticketId); return; }
   showView('crm');
-  setCrmSubtab('tickets');
   if (customerId) await selectCrmCustomer(customerId);
-  if (ticketId) await loadCrmTicketDetail(ticketId);
 }
 
 function handleCrmTicketAssigned(msg) {
@@ -6217,7 +6166,7 @@ function initCrmUiHandlers() {
   if (window.__crmUiInit) return;
   window.__crmUiInit = true;
   if (el('crm-search')) el('crm-search').addEventListener('input', debounceCrmSearch);
-  if (el('crm-new-btn')) el('crm-new-btn').addEventListener('click', function(){ setCrmLogContext((currentAgent&&currentAgent.extension)||'', ''); clearCrmProfile(''); setCrmSubtab('profile'); });
+  if (el('crm-new-btn')) el('crm-new-btn').addEventListener('click', function(){ setCrmLogContext((currentAgent&&currentAgent.extension)||'', ''); clearCrmProfile(''); });
   if (el('crm-copy-phone')) el('crm-copy-phone').addEventListener('click', copyCrmPhone);
   if (el('crm-call-primary')) el('crm-call-primary').addEventListener('click', function(){ crmClickToDial(el('crm-primary-phone') && el('crm-primary-phone').value); });
   if (el('crm-call-secondary')) el('crm-call-secondary').addEventListener('click', function(){ crmClickToDial(el('crm-secondary-phone') && el('crm-secondary-phone').value); });
@@ -6230,7 +6179,6 @@ function initCrmUiHandlers() {
   if (el('crm-owner-mine')) el('crm-owner-mine').addEventListener('click', function(){ setCrmOwnerFilter('mine'); });
   if (el('crm-owner-pool')) el('crm-owner-pool').addEventListener('click', function(){ setCrmOwnerFilter('unassigned'); });
   if (el('crm-category-filter')) el('crm-category-filter').addEventListener('change', function(){ crmCategoryFilter = el('crm-category-filter').value || ''; crmPage = 1; loadCrmCustomers(); });
-  if (el('crm-create-ticket-btn')) el('crm-create-ticket-btn').addEventListener('click', createCrmTicket);
   if (el('crm-transfer-confirm')) el('crm-transfer-confirm').addEventListener('click', confirmCrmTransfer);
   if (el('crm-toast-close')) el('crm-toast-close').addEventListener('click', function(){ if (el('crm-toast')) el('crm-toast').classList.remove('show'); });
   if (el('crm-q-refresh')) el('crm-q-refresh').addEventListener('click', loadTicketsQueue);
