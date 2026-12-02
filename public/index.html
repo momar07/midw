@@ -851,8 +851,8 @@
       <div class="card-body p-0">
         <div class="table-responsive" style="max-height:calc(100vh - 220px);overflow:auto">
           <table class="table table-hover align-middle mb-0">
-            <thead class="table-light"><tr><th>Number</th><th>Customer</th><th>Total</th><th>Status</th><th>Valid until</th><th>Created</th></tr></thead>
-            <tbody id="crm-quo-rows"><tr><td colspan="6" class="text-center text-muted py-4">Loading…</td></tr></tbody>
+            <thead class="table-light"><tr><th>Number</th><th>Customer</th><th>Total</th><th>Status</th><th>Valid until</th><th>Created</th><th></th></tr></thead>
+            <tbody id="crm-quo-rows"><tr><td colspan="7" class="text-center text-muted py-4">Loading…</td></tr></tbody>
           </table>
         </div>
       </div>
@@ -1164,6 +1164,11 @@
   <div class="modal-footer"><button class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary" id="crm-transfer-confirm" type="button">Confirm Transfer</button></div>
 </div></div></div>
 
+<div class="modal fade" id="crm-quo-send-modal" tabindex="-1"><div class="modal-dialog modal-dialog-centered"><div class="modal-content">
+  <div class="modal-header"><h5 class="modal-title">⚠️ WhatsApp message not sent</h5><button type="button" class="btn-close" data-bs-dismiss="modal" onclick="crmQuoSendPopupOk()"></button></div>
+  <div class="modal-body"><p id="crm-quo-send-msg" class="mb-0"></p></div>
+  <div class="modal-footer"><button type="button" class="btn btn-primary" data-bs-dismiss="modal" onclick="crmQuoSendPopupOk()">OK</button></div>
+</div></div></div>
 <div class="modal fade" id="crm-ticket-new-modal" tabindex="-1"><div class="modal-dialog"><div class="modal-content">
   <div class="modal-header"><h5 class="modal-title">New Ticket</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
   <div class="modal-body">
@@ -4300,14 +4305,35 @@ async function loadQuotationsPage() {
   if (q) qs.push('q=' + encodeURIComponent(q));
   const d = await apiJson('/api/crm/quotations' + (qs.length ? '?' + qs.join('&') : '')).catch(() => null);
   const rows = (d && d.quotations) || [];
-  tbody.innerHTML = rows.length ? rows.map(r =>
-    '<tr role="button" onclick="crmOpenQuotationEditor(' + r.id + ')"><td class="mono fw-semibold">' + escapeHtml(r.number || ('#' + r.id)) + (Number(r.revision) > 1 ? ' <span class="badge bg-light text-dark border">Rev.' + r.revision + '</span>' : '') + (r.replied_at ? ' <span class="badge text-bg-success">💬 replied</span>' : '') + '</td>'
+  tbody.innerHTML = rows.length ? rows.map(r => {
+    let menu = '<li><button class="dropdown-item" type="button" onclick="crmOpenQuotationEditor(' + r.id + ')">Open</button></li>'
+      + '<li><button class="dropdown-item" type="button" onclick="crmQuoDocFor(' + r.id + ',\'print\')">🖨 Print</button></li>'
+      + '<li><button class="dropdown-item" type="button" onclick="crmQuoDocFor(' + r.id + ',\'pdf\')">PDF</button></li>';
+    if (r.status === 'draft') menu += '<li><button class="dropdown-item" type="button" onclick="crmQuoListMarkSent(' + r.id + ')">Mark Sent (delivered outside WhatsApp)</button></li>'
+      + '<li><hr class="dropdown-divider"></li><li><button class="dropdown-item text-danger" type="button" onclick="crmQuoListDelete(' + r.id + ')">Delete</button></li>';
+    const actions = '<span class="dropdown" onclick="event.stopPropagation()"><button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown">⋯</button><ul class="dropdown-menu dropdown-menu-end">' + menu + '</ul></span>';
+    return '<tr role="button" onclick="crmOpenQuotationEditor(' + r.id + ')"><td class="mono fw-semibold">' + escapeHtml(r.number || ('#' + r.id)) + (Number(r.revision) > 1 ? ' <span class="badge bg-light text-dark border">Rev.' + r.revision + '</span>' : '') + (r.replied_at ? ' <span class="badge text-bg-success">💬 replied</span>' : '') + '</td>'
     + '<td>' + escapeHtml(r.customer_name || '') + '<div class="small text-muted mono">' + escapeHtml(r.customer_phone || '') + '</div></td>'
     + '<td class="fw-semibold">' + crmMoney(r.total) + '</td>'
     + '<td>' + crmQuoStatusBadge(r.status) + '</td>'
     + '<td>' + escapeHtml(r.valid_until ? String(r.valid_until).slice(0, 10) : '—') + '</td>'
-    + '<td class="small text-muted">' + escapeHtml(r.created_at ? String(r.created_at).slice(0, 16).replace('T', ' ') : '') + '</td></tr>').join('')
-    : '<tr><td colspan="6" class="text-center text-muted py-4">No quotations match.</td></tr>';
+    + '<td class="small text-muted">' + escapeHtml(r.created_at ? String(r.created_at).slice(0, 16).replace('T', ' ') : '') + '</td>'
+    + '<td class="text-end">' + actions + '</td></tr>';
+  }).join('')
+    : '<tr><td colspan="7" class="text-center text-muted py-4">No quotations match.</td></tr>';
+}
+async function crmQuoListMarkSent(id) {
+  const r = await apiJson('/api/crm/quotations/' + id + '/status', { method: 'POST', body: JSON.stringify({ status: 'sent' }) }).catch(e => ({ __err: e.message || 'Failed' }));
+  if (!r || r.__err) { showCrmToast((r && r.__err) || 'Failed', 'danger'); return; }
+  showCrmToast('Quotation marked Sent', 'success');
+  loadQuotationsPage();
+}
+async function crmQuoListDelete(id) {
+  if (!window.confirm('Delete this draft quotation?')) return;
+  const r = await apiJson('/api/crm/quotations/' + id, { method: 'DELETE' }).catch(e => ({ __err: e.message || 'Failed' }));
+  if (!r || r.__err) { showCrmToast((r && r.__err) || 'Failed', 'danger'); return; }
+  showCrmToast('Quotation deleted', 'success');
+  loadQuotationsPage();
 }
 
 function handleCrmQuotationEvent(msg) {
@@ -4460,27 +4486,30 @@ function renderQuoEditor() {
       + '<div id="crm-quo-cust-results" class="list-group position-absolute w-100 shadow" style="z-index:1060;max-height:220px;overflow:auto" hidden></div></div>';
   const dealOptions = '<option value="">No linked deal</option>' + (e.deals || []).map(d =>
     '<option value="' + d.id + '"' + (Number(e.deal_id) === Number(d.id) ? ' selected' : '') + '>' + escapeHtml(d.title || ('Deal #' + d.id)) + ' · ' + escapeHtml(d.stage || '') + '</option>').join('');
+  // His workflow: at create/edit time there are exactly TWO primary
+  // buttons — Save draft, and Send WhatsApp & Save (tracked). Every
+  // other action lives in the ⋯ More menu (or the list row actions).
   let buttons = '<button class="btn btn-sm btn-outline-secondary" type="button" onclick="showView(\'crm-quotations\')">← All quotations</button> ';
   if (isDraft) {
-    buttons += '<button class="btn btn-sm btn-primary" type="button" onclick="crmQuoSave()">Save draft</button> '
-      + '<button class="btn btn-sm btn-success" type="button" onclick="crmQuoSaveAndSend()">Save &amp; mark Sent</button> ';
-    if (e.id) buttons += '<button class="btn btn-sm btn-outline-danger" type="button" onclick="crmQuoDelete()">Delete</button> ';
-  }
-  if (e.id) {
-    buttons += '<button class="btn btn-sm btn-outline-dark" type="button" onclick="crmQuoDoc(\'print\')">🖨 Print</button> '
-      + '<button class="btn btn-sm btn-outline-dark" type="button" onclick="crmQuoDoc(\'pdf\')">PDF</button> ';
-    if (e.status === 'draft' || e.status === 'sent') {
-      buttons += '<button class="btn btn-sm btn-success" type="button" onclick="crmQuoSendWhatsapp(\'document\')">📲 WhatsApp PDF</button> '
-        + '<button class="btn btn-sm btn-outline-success" type="button" onclick="crmQuoSendWhatsapp(\'text\')">💬 WhatsApp text</button> ';
-    }
+    buttons += '<button class="btn btn-sm btn-primary" type="button" onclick="crmQuoSaveDraftExit()">Save draft</button> '
+      + '<button class="btn btn-sm btn-success" type="button" id="crm-quo-send-btn" onclick="crmQuoSendWhatsapp(\'document\')">📲 Send WhatsApp &amp; Save</button> ';
   }
   if (e.status === 'sent') {
     buttons += '<button class="btn btn-sm btn-success" type="button" onclick="crmQuoSetStatus(\'accepted\')">✓ Accepted</button> '
       + '<button class="btn btn-sm btn-outline-danger" type="button" onclick="crmQuoSetStatus(\'rejected\')">✗ Rejected</button> ';
   }
-  if (e.id && e.status !== 'draft') {
-    buttons += '<button class="btn btn-sm btn-outline-primary" type="button" onclick="crmQuoRevise()">Revise (new draft)</button> '
-      + '<button class="btn btn-sm btn-outline-secondary" type="button" onclick="crmQuoDuplicate()">Duplicate</button> ';
+  if (e.id) {
+    let menu = '<li><button class="dropdown-item" type="button" onclick="crmQuoDoc(\'print\')">🖨 Print</button></li>'
+      + '<li><button class="dropdown-item" type="button" onclick="crmQuoDoc(\'pdf\')">PDF</button></li>';
+    if (e.status === 'draft' || e.status === 'sent') {
+      menu += '<li><button class="dropdown-item" type="button" onclick="crmQuoSendWhatsapp(\'text\')">💬 Send as WhatsApp text</button></li>';
+      if (e.status === 'sent') menu += '<li><button class="dropdown-item" type="button" id="crm-quo-send-btn" onclick="crmQuoSendWhatsapp(\'document\')">📲 Re-send WhatsApp PDF</button></li>';
+    }
+    if (e.status === 'draft') menu += '<li><button class="dropdown-item" type="button" onclick="crmQuoMarkSent()">Mark Sent (delivered outside WhatsApp)</button></li>';
+    if (e.status !== 'draft') menu += '<li><button class="dropdown-item" type="button" onclick="crmQuoRevise()">Revise (new draft)</button></li>'
+      + '<li><button class="dropdown-item" type="button" onclick="crmQuoDuplicate()">Duplicate</button></li>';
+    if (isDraft) menu += '<li><hr class="dropdown-divider"></li><li><button class="dropdown-item text-danger" type="button" onclick="crmQuoDelete()">Delete</button></li>';
+    buttons += '<span class="dropdown"><button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown">⋯ More</button><ul class="dropdown-menu dropdown-menu-end">' + menu + '</ul></span>';
   }
 
   wrap.innerHTML =
@@ -4529,9 +4558,25 @@ async function crmQuoSave() {
   await crmOpenQuotationEditor(id);
   return id;
 }
-async function crmQuoSaveAndSend() {
+// Save draft, then leave for the quotations list (his workflow:
+// the list is home; the editor is a place you visit, not stay in).
+async function crmQuoSaveDraftExit() {
   const id = await crmQuoSave();
-  if (id) await crmQuoSetStatus('sent');
+  if (!id) return;
+  crmQuoEdit = null;
+  showView('crm-quotations');
+}
+// Manual mark-sent for quotations delivered outside WhatsApp
+// (printed and handed over, emailed…): saves pending edits first,
+// then runs the normal sent transition (follow-up task included).
+async function crmQuoMarkSent() {
+  const id = await crmQuoSave();
+  if (!id) return;
+  const r = await apiJson('/api/crm/quotations/' + id + '/status', { method: 'POST', body: JSON.stringify({ status: 'sent' }) }).catch(e => ({ __err: e.message || 'Failed' }));
+  if (!r || r.__err) { showCrmToast((r && r.__err) || 'Failed', 'danger'); return; }
+  showCrmToast('Quotation marked Sent', 'success');
+  crmQuoEdit = null;
+  showView('crm-quotations');
 }
 async function crmQuoSetStatus(to) {
   const r = await apiJson('/api/crm/quotations/' + crmQuoEdit.id + '/status', { method: 'POST', body: JSON.stringify({ status: to }) }).catch(e => ({ __err: e.message || 'Failed' }));
@@ -4573,24 +4618,52 @@ function crm360OpenDealBoard() {
   }
 }
 // Sends the quotation through the WhatsApp module (PDF document or
-// text summary). Unsaved edits are saved first; a draft becomes Sent
-// (follow-up task included) when the send is accepted by the queue.
+// text summary) as a TRACKED send (his workflow): unsaved edits are
+// saved first, then the server waits for the actual provider result.
+// Sent → toast + back to the list. Not sent → a popup says so (with
+// the reason); OK on the popup lands on the list, the quotation
+// safely saved (a draft stays a draft — nothing sends behind his
+// back, a stuck queue row is cancelled server-side).
 async function crmQuoSendWhatsapp(mode) {
   if (!crmQuoEdit) return;
-  if (crmQuoEdit.status === 'draft') { const id = await crmQuoSave(); if (!id) return; }
+  const wasDraft = crmQuoEdit.status === 'draft';
+  if (wasDraft) { const id = await crmQuoSave(); if (!id) return; }
   if (!crmQuoEdit.id) return;
-  showCrmToast('Sending on WhatsApp…', 'The quotation is being queued on the WhatsApp line');
+  const btn = el('crm-quo-send-btn');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Sending… waiting for the result'; }
   const data = await apiJson('/api/crm/quotations/' + crmQuoEdit.id + '/send-whatsapp', { method: 'POST', body: JSON.stringify({ mode }) }).catch(e => ({ __err: e.message || 'Failed' }));
+  if (btn) { btn.disabled = false; btn.textContent = '📲 Send WhatsApp & Save'; }
+  const savedNote = wasDraft ? ' The quotation is saved as a draft.' : ' The quotation itself is unchanged.';
   if (!data || data.__err || !data.ok) {
-    showCrmToast('WhatsApp send refused', ((data && (data.message || data.__err)) || 'Unknown error'), 'danger');
+    crmQuoSendPopup('The WhatsApp message did not go out — ' + ((data && (data.message || data.__err)) || 'unknown error') + '.' + savedNote);
     return;
   }
-  showCrmToast('Quotation queued on WhatsApp', 'It delivers through the WhatsApp queue' + (data.ticket_id ? ' · conversation #' + data.ticket_id : ''));
-  await crmOpenQuotationEditor(crmQuoEdit.id);
+  if (data.outcome && data.outcome !== 'sent') {
+    crmQuoSendPopup(data.outcome === 'timeout'
+      ? 'The message stayed in the sending queue too long, so it was cancelled before it went out' + (data.message ? ' (' + data.message + ')' : '') + '.' + savedNote
+      : 'The WhatsApp message did not go out — ' + (data.message || 'the provider refused it') + '.' + savedNote);
+    return;
+  }
+  showCrmToast('Quotation sent on WhatsApp ✓', 'The provider confirmed the send' + (data.ticket_id ? ' · conversation #' + data.ticket_id : ''));
+  crmQuoEdit = null;
+  showView('crm-quotations');
+}
+function crmQuoSendPopup(msg) {
+  const t = el('crm-quo-send-msg');
+  if (t) t.textContent = msg;
+  try { bootstrap.Modal.getOrCreateInstance(document.getElementById('crm-quo-send-modal')).show(); }
+  catch (e) { window.alert(msg); crmQuoSendPopupOk(); }
+}
+function crmQuoSendPopupOk() {
+  crmQuoEdit = null;
+  showView('crm-quotations');
 }
 async function crmQuoDoc(kind) {
   const id = crmQuoEdit && crmQuoEdit.id;
   if (!id) { showCrmToast('Save the quotation first', 'warning'); return; }
+  return crmQuoDocFor(id, kind);
+}
+async function crmQuoDocFor(id, kind) {
   let url = apiUrl('api/crm/quotations/' + id + '/' + kind);
   const headers = {};
   if (issabelSso) url += '?issabel_sso=' + encodeURIComponent(issabelSso);

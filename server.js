@@ -2474,6 +2474,49 @@ app.post('/api/crm/quotations/:id/status', async (req, res) => {
 // marked-sent transition as the manual button (follow-up task
 // included); a refusal by the WhatsApp side (reply-first, closed
 // 24h window, paused channel…) is surfaced to the agent verbatim.
+const quoSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Tracked WhatsApp send (his workflow): poll the WA outbound queue
+// until the provider attempt resolves, so the agent learns whether
+// the message actually went out. Terminal: sent / failed / cancelled.
+// A transient bounce back to 'queued' (attempts > 0 with an error)
+// means it did NOT go out — the row is cancelled so nothing fires
+// later behind the agent's back. At the 45s deadline a still-queued
+// row is cancelled too (a mid-send row gets a short grace window).
+async function quoTrackSend(queueId) {
+    const deadline = Date.now() + 45000;
+    let lastError = '';
+    const readRow = async () => {
+        const s = await waInternalGet('/internal/queue/' + queueId, 4000);
+        return (s && s.ok && s.json) ? s.json : null;
+    };
+    while (Date.now() < deadline) {
+        const row = await readRow();
+        if (row) {
+            if (row.status === 'sent') return { outcome: 'sent' };
+            if (row.status === 'failed' || row.status === 'cancelled') return { outcome: 'failed', message: row.last_error || 'the provider refused the message' };
+            if (row.last_error) lastError = row.last_error;
+            if (row.status === 'queued' && Number(row.attempts || 0) > 0 && row.last_error) {
+                await waInternalPost('/internal/queue/cancel', { queue_id: queueId }, 5000);
+                return { outcome: 'failed', message: row.last_error };
+            }
+        }
+        await quoSleep(2000);
+    }
+    const c = await waInternalPost('/internal/queue/cancel', { queue_id: queueId }, 5000);
+    if (c && c.ok) return { outcome: 'timeout', message: lastError };
+    for (let i = 0; i < 5; i++) {
+        await quoSleep(2000);
+        const row = await readRow();
+        if (row && row.status === 'sent') return { outcome: 'sent' };
+        if (row && (row.status === 'failed' || row.status === 'cancelled')) return { outcome: 'failed', message: row.last_error || lastError };
+        if (row && row.status === 'queued') {
+            await waInternalPost('/internal/queue/cancel', { queue_id: queueId }, 5000);
+            return { outcome: 'timeout', message: row.last_error || lastError };
+        }
+    }
+    return { outcome: 'timeout', message: lastError };
+}
+
 app.post('/api/crm/quotations/:id/send-whatsapp', async (req, res) => {
     try {
         const id = parseInt(req.params.id, 10);
@@ -2507,6 +2550,16 @@ app.post('/api/crm/quotations/:id/send-whatsapp', async (req, res) => {
             return res.status(422).json({ error: 'whatsapp_send_refused', message: String((r && r.error) || 'the WhatsApp service did not answer') });
         }
         const auth = getCrmAuth(req);
+        const queueId = r.json && r.json.queue_id;
+        // Tracked send: only a provider-confirmed 'sent' flips the
+        // quotation to Sent. Anything else leaves it untouched (a
+        // draft stays a draft) and the outcome goes back to the UI,
+        // which shows the agent the not-sent popup from his workflow.
+        const track = queueId ? await quoTrackSend(queueId) : { outcome: 'sent' };
+        if (track.outcome !== 'sent') {
+            await crmdb.timeline({ customer_id: q.customer_id, kind: 'quotation', title: 'WhatsApp send did not go out · ' + q.number, detail: (track.outcome === 'timeout' ? 'Still queued after 45s — cancelled before sending. ' : 'Send failed. ') + (track.message || ''), ref_type: 'quotation', ref_id: id, actor_agent_id: (auth && auth.agent_id) || null });
+            return res.json({ ok: true, outcome: track.outcome, message: track.message || '', quotation: q, ticket_id: r.json && r.json.ticket_id, queue_id: queueId });
+        }
         let after = full.quotation;
         if (q.status === 'draft') {
             const done = await quoApplySent(id, 'whatsapp', auth);
@@ -2517,7 +2570,7 @@ app.post('/api/crm/quotations/:id/send-whatsapp', async (req, res) => {
             await crmdb.pool.execute('UPDATE crm_quotations SET replied_at = NULL WHERE id = ?', [id]);
             await crmdb.timeline({ customer_id: q.customer_id, kind: 'quotation', title: 'Quotation ' + q.number + ' re-sent via WhatsApp', detail: mode, ref_type: 'quotation', ref_id: id, actor_agent_id: (auth && auth.agent_id) || null });
         }
-        res.json({ ok: true, quotation: after, ticket_id: r.json && r.json.ticket_id, queue_id: r.json && r.json.queue_id, provider_type: r.json && r.json.provider_type });
+        res.json({ ok: true, outcome: 'sent', quotation: after, ticket_id: r.json && r.json.ticket_id, queue_id: queueId, provider_type: r.json && r.json.provider_type });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
