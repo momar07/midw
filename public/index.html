@@ -5733,13 +5733,13 @@ async function loadDealsBoard() {
     const sumEl = el('crm-deals-summary');
     if (sumEl) sumEl.innerHTML = stat('Open pipeline', crmMoney(s.open_value)) + stat('Weighted forecast', crmMoney(s.weighted_value)) + stat('Won', crmMoney(s.won_value)) + stat('Deals', s.count || 0) + stat('Lost', s.lost_count || 0);
     const stages = (d.stages || []).filter(st => st.stage !== 'Lost' || lost);
-    board.innerHTML = '<div class="d-flex gap-2 pb-2" style="min-width:' + (stages.length * 240) + 'px">'
+    board.innerHTML = '<div class="d-flex gap-2 pb-2" style="min-width:' + (stages.length * 240) + 'px;height:calc(100vh - 260px);min-height:320px">'
       + stages.map(st =>
-        '<div class="card" style="flex:1;min-width:230px" ondragover="event.preventDefault();this.classList.add(\'border-primary\')" ondragleave="this.classList.remove(\'border-primary\')" ondrop="crmDealDrop(event, \'' + st.stage + '\')">'
+        '<div class="card" style="flex:1;min-width:230px;display:flex;flex-direction:column;min-height:0" ondragover="event.preventDefault();this.classList.add(\'border-primary\')" ondragleave="this.classList.remove(\'border-primary\')" ondrop="crmDealDrop(event, \'' + st.stage + '\')">'
         + '<div class="card-header py-2 d-flex justify-content-between align-items-center"><strong>' + escapeHtml(st.stage) + '</strong><span class="badge bg-light text-dark border">' + st.prob + '%</span></div>'
         + '<div class="px-2 py-1 small text-muted border-bottom">' + crmMoney(st.total) + ' · weighted ' + crmMoney(Math.round(st.weighted)) + ' · ' + st.deals.length + ' deal(s)</div>'
-        + '<div class="card-body p-2" style="min-height:120px">'
-        + (st.deals.map(dl => {
+        + '<div class="card-body p-2" style="overflow-y:auto;min-height:0;flex:1">'
+        + (crmDealVisible(st).map(dl => {
             const late = dl.expected_close && dl.stage !== 'Won' && String(dl.expected_close) < new Date().toISOString().slice(0, 10);
             return '<div class="card mb-2 shadow-sm" draggable="true" ondragstart="crmDealDrag(event, ' + dl.id + ')">'
               + '<div class="card-body p-2">'
@@ -5754,12 +5754,29 @@ async function loadDealsBoard() {
               + '<button class="btn btn-sm btn-outline-secondary py-0" onclick="crmDealDelete(' + dl.id + ')">✕</button>'
               + '</span></div>'
               + '</div></div>';
-          }).join('') || '<div class="text-muted small text-center py-3">Drop deals here</div>')
+          }).join('') || '<div class="text-muted small text-center py-3">Drop deals here</div>') + crmDealMoreHtml(st)
         + '</div></div>').join('')
       + '</div>';
   } catch (e) {
     board.innerHTML = '<div class="text-danger small p-2">' + escapeHtml(e.message || 'load failed') + '</div>';
   }
+}
+// A column renders at most 50 cards until expanded — the Won column
+// otherwise grows down the page forever (every closed deal ever).
+// Column totals in the header always count the full server list.
+function crmDealVisible(st) {
+  const exp = window.__crmDealsAll && window.__crmDealsAll.has(st.stage);
+  return exp ? st.deals : st.deals.slice(0, 50);
+}
+function crmDealMoreHtml(st) {
+  const exp = window.__crmDealsAll && window.__crmDealsAll.has(st.stage);
+  if (exp || st.deals.length <= 50) return '';
+  return '<button class="btn btn-sm btn-outline-secondary w-100 mt-1" onclick="crmDealShowAll(\'' + st.stage + '\')">Show all ' + st.deals.length + ' deals</button>';
+}
+function crmDealShowAll(stage) {
+  window.__crmDealsAll = window.__crmDealsAll || new Set();
+  window.__crmDealsAll.add(stage);
+  loadDealsBoard();
 }
 function crmDealDrag(ev, id) { ev.dataTransfer.setData('text/plain', String(id)); ev.dataTransfer.effectAllowed = 'move'; }
 async function crmDealDrop(ev, stage) {
