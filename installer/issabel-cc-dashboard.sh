@@ -282,11 +282,14 @@ NELO_ICON_CSS=$(cat <<'ICONCSS'
 .sidebar-menu a[href$="menu=omnichannel_settings"]::before{content:"\f085" !important;}
 .sidebar-menu a[href$="menu=omnichannel_queue"]::before{content:"\f27a" !important;}
 .sidebar-menu a[href$="menu=omnichannel_reports"]::before{content:"\f080" !important;}
-.sidebar-menu a[href$="menu=cc_parent"] .fa-caret-right,.sidebar-menu a[href$="menu=crm_parent"] .fa-caret-right,.sidebar-menu a[href$="menu=omnichannel"] .fa-caret-right{display:none !important;}
+.page-container.sidebar-collapsed .sidebar-menu a[href$="menu=cc_parent"] .fa-caret-right,.page-container.sidebar-collapsed .sidebar-menu a[href$="menu=crm_parent"] .fa-caret-right,.page-container.sidebar-collapsed .sidebar-menu a[href$="menu=omnichannel"] .fa-caret-right{display:none !important;}
 .page-container.sidebar-collapsed .sidebar-menu a[href*="menu=cc_"]::before,.page-container.sidebar-collapsed .sidebar-menu a[href*="menu=crm_"]::before,.page-container.sidebar-collapsed .sidebar-menu a[href*="menu=omnichannel"]::before{display:block !important;float:none !important;width:auto !important;margin:0 auto !important;font-size:16px !important;}
 .page-container.sidebar-collapsed .sidebar-menu a{padding-left:0 !important;padding-right:0 !important;text-align:center !important;}
 .page-container.sidebar-collapsed .sidebar-menu a i{display:block !important;float:none !important;margin:0 auto !important;}
 .page-container.sidebar-collapsed .sidebar-menu{overflow:visible !important;}
+.page-container.sidebar-collapsed .sidebar-menu li ul{background:#0d2137 !important;border:1px solid rgba(140,190,230,.28) !important;border-radius:0 10px 10px 0 !important;box-shadow:0 12px 32px rgba(0,0,0,.5) !important;}
+.page-container.sidebar-collapsed .sidebar-menu li ul a{color:#c7d8e6 !important;}
+.page-container.sidebar-collapsed .sidebar-menu li ul a:hover{background:rgba(46,134,193,.28) !important;color:#ffffff !important;}
 /* NELO-ICONS-END */
 ICONCSS
 )
