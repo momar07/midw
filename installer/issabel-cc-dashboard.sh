@@ -129,20 +129,20 @@ EOF
     chmod 644 "$MODULES_DIR/$dir/index.php"
 }
 
-create_module cc_monitor monitor
-create_module cc_agents_mgr agents
-create_module cc_pauses pauses
-create_module cc_reports reports
-create_module cc_crm crm
-create_module cc_report_builder report-builder
-create_module cc_recordings recordings
-create_module cc_tasks crm-my-tasks
-create_module cc_crm_settings crm-settings
-create_module cc_crm_scorecard crm-scorecard
-create_module cc_crm_automation crm-automation
-create_module cc_crm_selftest crm-selftest
-create_module cc_crm_quotations crm-quotations
-create_module cc_crm_products crm-products
+create_module cc_monitor monitor full
+create_module cc_agents_mgr agents full
+create_module cc_pauses pauses full
+create_module cc_reports reports full
+create_module cc_crm crm full
+create_module cc_report_builder report-builder full
+create_module cc_recordings recordings full
+create_module cc_tasks crm-my-tasks full
+create_module cc_crm_settings crm-settings full
+create_module cc_crm_scorecard crm-scorecard full
+create_module cc_crm_automation crm-automation full
+create_module cc_crm_selftest crm-selftest full
+create_module cc_crm_quotations crm-quotations full
+create_module cc_crm_products crm-products full
 
 #-----------------------------------------------------------------------------
 # adopt the owner's own CRM modules (created by hand in Issabel before
@@ -163,9 +163,9 @@ adopt_module() {
     fi
 }
 adopt_module crm_customers crm-customers full
-adopt_module crm_tickets crm-tickets
-adopt_module crm_sales crm-sales
-adopt_module crm_reports crm-reports
+adopt_module crm_tickets crm-tickets full
+adopt_module crm_sales crm-sales full
+adopt_module crm_reports crm-reports full
 
 #-----------------------------------------------------------------------------
 # the loader race of the theme
