@@ -145,7 +145,7 @@
   #crm-360-wrap:not(:empty) { display: flex; flex-direction: column; height: 100%; margin-bottom: 0 !important; }
   .crm360-mainrow { flex: 1 1 auto; min-height: 0; }
   .crm360-tl-card .card-body { display: flex; flex-direction: column; height: 100%; }
-  #crm360-events { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+  #crm360-events { flex: 1 1 auto; min-height: 0; overflow-y: auto; margin-top: .5rem; }
   .crm360-side { display: flex; flex-direction: column; }
   .crm360-side > * { flex: 1 1 auto; min-height: 0; }
   .crm-list { flex: 1 1 0; min-height: 0; overflow:auto; }
@@ -4044,8 +4044,18 @@ function crm360RenderEvents() {
   if (!crm360Events.length) { box.innerHTML = '<div class="text-muted small">No events yet.</div>'; return; }
   box.innerHTML = crm360Events.map(ev => {
     const meta = CRM360_KIND_META[ev.kind] || ['•', ev.kind || ''];
+    const rid = ev.ref_id ? Number(ev.ref_id) : 0;
+    let openFn = null;
+    if (rid && ev.ref_type === 'ticket') openFn = 'openTicketWorkspace(' + rid + ')';
+    else if (rid && ev.ref_type === 'quotation') openFn = 'crmOpenQuotationEditor(' + rid + ')';
+    else if (rid && ev.ref_type === 'deal') openFn = 'crm360OpenDealBoard()';
+    else if (rid && ev.ref_type === 'task') openFn = 'crm360OpenTasks()';
+    else if (ev.kind === 'whatsapp') openFn = 'crm360OpenWhatsapp()';
+    const titleHtml = openFn
+      ? '<a href="#" class="fw-semibold text-decoration-none" onclick="' + openFn + ';return false;">' + escapeHtml(ev.title || '') + '</a>'
+      : '<span class="fw-semibold">' + escapeHtml(ev.title || '') + '</span>';
     return '<div class="d-flex gap-2 border-bottom py-2"><div style="font-size:17px;line-height:1.2">' + meta[0] + '</div>'
-      + '<div class="flex-grow-1"><div class="small"><span class="fw-semibold">' + escapeHtml(ev.title || '') + '</span> '
+      + '<div class="flex-grow-1"><div class="small">' + titleHtml + ' '
       + '<span class="text-muted">· ' + meta[1] + (ev.actor_label ? ' · ' + escapeHtml(ev.actor_label) : '') + '</span></div>'
       + (ev.detail ? '<div class="small text-muted" style="white-space:pre-wrap">' + escapeHtml(ev.detail) + '</div>' : '')
       + '</div><div class="small text-muted text-nowrap">' + crm360Fmt(ev.created_at) + '</div></div>';
