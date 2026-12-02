@@ -4467,9 +4467,7 @@ function renderQuoEditor() {
     buttons += '<button class="btn btn-sm btn-outline-primary" type="button" onclick="crmQuoRevise()">Revise (new draft)</button> '
       + '<button class="btn btn-sm btn-outline-secondary" type="button" onclick="crmQuoDuplicate()">Duplicate</button> ';
   }
-  if (e.status === 'accepted' && e.deal_id) {
-    buttons += '<button class="btn btn-sm btn-warning" type="button" onclick="crmQuoMoveDealWon()">Move linked deal to Won</button> ';
-  }
+
   wrap.innerHTML =
     '<div class="card mb-2"><div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">'
     + '<strong>' + (e.id ? ('Quotation ' + escapeHtml(e.number || '')) : 'New Quotation') + '</strong>' + crmQuoStatusBadge(e.status)
@@ -4545,12 +4543,6 @@ async function crmQuoDelete() {
   showCrmToast('Quotation deleted', 'success');
   crmQuoEdit = null;
   showView('crm-quotations');
-}
-async function crmQuoMoveDealWon() {
-  if (!crmQuoEdit.deal_id) return;
-  const r = await apiJson('/api/crm/deals/' + crmQuoEdit.deal_id, { method: 'PATCH', body: JSON.stringify({ stage: 'Won' }) }).catch(e => ({ __err: e.message || 'Failed' }));
-  if (!r || r.__err) { showCrmToast((r && r.__err) || 'Failed', 'danger'); return; }
-  showCrmToast('Deal moved to Won', 'Find it on the Sales board, in the Won column (owner filter: All owners)', 'success');
 }
 // A deal clicked inside the 360 must actually be visible on the
 // board it opens: force the owner filter to All for that visit, or

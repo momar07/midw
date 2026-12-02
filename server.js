@@ -2285,6 +2285,31 @@ app.post('/api/crm/quotations', async (req, res) => {
         const number = 'QUO-' + (1000 + qid);
         await crmdb.pool.execute('UPDATE crm_quotations SET number = ? WHERE id = ?', [number, qid]);
         await quoSaveItems(qid, items);
+        // Deal linkage (his flow): an explicit pick wins; otherwise a
+        // single open deal is linked automatically, and when the
+        // customer has none, one is created at Proposal carrying the
+        // quotation total — a quotation never floats without a deal.
+        let dealId = parseInt(b.deal_id, 10) || null;
+        if (!dealId) {
+            const [open] = await crmdb.pool.execute(
+                "SELECT id FROM crm_deals WHERE customer_id = ? AND stage NOT IN ('Won','Lost') ORDER BY id DESC", [customerId]);
+            if (open.length === 1) {
+                dealId = open[0].id;
+                await crmdb.pool.execute('UPDATE crm_quotations SET deal_id = ? WHERE id = ?', [dealId, qid]);
+            } else if (open.length === 0) {
+                const [dr] = await crmdb.pool.execute(
+                    'INSERT INTO crm_deals (customer_id, title, value, stage, owner_agent_id, created_by_agent_id) VALUES (?,?,?,?,?,?)',
+                    [customerId, 'Quotation ' + number, t.total, 'Proposal', ownerId, (auth && auth.agent_id) || null]);
+                dealId = dr.insertId;
+                await crmdb.pool.execute('UPDATE crm_quotations SET deal_id = ? WHERE id = ?', [dealId, qid]);
+                await crmdb.timeline({ customer_id: customerId, kind: 'deal', title: 'Deal created · Quotation ' + number, detail: 'Proposal · ' + t.total + ' (auto)', ref_type: 'deal', ref_id: dealId, actor_agent_id: (auth && auth.agent_id) || null });
+                await runCrmRules('deal_created', {
+                    entity_type: 'deal', entity_id: dealId, customer_id: customerId,
+                    deal: { id: dealId, stage: 'Proposal', value: t.total },
+                }, 'deal_created:' + dealId);
+            }
+        }
+        if (dealId) await quoMirrorDealValue({ deal_id: dealId, total: t.total });
         await crmdb.timeline({ customer_id: customerId, kind: 'quotation', title: 'Quotation ' + number + ' created · ' + t.total + ' EGP', detail: items.length + ' item(s)', ref_type: 'quotation', ref_id: qid, actor_agent_id: (auth && auth.agent_id) || null });
         const full = await quoLoad(qid);
         res.status(201).json({ ok: true, id: qid, number, quotation: full.quotation, items: full.items });
@@ -2327,6 +2352,7 @@ app.put('/api/crm/quotations/:id', async (req, res) => {
              b.terms !== undefined ? String(b.terms) : q.terms, id]);
         await quoSaveItems(id, items);
         const after = await quoLoad(id);
+        await quoMirrorDealValue(after.quotation);
         res.json({ ok: true, quotation: after.quotation, items: after.items });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -2359,6 +2385,37 @@ async function quoApplySent(id, via, auth) {
     const after = await quoLoad(id);
     broadcastCrmQuotation(after.quotation, 'sent', 'Quotation ' + q.number + ' sent · ' + (after.quotation.customer_name || ''));
     return { quotation: after.quotation, followup_task_id: taskId };
+}
+
+// While a deal is open, its value mirrors the total of its linked
+// quotation on every save — the pipeline never shows a stale or
+// zero value for a quotation-backed deal.
+async function quoMirrorDealValue(q) {
+    if (!q || !q.deal_id) return;
+    await crmdb.pool.execute("UPDATE crm_deals SET value = ? WHERE id = ? AND stage NOT IN ('Won','Lost')",
+        [Number(q.total) || 0, q.deal_id]).catch(() => {});
+}
+
+// A quotation decision moves its linked deal with it (his flow):
+// accepted → Won at the quotation total, rejected → Lost. The move
+// writes the same timeline event and deal_stage rules as a manual
+// board move; an already-closed deal is left alone.
+async function quoSyncDealOnDecision(q, to, auth) {
+    if (!q || !q.deal_id) return;
+    try {
+        const [rows] = await crmdb.pool.execute('SELECT id, title, stage, value FROM crm_deals WHERE id = ?', [q.deal_id]);
+        if (!rows.length) return;
+        const d = rows[0];
+        if (d.stage === 'Won' || d.stage === 'Lost') return;
+        const target = to === 'accepted' ? 'Won' : 'Lost';
+        const val = Number(q.total) || Number(d.value) || 0;
+        await crmdb.pool.execute('UPDATE crm_deals SET stage = ?, closed_at = NOW(), value = ? WHERE id = ?', [target, val, d.id]);
+        await crmdb.timeline({ customer_id: q.customer_id, kind: 'deal', title: 'Deal moved · ' + d.title, detail: d.stage + ' → ' + target + ' (quotation ' + q.number + ' ' + to + ')', ref_type: 'deal', ref_id: d.id, actor_agent_id: (auth && auth.agent_id) || null });
+        await runCrmRules('deal_stage', {
+            entity_type: 'deal', entity_id: d.id, customer_id: q.customer_id,
+            deal: { id: d.id, stage: target, value: val }, to_stage: target,
+        }, 'stage:' + d.id + ':' + target);
+    } catch (e) { /* the decision itself already succeeded */ }
 }
 
 // An accepted quotation IS the agreed price: when the linked deal
@@ -2401,7 +2458,7 @@ app.post('/api/crm/quotations/:id/status', async (req, res) => {
                 await crmdb.pool.execute("UPDATE crm_tasks SET status = 'Done' WHERE id = ? AND status <> 'Done'", [q.followup_task_id]).catch(() => {});
             }
             await crmdb.timeline({ customer_id: q.customer_id, kind: 'quotation', title: 'Quotation ' + q.number + ' ' + to, detail: '', ref_type: 'quotation', ref_id: id, actor_agent_id: (auth && auth.agent_id) || null });
-            if (to === 'accepted' && q.deal_id) await dealFillValueFromQuotation(q.deal_id);
+            if (q.deal_id) await quoSyncDealOnDecision(q, to, auth);
             const after = await quoLoad(id);
             broadcastCrmQuotation(after.quotation, to, 'Quotation ' + q.number + ' ' + to + ' · ' + (after.quotation.customer_name || ''));
             return res.json({ ok: true, quotation: after.quotation });
@@ -3787,7 +3844,7 @@ app.get('/api/crm/customers/:id/timeline', async (req, res) => {
         const beforeId = parseInt(req.query.before_id, 10);
         const where = ['customer_id = ?'];
         const vals = [id];
-        if (['call', 'whatsapp', 'ticket', 'note', 'task', 'system', 'deal'].indexOf(kind) !== -1) { where.push('kind = ?'); vals.push(kind); }
+        if (['call', 'whatsapp', 'ticket', 'note', 'task', 'system', 'deal', 'quotation'].indexOf(kind) !== -1) { where.push('kind = ?'); vals.push(kind); }
         const countWhere = where.slice();
         const countVals = vals.slice();
         if (Number.isFinite(beforeId)) { where.push('id < ?'); vals.push(beforeId); }

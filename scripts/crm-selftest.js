@@ -610,6 +610,13 @@ async function testSources() {
             && Number(created.json.quotation.tax_amount) === 22.5 && Number(created.json.quotation.total) === 247.5,
             created.json ? JSON.stringify({ s: created.json.quotation.subtotal, d: created.json.quotation.discount_amount, t: created.json.quotation.tax_amount, g: created.json.quotation.total }) : 'none');
         check('number assigned (QUO-…)', !!created.json && /^QUO-\d+$/.test(created.json.number || ''), created.json ? String(created.json.number) : 'none');
+        const autoDealId = created.json && created.json.quotation && created.json.quotation.deal_id;
+        check('quotation auto-created its deal', !!autoDealId, 'deal_id=' + autoDealId);
+        if (autoDealId) {
+            fx.deals.push(autoDealId);
+            const ad = await q1('SELECT stage, value FROM crm_deals WHERE id = ?', [autoDealId]);
+            check('auto deal starts at Proposal with the quotation total', !!ad && ad.stage === 'Proposal' && Number(ad.value) === 247.5, ad ? ad.stage + '/' + ad.value : 'none');
+        }
         const sent = await api('POST', '/api/crm/quotations/' + qid + '/status', { status: 'sent' });
         check('mark sent answers', sent.status === 200 && !!sent.json && sent.json.quotation.status === 'sent', 'HTTP ' + sent.status);
         const ft = await q1('SELECT followup_task_id FROM crm_quotations WHERE id = ?', [qid]);
@@ -630,6 +637,10 @@ async function testSources() {
         check('revise creates a new draft (…-R2)', rev.status === 201 && !!rev.json && !!rev.json.id && rev.json.id !== qid && /-R2$/.test(rev.json.number || ''), 'HTTP ' + rev.status + ' ' + (rev.json ? String(rev.json.number) : ''));
         const acc = await api('POST', '/api/crm/quotations/' + qid + '/status', { status: 'accepted' });
         check('accept answers', acc.status === 200 && !!acc.json && acc.json.quotation.status === 'accepted', 'HTTP ' + acc.status);
+        if (autoDealId) {
+            const ad2 = await q1('SELECT stage FROM crm_deals WHERE id = ?', [autoDealId]);
+            check('accepting the quotation moved its deal to Won', !!ad2 && ad2.stage === 'Won', ad2 ? ad2.stage : 'none');
+        }
         if (ft && ft.followup_task_id) {
             const t = await q1('SELECT status FROM crm_tasks WHERE id = ?', [ft.followup_task_id]);
             check('follow-up task completed on decision', t && t.status === 'Done', t ? t.status : 'none');
@@ -645,11 +656,27 @@ async function testSources() {
             await api('POST', '/api/crm/quotations/' + q2.json.id + '/status', { status: 'accepted' });
             const dv = await q1('SELECT value FROM crm_deals WHERE id = ?', [zdId]);
             check('accepting the quotation fills the zero deal value (300)', !!dv && Number(dv.value) === 300, dv ? String(dv.value) : 'none');
+            const ds = await q1('SELECT stage FROM crm_deals WHERE id = ?', [zdId]);
+            check('accepting also won the linked deal', !!ds && ds.stage === 'Won', ds ? ds.stage : 'none');
         }
         const sw = await api('POST', '/api/crm/quotations/' + qid + '/send-whatsapp', { mode: 'text' });
         check('WhatsApp send refuses a decided quotation (409)', sw.status === 409, 'HTTP ' + sw.status);
         const anon = await apiAnon('POST', '/internal/crm/whatsapp-reply', { phone: '01000000000' });
         check('whatsapp-reply refuses anonymous callers (401)', anon.status === 401 || anon.status === 404, 'HTTP ' + anon.status);
+        const d3 = await api('POST', '/api/crm/deals', { customer_id: custId, title: TAG + ' reject deal', value: 0 });
+        const d3Id = d3.json && (d3.json.id || (d3.json.deal && d3.json.deal.id));
+        if (d3Id) fx.deals.push(d3Id);
+        const q3 = await api('POST', '/api/crm/quotations', { customer_id: custId, deal_id: d3Id, items: [{ description: TAG + ' reject line', qty: 1, unit_price: 80 }] });
+        check('reject-flow quotation created', q3.status === 201 && !!q3.json && !!q3.json.id, 'HTTP ' + q3.status);
+        if (q3.json && q3.json.id) {
+            await api('POST', '/api/crm/quotations/' + q3.json.id + '/status', { status: 'sent' });
+            await api('POST', '/api/crm/quotations/' + q3.json.id + '/status', { status: 'rejected' });
+            const d3row = await q1('SELECT stage FROM crm_deals WHERE id = ?', [d3Id]);
+            check('rejecting the quotation moved its deal to Lost', !!d3row && d3row.stage === 'Lost', d3row ? d3row.stage : 'none');
+        }
+        const tl = await api('GET', '/api/crm/customers/' + custId + '/timeline?kind=quotation&limit=100');
+        check('timeline kind=quotation filter returns only quotations', tl.status === 200 && !!tl.json && (tl.json.events || []).length > 0 && (tl.json.events || []).every(ev => ev.kind === 'quotation'),
+            'HTTP ' + tl.status + ' n=' + (tl.json && tl.json.events ? tl.json.events.length : -1));
     });
 
     // Issabel SSO identity: forged refused, real resolves + exchanges
