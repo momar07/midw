@@ -1891,6 +1891,61 @@ app.post('/internal/notifications/wa', async (req, res) => {
     res.json({ ok: true });
 });
 
+// The WhatsApp module's topbar bell reads the SAME notification store
+// through this bridge (its SPA holds no CRM session). Identity
+// resolution mirrors the dashboard bell: a linked cc_agents row wins;
+// the Issabel 'admin' login (no agent row) reads the admins scope.
+async function bellScopeForIssabelUser(issabelUserId, issabelUsername) {
+    const uid = parseInt(issabelUserId, 10) || 0;
+    if (uid > 0) {
+        try {
+            const [rows] = await db.pool.execute(
+                'SELECT id, COALESCE(agent_name, username) AS display_name, sip_extension, username FROM cc_agents WHERE issabel_user_id = ? AND is_active = 1 LIMIT 1', [uid]);
+            if (rows.length) return { agentId: Number(rows[0].id), identity: { display_name: rows[0].display_name || '', extension: rows[0].sip_extension || '', username: rows[0].username || '' } };
+        } catch (e) { /* fall through to the admins scope */ }
+    }
+    if (String(issabelUsername || '') === 'admin') return { admins: true, identity: { display_name: 'admin', extension: '', username: 'admin' } };
+    return null;
+}
+function bellWhere(scope) {
+    return scope.agentId ? { sql: 'recipient_agent_id = ?', arg: [scope.agentId] } : { sql: 'for_admins = 1', arg: [] };
+}
+app.post('/internal/notifications/for-issabel-user', async (req, res) => {
+    if (!config.adminToken) return res.status(404).json({ error: 'the admin hook is off' });
+    const header = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    if (header !== config.adminToken) return res.status(401).json({ error: 'unauthorized' });
+    const b = req.body || {};
+    const scope = await bellScopeForIssabelUser(b.issabel_user_id, b.issabel_username);
+    if (!scope) return res.json({ ok: true, identity: null, notifications: [], unread: 0 });
+    try {
+        const w = bellWhere(scope);
+        const limit = Math.min(100, Math.max(1, parseInt(b.limit, 10) || 30));
+        const [rows] = await crmdb.pool.execute(
+            'SELECT id, kind, title, body, link_kind, link_id, is_read, created_at FROM crm_notifications WHERE ' + w.sql + ' ORDER BY id DESC LIMIT ' + limit, w.arg);
+        const [cnt] = await crmdb.pool.execute(
+            'SELECT COUNT(*) AS n FROM crm_notifications WHERE ' + w.sql + ' AND is_read = 0', w.arg);
+        res.json({ ok: true, identity: scope.identity || null, notifications: rows, unread: Number((cnt[0] && cnt[0].n) || 0) });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+app.post('/internal/notifications/mark-read', async (req, res) => {
+    if (!config.adminToken) return res.status(404).json({ error: 'the admin hook is off' });
+    const header = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    if (header !== config.adminToken) return res.status(401).json({ error: 'unauthorized' });
+    const b = req.body || {};
+    const scope = await bellScopeForIssabelUser(b.issabel_user_id, b.issabel_username);
+    if (!scope) return res.json({ ok: true });
+    try {
+        const w = bellWhere(scope);
+        if (b.all) {
+            await crmdb.pool.execute('UPDATE crm_notifications SET is_read = 1 WHERE ' + w.sql + ' AND is_read = 0', w.arg);
+        } else {
+            const arg = w.arg.slice(); arg.push(parseInt(b.id, 10) || 0);
+            await crmdb.pool.execute('UPDATE crm_notifications SET is_read = 1 WHERE ' + w.sql + ' AND id = ?', arg);
+        }
+        res.json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 async function crmNotifyLeadAssigned(customerId, agentId, actorAgentId, via) {
     if (!agentId) return;
     if (actorAgentId && Number(actorAgentId) === Number(agentId)) return;
