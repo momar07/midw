@@ -53,7 +53,7 @@ fi
 create_module() {
     local dir=$1
     local hash=$2
-    local full=$3
+    local full=${3:-}
     # Optional 'full' chrome mode (pilot, 2026-12-02): the shell also
     # hides Issabel's own top bar, stretches the dashboard into the
     # freed space, and bridges a logout request from the dashboard
@@ -154,7 +154,7 @@ create_module cc_crm_products crm-products
 adopt_module() {
     local dir=$1
     local hash=$2
-    local full=$3
+    local full=${3:-}
     if [ -d "$MODULES_DIR/$dir" ]; then
         if [ -f "$MODULES_DIR/$dir/index.php" ] && ! grep -q "issabel_sso" "$MODULES_DIR/$dir/index.php"; then
             cp -n "$MODULES_DIR/$dir/index.php" "$MODULES_DIR/$dir/index.php.pre-sso.bak" 2>/dev/null || true
