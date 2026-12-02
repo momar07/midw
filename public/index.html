@@ -639,7 +639,7 @@
             <strong id="crm-profile-title">New Customer Profile</strong>
             <div class="d-flex gap-2 flex-wrap align-items-center">
               <button class="btn btn-sm btn-outline-secondary admin-only" id="crm-simulate-btn">Simulate Call Pop</button>
-              <button class="btn btn-sm btn-outline-secondary" id="crm-edit-toggle" onclick="crmToggleEditForm()">✎ Close editor</button>
+              <button class="btn btn-sm btn-outline-secondary" id="crm-edit-toggle" onclick="crmToggleEditForm(true)">✎ Edit profile</button>
               <button class="btn btn-sm btn-primary" id="crm-save-customer-btn">Save Profile</button>
             </div>
           </div>
@@ -3676,13 +3676,21 @@ function crmMountEditDrawer() {
   const sv = el('crm-save-customer-btn');
   if (foot && sv && sv.parentNode !== foot) foot.appendChild(sv);
 }
+// One explicit state for the editor: the pane button is an opener
+// only (closing lives in the drawer: ✕ / backdrop / after save), so
+// its label is constant and can never disagree with reality. The
+// open state used to be guessed from the wrap's inline display,
+// which desynced from the drawer and left the button reading
+// 'Close editor' while everything was closed.
+let crmEditorOpen = false;
 function crmToggleEditForm(force) {
   const w = el('crm-edit-wrap'); if (!w) return;
   crmMountEditDrawer();
-  const open = typeof force === 'boolean' ? force : (w.style.display === 'none');
+  const open = typeof force === 'boolean' ? force : !crmEditorOpen;
+  crmEditorOpen = open;
   w.style.display = open ? '' : 'none';
   const sv = el('crm-save-customer-btn'); if (sv) sv.style.display = open ? '' : 'none';
-  const tg = el('crm-edit-toggle'); if (tg) tg.textContent = open ? '✎ Close editor' : '✎ Edit profile';
+  const tg = el('crm-edit-toggle'); if (tg) tg.textContent = '✎ Edit profile';
   // Editing-only extras (phones & tags card + custom-field manager) live
   // with the editor: they appear only while Edit profile is open.
   const ex = el('crm-edit-extras');
