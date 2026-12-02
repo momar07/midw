@@ -140,6 +140,8 @@
   @media (max-width: 992px){ #view-crm.active { height: auto; } .crm-layout { grid-template-columns: 1fr; min-height: 0; height: auto; } }
   .crm-left-card { height: 100%; display:flex; flex-direction:column; min-height: 0; }
   .crm-right-col { height: 100%; min-height: 0; gap: 12px !important; }
+  .crm-profile-card { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+  #crm-profile-pane { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
   .crm-list { flex: 1 1 0; min-height: 0; overflow:auto; }
   .crm-item { cursor:pointer; border-left: 3px solid transparent; }
   .crm-item.active { background:#eff6ff; border-left:3px solid #2563eb; }
@@ -636,7 +638,7 @@
       </div>
 
       <div class="d-flex flex-column crm-right-col">
-        <div class="card">
+        <div class="card crm-profile-card">
           <div class="card-header d-flex justify-content-between align-items-center gap-2 flex-wrap">
             <strong id="crm-profile-title">New Customer Profile</strong>
             <div class="d-flex gap-2 flex-wrap align-items-center">
