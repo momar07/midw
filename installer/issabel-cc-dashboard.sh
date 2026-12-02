@@ -291,6 +291,7 @@ NELO_ICON_CSS=$(cat <<'ICONCSS'
 .page-container.sidebar-collapsed .sidebar-menu li ul a{color:#c7d8e6 !important;}
 .page-container.sidebar-collapsed .sidebar-menu li ul a:hover{background:rgba(46,134,193,.28) !important;color:#ffffff !important;}
 .page-container:not(.sidebar-collapsed) .sidebar-menu li li a[href*="menu=cc_"],.page-container:not(.sidebar-collapsed) .sidebar-menu li li a[href*="menu=crm_"],.page-container:not(.sidebar-collapsed) .sidebar-menu li li a[href*="menu=omnichannel"]{margin-left:22px !important;}
+.sidebar-menu li.active > a,.sidebar-menu li.active > a:hover,.sidebar-menu a.active{background:rgba(0,0,0,.25) !important;}
 /* NELO-ICONS-END */
 ICONCSS
 )
