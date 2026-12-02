@@ -114,7 +114,7 @@
   .rec-star.on { color:#f59e0b; }
   .rec-q { display:inline-block; background:#0ea5e9; color:#fff; font-weight:700; font-size:.78rem; border-radius:.4rem; padding:.14rem .55rem; }
   .rec-q.alt { background:#8b5cf6; }
-  .report-scroll { max-height:max(320px, calc(100vh - 210px)); overflow-y:auto; overflow-x:auto; }
+  .report-scroll { max-height:max(320px, calc(100vh - 190px)); overflow-y:auto; overflow-x:auto; }
   .report-scroll thead th { position:sticky; top:0; background:#fff; z-index:2; box-shadow: inset 0 -1px 0 #dee2e6; }
   .report-tabs .nav-link { font-weight:600; }
   .report-tabs .nav-link.active { border-bottom:3px solid #5e3a87; color:#5e3a87; }
@@ -133,8 +133,8 @@
   .crm-badge-vip { background:#fef3c7; color:#92400e; }
   .crm-badge-blacklist { background:#fee2e2; color:#991b1b; }
   .crm-badge-normal { background:#f1f5f9; color:#475569; }
-  #view-crm.active { height: calc(100vh - 115px); min-height: 560px; }
-  .crm-layout { display:grid; grid-template-columns: 32% 1fr; gap:16px; align-items: stretch; min-height: calc(100vh - 115px); height: 100%; }
+  #view-crm.active { height: calc(100vh - 100px); min-height: 560px; }
+  .crm-layout { display:grid; grid-template-columns: 32% 1fr; gap:16px; align-items: stretch; min-height: calc(100vh - 100px); height: 100%; }
   @media (max-width: 992px){ #view-crm.active { height: auto; } .crm-layout { grid-template-columns: 1fr; min-height: 0; height: auto; } }
   .crm-left-card { height: 100%; display:flex; flex-direction:column; min-height: 0; }
   .crm-right-col { height: 100%; min-height: 0; gap: 12px !important; }
@@ -854,7 +854,7 @@
         <div class="small" id="crm-prod-msg"></div>
       </div>
       <div class="card-body p-0">
-        <div class="table-responsive" style="max-height:calc(100vh - 255px);overflow:auto">
+        <div class="table-responsive" style="max-height:calc(100vh - 230px);overflow:auto">
           <table class="table table-hover align-middle mb-0">
             <thead class="table-light"><tr><th>Item</th><th>SKU</th><th>Unit</th><th>Price</th><th>Active</th><th></th></tr></thead>
             <tbody id="crm-prod-rows"><tr><td colspan="6" class="text-center text-muted py-4">Loading…</td></tr></tbody>
@@ -1154,7 +1154,7 @@
         <input class="form-control form-control-sm" id="crm-tasks-new-notes" placeholder="Details / notes (optional)">
       </div>
     </div>
-    <div class="card"><div class="card-body p-0"><div id="crm-mytasks-list" style="max-height:calc(100vh - 200px);min-height:120px;overflow-y:auto"><div class="text-muted small p-3">Loading…</div></div></div></div>
+    <div class="card"><div class="card-body p-0"><div id="crm-mytasks-list" style="max-height:calc(100vh - 185px);min-height:120px;overflow-y:auto"><div class="text-muted small p-3">Loading…</div></div></div></div>
   </div>
 
   <div class="view" id="view-crm-companies">
@@ -1220,7 +1220,7 @@
         <div id="crm-q-sla-editor" class="d-flex flex-wrap gap-3 align-items-end py-2"></div>
       </details>
       <div class="card-body p-0">
-        <div class="table-responsive" style="max-height:calc(100vh - 195px);overflow:auto">
+        <div class="table-responsive" style="max-height:calc(100vh - 215px);overflow:auto">
           <table class="table table-hover align-middle mb-0">
             <thead class="table-light"><tr><th style="width:30px"><input type="checkbox" id="crm-q-check-all"></th><th>Ticket</th><th>Customer</th><th>Subject</th><th>Priority</th><th>Status</th><th>Assignee</th><th>SLA</th><th>Due</th><th>Actions</th></tr></thead>
             <tbody id="crm-q-rows"><tr><td colspan="10" class="text-center text-muted py-4">No tickets</td></tr></tbody>
