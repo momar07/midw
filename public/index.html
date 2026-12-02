@@ -32,7 +32,7 @@
   #status-line { font-size: .9rem; }
   .view { display: none; }
   .view.active { display: block; }
-  #view-report-builder.active { display: flex; flex-direction: column; height: 100%; min-height: 520px; overflow: hidden; padding-bottom: 12px; }
+  #view-report-builder.active { display: flex; flex-direction: column; height: calc(100vh - 103px); min-height: 520px; overflow: hidden; padding-bottom: 12px; }
   .main-wrap { padding-bottom: 1rem; overflow-y: auto; flex: 1 1 auto; min-height: 0; }
   #view-report-builder { overflow: hidden; }
   #rb-sql { min-height: 60px; max-height: none; resize: vertical; flex: 1; }
@@ -135,8 +135,8 @@
   .crm-badge-vip { background:#fef3c7; color:#92400e; }
   .crm-badge-blacklist { background:#fee2e2; color:#991b1b; }
   .crm-badge-normal { background:#f1f5f9; color:#475569; }
-  #view-crm.active { display: flex; flex-direction: column; height: 100%; min-height: 560px; }
-  .crm-layout { display:grid; grid-template-columns: 32% 1fr; gap:16px; align-items: stretch; flex: 1 1 auto; min-height: 0; }
+  #view-crm.active { display: flex; flex-direction: column; height: calc(100vh - 100px); min-height: 560px; }
+  .crm-layout { display:grid; grid-template-columns: 32% 1fr; grid-template-rows: minmax(0, 1fr); gap:16px; align-items: stretch; flex: 1 1 auto; min-height: 0; }
   @media (max-width: 992px){ #view-crm.active { height: auto; } .crm-layout { grid-template-columns: 1fr; min-height: 0; height: auto; } }
   .crm-left-card { height: 100%; display:flex; flex-direction:column; min-height: 0; }
   .crm-right-col { height: 100%; min-height: 0; gap: 12px !important; }
