@@ -802,6 +802,67 @@
     </div>
   </div>
 
+  <div class="view" id="view-crm-products">
+    <div class="card">
+      <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <strong>Product Catalog</strong>
+        <div class="d-flex flex-wrap gap-2 align-items-center">
+          <input type="search" class="form-control form-control-sm" id="crm-prod-search" placeholder="Search items…" style="width:220px" oninput="renderCrmProducts()">
+          <button class="btn btn-sm btn-outline-secondary" type="button" onclick="loadCrmProductsPage()">Refresh</button>
+        </div>
+      </div>
+      <div class="card-body py-2 border-bottom">
+        <div class="row g-2 align-items-end">
+          <input type="hidden" id="crm-prod-id">
+          <div class="col-md-4"><label class="form-label small mb-1">Item name</label><input class="form-control form-control-sm" id="crm-prod-name" placeholder="e.g. IP Phone"></div>
+          <div class="col-md-2"><label class="form-label small mb-1">SKU</label><input class="form-control form-control-sm" id="crm-prod-sku"></div>
+          <div class="col-md-2"><label class="form-label small mb-1">Unit</label><input class="form-control form-control-sm" id="crm-prod-unit" placeholder="piece / month…"></div>
+          <div class="col-md-2"><label class="form-label small mb-1">Price (EGP)</label><input type="number" min="0" step="any" class="form-control form-control-sm" id="crm-prod-price"></div>
+          <div class="col-md-2 d-flex gap-1">
+            <button class="btn btn-sm btn-primary flex-grow-1" type="button" onclick="crmProductSave()">Save item</button>
+            <button class="btn btn-sm btn-outline-secondary" type="button" onclick="crmProductReset()">New</button>
+          </div>
+        </div>
+        <div class="small text-muted mt-1">Items here appear in the quotation editor with their price prefilled — the agent can still change the price per quotation. Deactivating keeps old quotations intact.</div>
+        <div class="small" id="crm-prod-msg"></div>
+      </div>
+      <div class="card-body p-0">
+        <div class="table-responsive" style="max-height:calc(100vh - 300px);overflow:auto">
+          <table class="table table-hover align-middle mb-0">
+            <thead class="table-light"><tr><th>Item</th><th>SKU</th><th>Unit</th><th>Price</th><th>Active</th><th></th></tr></thead>
+            <tbody id="crm-prod-rows"><tr><td colspan="6" class="text-center text-muted py-4">Loading…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="view" id="view-crm-quotations">
+    <div class="card">
+      <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <strong>Quotations</strong>
+        <div class="d-flex flex-wrap gap-2 align-items-center">
+          <select class="form-select form-select-sm" id="crm-quo-status" style="width:auto" onchange="loadQuotationsPage()"><option value="">All statuses</option><option value="draft">Draft</option><option value="sent">Sent</option><option value="accepted">Accepted</option><option value="rejected">Rejected</option><option value="expired">Expired</option></select>
+          <input type="search" class="form-control form-control-sm" id="crm-quo-search" placeholder="Search number / customer / phone" style="width:240px" oninput="loadQuotationsPage()">
+          <button class="btn btn-sm btn-outline-secondary" type="button" onclick="loadQuotationsPage()">Refresh</button>
+          <button class="btn btn-sm btn-primary" type="button" onclick="crmNewQuotation()">＋ New Quotation</button>
+        </div>
+      </div>
+      <div class="card-body p-0">
+        <div class="table-responsive" style="max-height:calc(100vh - 220px);overflow:auto">
+          <table class="table table-hover align-middle mb-0">
+            <thead class="table-light"><tr><th>Number</th><th>Customer</th><th>Total</th><th>Status</th><th>Valid until</th><th>Created</th></tr></thead>
+            <tbody id="crm-quo-rows"><tr><td colspan="6" class="text-center text-muted py-4">Loading…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="view" id="view-crm-quotation-edit">
+    <div id="crm-quo-edit-wrap"></div>
+  </div>
+
   <div class="view" id="view-crm-settings">
     <div class="card mb-2">
       <div class="card-header"><strong>CRM Settings</strong></div>
@@ -861,6 +922,56 @@
         <div class="mt-3 d-flex gap-2 align-items-center">
           <button type="button" class="btn btn-primary" onclick="saveCrmSettings()">Save settings</button>
           <span class="small text-muted" id="crm-set-msg"></span>
+        </div>
+      </div>
+    </div>
+    <div class="card mb-2">
+      <div class="card-header"><strong>Quotations — tax, validity, follow-up and the printed company block</strong></div>
+      <div class="card-body">
+        <div class="row g-3">
+          <div class="col-md-3">
+            <label class="form-label fw-semibold">VAT / tax</label>
+            <div class="d-flex gap-2 align-items-center">
+              <div class="form-check form-switch"><input class="form-check-input" type="checkbox" id="crm-quo-tax-enabled"><label class="form-check-label" for="crm-quo-tax-enabled">Enabled</label></div>
+              <input type="number" class="form-control" id="crm-quo-tax-rate" min="0" max="100" step="any" style="max-width:100px">
+              <span class="text-muted">%</span>
+            </div>
+            <div class="form-text">Default for new quotations; each quotation can override it.</div>
+          </div>
+          <div class="col-md-3">
+            <label class="form-label fw-semibold">Validity (days)</label>
+            <input type="number" class="form-control" id="crm-quo-valid-days" min="1" max="365" style="max-width:130px">
+            <div class="form-text">A sent quotation past this date with no decision becomes Expired.</div>
+          </div>
+          <div class="col-md-3">
+            <label class="form-label fw-semibold">Follow-up after (days)</label>
+            <input type="number" class="form-control" id="crm-quo-followup-days" min="0" max="90" style="max-width:130px">
+            <div class="form-text">When a quotation is marked Sent, its owner gets a follow-up task due in this many days (0 = none).</div>
+          </div>
+          <div class="col-md-3">
+            <label class="form-label fw-semibold">Company name on the document</label>
+            <input type="text" class="form-control" id="crm-quo-company-name">
+          </div>
+          <div class="col-md-4">
+            <label class="form-label fw-semibold">Company address</label>
+            <input type="text" class="form-control" id="crm-quo-company-address">
+          </div>
+          <div class="col-md-4">
+            <label class="form-label fw-semibold">Company phone</label>
+            <input type="text" class="form-control" id="crm-quo-company-phone">
+          </div>
+          <div class="col-md-4">
+            <label class="form-label fw-semibold">Tax ID</label>
+            <input type="text" class="form-control" id="crm-quo-company-tax">
+          </div>
+          <div class="col-12">
+            <label class="form-label fw-semibold">Default terms printed on every quotation</label>
+            <textarea class="form-control" id="crm-quo-terms" rows="2"></textarea>
+          </div>
+        </div>
+        <div class="d-flex gap-2 align-items-center mt-3">
+          <button type="button" class="btn btn-primary" onclick="saveCrmQuoSettings()">Save quotation settings</button>
+          <span class="small text-muted" id="crm-quo-set-msg"></span>
         </div>
       </div>
     </div>
@@ -1284,6 +1395,9 @@ function showView(name) {
     if (name === 'crm-settings') { initCrmSettings(); applyCrmDeepLinkLayout(); }
     if (name === 'crm-scorecard') { initScorecard(); applyCrmDeepLinkLayout(); }
     if (name === 'crm-automation') { initAutomation(); applyCrmDeepLinkLayout(); }
+    if (name === 'crm-products') { loadCrmProductsPage(); applyCrmDeepLinkLayout(); }
+    if (name === 'crm-quotations') { loadQuotationsPage(); applyCrmDeepLinkLayout(); }
+    if (name === 'crm-quotation-edit') { applyCrmDeepLinkLayout(); }
     if (name === 'crm-selftest') { applyCrmDeepLinkLayout(); }
     if (name === 'crm-sales') { initDealsBoard(); }
     if (name === 'crm-sales') { applyCrmDeepLinkLayout(); }
@@ -2767,6 +2881,7 @@ function openSocket() {
       else if (msg.type === 'crm_ticket_assigned') handleCrmTicketAssigned(msg);
       else if (msg.type === 'crm_sla_breach') handleCrmSlaBreach(msg);
       else if (msg.type === 'crm_lead_breach') handleCrmLeadBreach(msg);
+      else if (msg.type === 'crm_quotation') handleCrmQuotationEvent(msg);
       else if (msg.type === 'crm_rule_notify') showCrmToast('Rule · ' + (msg.rule || ''), msg.message || 'Automation fired');
       else if (msg.type === 'crm_call_logged') handleCrmCallLogged(msg);
     };
@@ -3627,7 +3742,8 @@ function crm360Initials(name) {
 }
 const CRM360_KIND_META = {
   call: ['📞', 'Call'], whatsapp: ['💬', 'WhatsApp'], ticket: ['🎫', 'Ticket'],
-  note: ['📝', 'Note'], task: ['✔', 'Task'], system: ['⚙', 'System'], deal: ['💰', 'Deal']
+  note: ['📝', 'Note'], task: ['✔', 'Task'], system: ['⚙', 'System'], deal: ['💰', 'Deal'],
+  quotation: ['🧾', 'Quotation']
 };
 
 async function renderCrm360(id) {
@@ -3688,6 +3804,7 @@ async function renderCrm360(id) {
     + '<div class="small text-muted mt-1">It opens in the ticket workspace, where you assign it, set a due date and work it.</div></div></div>';
   const dealsCard = '<div class="card"><div class="card-body py-2"><div class="fw-semibold mb-1">Deals</div>' + dealsHtml
     + '<div class="d-flex gap-1 mt-2"><input class="form-control form-control-sm" id="crm360-deal-title" placeholder="New deal title…" style="flex:2"><input type="number" min="0" step="any" class="form-control form-control-sm" id="crm360-deal-value" placeholder="Value" style="max-width:110px"><select class="form-select form-select-sm" id="crm360-deal-stage" style="width:auto"><option>New</option><option>Qualified</option><option>Proposal</option><option>Negotiation</option></select><button type="button" class="btn btn-sm btn-primary" onclick="crm360AddDeal()">Add</button></div>'
+    + '<button type="button" class="btn btn-sm btn-outline-primary mt-2" onclick="crmNewQuotation(crmSelectedId)">🧾 New quotation for this customer</button>'
     + '</div></div>';
   const tasksCard = '<div class="card"><div class="card-body py-2"><div class="fw-semibold mb-1">Open tasks</div>' + tasksHtml
     + '<div class="d-flex gap-1 mt-2"><input class="form-control form-control-sm" id="crm360-task-title" placeholder="New task for this customer…"><button type="button" class="btn btn-sm btn-primary" onclick="crm360AddTask()">Add</button></div>'
@@ -3713,7 +3830,7 @@ async function renderCrm360(id) {
   const phones = (data.phones || []).map(p =>
     '<div class="small py-1 border-bottom"><span class="mono">' + escapeHtml(p.phone || '') + '</span> <span class="text-muted">' + escapeHtml(p.label || '') + (p.is_primary ? ' · primary' : '') + '</span></div>').join('')
     || '<div class="small text-muted py-1">No extra numbers.</div>';
-  const chips = [['', 'All'], ['call', 'Calls'], ['whatsapp', 'WhatsApp'], ['ticket', 'Tickets'], ['note', 'Notes'], ['task', 'Tasks'], ['deal', 'Deals']]
+  const chips = [['', 'All'], ['call', 'Calls'], ['whatsapp', 'WhatsApp'], ['ticket', 'Tickets'], ['note', 'Notes'], ['task', 'Tasks'], ['deal', 'Deals'], ['quotation', 'Quotations']]
     .map(([k, label]) => '<button type="button" class="btn btn-sm ' + (crm360Kind === k ? 'btn-primary' : 'btn-outline-secondary') + ' me-1 mb-1" onclick="crm360SetKind(\'' + k + '\')">' + label + '</button>').join('');
   // Rescue AGAIN right before the wipe: a render that started earlier can
   // complete after a later render already moved the card into the slot —
@@ -4075,6 +4192,377 @@ function dueClass(due) {
 function ticketStatusOptions(cur) {
   return ['Open','In Progress','Waiting Customer','Escalated','Closed'].map(s => '<option value="'+s+'"'+(s===cur?' selected':'')+'>'+s+'</option>').join('');
 }
+// ----- Products catalog + Quotations -----
+let crmProductsAll = [];
+let crmProductsActive = [];
+async function loadCrmProductsActive() {
+  const d = await apiJson('/api/crm/products').catch(() => null);
+  crmProductsActive = (d && d.products) || [];
+  return crmProductsActive;
+}
+async function loadCrmProductsPage() {
+  const d = await apiJson('/api/crm/products?all=1').catch(() => null);
+  crmProductsAll = (d && d.products) || [];
+  renderCrmProducts();
+}
+function renderCrmProducts() {
+  const tbody = el('crm-prod-rows');
+  if (!tbody) return;
+  const q = ((el('crm-prod-search') && el('crm-prod-search').value) || '').toLowerCase();
+  const rows = crmProductsAll.filter(p => !q || (p.name || '').toLowerCase().includes(q) || (p.sku || '').toLowerCase().includes(q));
+  tbody.innerHTML = rows.length ? rows.map(p =>
+    '<tr' + (Number(p.is_active) ? '' : ' class="text-muted"') + '><td class="fw-semibold">' + escapeHtml(p.name || '') + '</td>'
+    + '<td class="mono small">' + escapeHtml(p.sku || '') + '</td><td>' + escapeHtml(p.unit || '') + '</td>'
+    + '<td>' + crmMoney(p.price) + '</td>'
+    + '<td><div class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox"' + (Number(p.is_active) ? ' checked' : '') + ' onchange="crmProductToggle(' + p.id + ', this.checked)"></div></td>'
+    + '<td class="text-end"><button class="btn btn-sm btn-outline-secondary" type="button" onclick="crmProductEdit(' + p.id + ')">Edit</button></td></tr>').join('')
+    : '<tr><td colspan="6" class="text-center text-muted py-4">No items yet — add the first one above.</td></tr>';
+}
+function crmProductReset() {
+  ['crm-prod-id', 'crm-prod-name', 'crm-prod-sku', 'crm-prod-unit', 'crm-prod-price'].forEach(id => { if (el(id)) el(id).value = ''; });
+  if (el('crm-prod-msg')) el('crm-prod-msg').textContent = '';
+}
+function crmProductEdit(id) {
+  const p = crmProductsAll.find(x => Number(x.id) === Number(id));
+  if (!p) return;
+  if (el('crm-prod-id')) el('crm-prod-id').value = p.id;
+  if (el('crm-prod-name')) el('crm-prod-name').value = p.name || '';
+  if (el('crm-prod-sku')) el('crm-prod-sku').value = p.sku || '';
+  if (el('crm-prod-unit')) el('crm-prod-unit').value = p.unit || '';
+  if (el('crm-prod-price')) el('crm-prod-price').value = p.price != null ? p.price : '';
+  if (el('crm-prod-name')) el('crm-prod-name').focus();
+}
+async function crmProductSave() {
+  const id = parseInt(el('crm-prod-id') && el('crm-prod-id').value, 10);
+  const body = {
+    name: ((el('crm-prod-name') && el('crm-prod-name').value) || '').trim(),
+    sku: ((el('crm-prod-sku') && el('crm-prod-sku').value) || '').trim(),
+    unit: ((el('crm-prod-unit') && el('crm-prod-unit').value) || '').trim(),
+    price: Number((el('crm-prod-price') && el('crm-prod-price').value) || 0),
+  };
+  if (!body.name) { if (el('crm-prod-msg')) el('crm-prod-msg').textContent = 'Name required.'; return; }
+  const r = await apiJson(id ? '/api/crm/products/' + id : '/api/crm/products', { method: id ? 'PUT' : 'POST', body: JSON.stringify(body) }).catch(e => ({ __err: e.message || 'Failed' }));
+  if (r && r.__err) { if (el('crm-prod-msg')) el('crm-prod-msg').textContent = r.__err; return; }
+  crmProductReset();
+  showCrmToast('Catalog item saved', 'success');
+  loadCrmProductsPage();
+}
+async function crmProductToggle(id, active) {
+  await apiJson('/api/crm/products/' + id, { method: 'PUT', body: JSON.stringify({ is_active: active ? 1 : 0 }) }).catch(() => null);
+  loadCrmProductsPage();
+}
+
+async function saveCrmQuoSettings() {
+  try {
+    await apiJson('/api/crm/settings', { method: 'PUT', body: JSON.stringify({
+      quo_tax_enabled: el('crm-quo-tax-enabled') ? el('crm-quo-tax-enabled').checked : false,
+      quo_tax_rate: Number(el('crm-quo-tax-rate') ? el('crm-quo-tax-rate').value : 14),
+      quo_valid_days: Number(el('crm-quo-valid-days') ? el('crm-quo-valid-days').value : 14),
+      quo_followup_days: Number(el('crm-quo-followup-days') ? el('crm-quo-followup-days').value : 2),
+      quo_company_name: el('crm-quo-company-name') ? el('crm-quo-company-name').value : '',
+      quo_company_address: el('crm-quo-company-address') ? el('crm-quo-company-address').value : '',
+      quo_company_phone: el('crm-quo-company-phone') ? el('crm-quo-company-phone').value : '',
+      quo_company_tax: el('crm-quo-company-tax') ? el('crm-quo-company-tax').value : '',
+      quo_terms: el('crm-quo-terms') ? el('crm-quo-terms').value : '',
+    }) });
+    if (el('crm-quo-set-msg')) el('crm-quo-set-msg').textContent = 'Saved ' + new Date().toLocaleTimeString();
+    showCrmToast('Quotation settings saved', 'success');
+  } catch (e) { showCrmToast(e.message || 'Save failed', 'danger'); }
+}
+
+const CRM_QUO_STATUS = { draft: ['Draft', 'bg-secondary'], sent: ['Sent', 'bg-primary'], accepted: ['Accepted', 'bg-success'], rejected: ['Rejected', 'bg-danger'], expired: ['Expired', 'bg-warning text-dark'] };
+function crmQuoStatusBadge(st) {
+  const m = CRM_QUO_STATUS[st] || [st || '', 'bg-secondary'];
+  return '<span class="badge ' + m[1] + '">' + m[0] + '</span>';
+}
+async function loadQuotationsPage() {
+  const tbody = el('crm-quo-rows');
+  if (!tbody) return;
+  const qs = [];
+  const st = el('crm-quo-status') ? el('crm-quo-status').value : '';
+  const q = ((el('crm-quo-search') && el('crm-quo-search').value) || '').trim();
+  if (st) qs.push('status=' + encodeURIComponent(st));
+  if (q) qs.push('q=' + encodeURIComponent(q));
+  const d = await apiJson('/api/crm/quotations' + (qs.length ? '?' + qs.join('&') : '')).catch(() => null);
+  const rows = (d && d.quotations) || [];
+  tbody.innerHTML = rows.length ? rows.map(r =>
+    '<tr role="button" onclick="crmOpenQuotationEditor(' + r.id + ')"><td class="mono fw-semibold">' + escapeHtml(r.number || ('#' + r.id)) + (Number(r.revision) > 1 ? ' <span class="badge bg-light text-dark border">Rev.' + r.revision + '</span>' : '') + '</td>'
+    + '<td>' + escapeHtml(r.customer_name || '') + '<div class="small text-muted mono">' + escapeHtml(r.customer_phone || '') + '</div></td>'
+    + '<td class="fw-semibold">' + crmMoney(r.total) + '</td>'
+    + '<td>' + crmQuoStatusBadge(r.status) + '</td>'
+    + '<td>' + escapeHtml(r.valid_until ? String(r.valid_until).slice(0, 10) : '—') + '</td>'
+    + '<td class="small text-muted">' + escapeHtml(r.created_at ? String(r.created_at).slice(0, 16).replace('T', ' ') : '') + '</td></tr>').join('')
+    : '<tr><td colspan="6" class="text-center text-muted py-4">No quotations match.</td></tr>';
+}
+
+function handleCrmQuotationEvent(msg) {
+  const q = (msg && msg.quotation) || {};
+  showCrmToast('Quotation ' + (msg.event || ''), (msg.text || q.number || '') + (q.total ? ' · ' + crmMoney(q.total) : ''));
+  if ((location.hash || '').indexOf('crm-quotations') !== -1) loadQuotationsPage();
+}
+
+let crmQuoEdit = null;
+async function crmNewQuotation(customerId, dealId) {
+  const s = await apiJson('/api/crm/settings').catch(() => null);
+  const st = (s && s.settings) || {};
+  crmQuoEdit = {
+    id: null, number: '', status: 'draft', revision: 1,
+    customer_id: customerId || null, customer_name: '', customer_phone: '',
+    deal_id: dealId || null, deals: [],
+    items: [{ product_id: null, description: '', qty: 1, unit_price: 0 }],
+    discount_value: 0, discount_is_percent: 0,
+    tax_enabled: st.quo_tax_enabled ? 1 : 0, tax_rate: st.quo_tax_rate != null ? Number(st.quo_tax_rate) : 14,
+    valid_until: '', notes: '', terms: st.quo_terms || '', currency: 'EGP',
+    sent_at: null, followup_task_id: null,
+  };
+  if (customerId) {
+    const prof = await apiJson('/api/crm/customers/' + customerId + '/profile').catch(() => null);
+    if (prof && prof.customer) {
+      crmQuoEdit.customer_name = prof.customer.full_name || '';
+      crmQuoEdit.customer_phone = prof.customer.primary_phone || '';
+      crmQuoEdit.deals = prof.deals || [];
+    }
+  }
+  await loadCrmProductsActive();
+  showView('crm-quotation-edit');
+  renderQuoEditor();
+}
+async function crmOpenQuotationEditor(id) {
+  const d = await apiJson('/api/crm/quotations/' + id).catch(() => null);
+  if (!d || !d.quotation) { showCrmToast('Quotation not found', 'danger'); return; }
+  const q = d.quotation;
+  crmQuoEdit = Object.assign({}, q, {
+    items: (d.items || []).map(it => ({ product_id: it.product_id || null, description: it.description || '', qty: Number(it.qty) || 0, unit_price: Number(it.unit_price) || 0 })),
+    deals: [],
+  });
+  if (q.customer_id) {
+    const prof = await apiJson('/api/crm/customers/' + q.customer_id + '/profile').catch(() => null);
+    if (prof) crmQuoEdit.deals = prof.deals || [];
+  }
+  await loadCrmProductsActive();
+  showView('crm-quotation-edit');
+  renderQuoEditor();
+}
+let crmQuoCustTimer = null;
+function crmQuoCustSearch() {
+  clearTimeout(crmQuoCustTimer);
+  crmQuoCustTimer = setTimeout(async () => {
+    const q = ((el('crm-quo-cust-q') && el('crm-quo-cust-q').value) || '').trim();
+    const box = el('crm-quo-cust-results');
+    if (!box) return;
+    if (q.length < 2) { box.hidden = true; box.innerHTML = ''; return; }
+    const d = await apiJson('/api/crm/search?q=' + encodeURIComponent(q)).catch(() => null);
+    const rows = (d && d.customers) || [];
+    box.innerHTML = rows.length ? rows.map(c =>
+      '<a href="#" class="list-group-item list-group-item-action py-2" onclick="crmQuoCustPick(' + c.id + ');return false;">'
+      + '<span class="fw-semibold">' + escapeHtml(c.full_name || '') + '</span> <span class="small text-muted mono">' + escapeHtml(c.primary_phone || '') + '</span></a>').join('')
+      : '<div class="list-group-item small text-muted">No customers match.</div>';
+    box.hidden = false;
+  }, 250);
+}
+async function crmQuoCustPick(id) {
+  const prof = await apiJson('/api/crm/customers/' + id + '/profile').catch(() => null);
+  if (!prof || !prof.customer) return;
+  crmQuoEdit.customer_id = id;
+  crmQuoEdit.customer_name = prof.customer.full_name || '';
+  crmQuoEdit.customer_phone = prof.customer.primary_phone || '';
+  crmQuoEdit.deals = prof.deals || [];
+  renderQuoEditor();
+}
+function crmQuoCollect() {
+  const e = crmQuoEdit;
+  if (!e) return;
+  const rows = document.querySelectorAll('#crm-quo-items-body tr');
+  e.items = Array.prototype.map.call(rows, tr => ({
+    product_id: parseInt(tr.querySelector('.quo-prod') && tr.querySelector('.quo-prod').value, 10) || null,
+    description: ((tr.querySelector('.quo-desc') && tr.querySelector('.quo-desc').value) || '').trim(),
+    qty: Number((tr.querySelector('.quo-qty') && tr.querySelector('.quo-qty').value) || 0),
+    unit_price: Number((tr.querySelector('.quo-price') && tr.querySelector('.quo-price').value) || 0),
+  }));
+  if (el('crm-quo-deal')) e.deal_id = parseInt(el('crm-quo-deal').value, 10) || null;
+  if (el('crm-quo-disc')) e.discount_value = Number(el('crm-quo-disc').value) || 0;
+  if (el('crm-quo-disc-type')) e.discount_is_percent = el('crm-quo-disc-type').value === 'pct' ? 1 : 0;
+  if (el('crm-quo-tax-on')) e.tax_enabled = el('crm-quo-tax-on').checked ? 1 : 0;
+  if (el('crm-quo-tax-rate-in')) e.tax_rate = Number(el('crm-quo-tax-rate-in').value) || 0;
+  if (el('crm-quo-valid')) e.valid_until = el('crm-quo-valid').value || '';
+  if (el('crm-quo-notes')) e.notes = el('crm-quo-notes').value;
+  if (el('crm-quo-terms-in')) e.terms = el('crm-quo-terms-in').value;
+}
+function crmQuoTotalsCalc() {
+  const e = crmQuoEdit;
+  const subtotal = (e.items || []).reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.unit_price) || 0), 0);
+  let disc = e.discount_is_percent ? subtotal * (Number(e.discount_value) || 0) / 100 : (Number(e.discount_value) || 0);
+  if (disc > subtotal) disc = subtotal;
+  if (disc < 0) disc = 0;
+  const tax = e.tax_enabled ? (subtotal - disc) * (Number(e.tax_rate) || 0) / 100 : 0;
+  return { subtotal, discount_amount: disc, tax_amount: tax, total: subtotal - disc + tax };
+}
+function crmQuoRecalc() {
+  crmQuoCollect();
+  const t = crmQuoTotalsCalc();
+  document.querySelectorAll('#crm-quo-items-body .quo-lt').forEach((cell, i) => {
+    const it = crmQuoEdit.items[i];
+    cell.textContent = it ? ((Number(it.qty) || 0) * (Number(it.unit_price) || 0)).toFixed(2) : '0.00';
+  });
+  if (el('crm-quo-subtotal')) el('crm-quo-subtotal').textContent = crmMoney(t.subtotal);
+  if (el('crm-quo-disc-amt')) el('crm-quo-disc-amt').textContent = '− ' + crmMoney(t.discount_amount);
+  if (el('crm-quo-tax-amt')) el('crm-quo-tax-amt').textContent = crmMoney(t.tax_amount);
+  if (el('crm-quo-total')) el('crm-quo-total').textContent = crmMoney(t.total);
+}
+function crmQuoPickProduct(i, pid) {
+  crmQuoCollect();
+  const p = crmProductsActive.find(x => Number(x.id) === Number(pid));
+  if (p && crmQuoEdit.items[i]) {
+    crmQuoEdit.items[i].product_id = p.id;
+    crmQuoEdit.items[i].description = p.name || '';
+    crmQuoEdit.items[i].unit_price = Number(p.price) || 0;
+  } else if (crmQuoEdit.items[i]) {
+    crmQuoEdit.items[i].product_id = null;
+  }
+  renderQuoEditor();
+}
+function crmQuoAddLine() { crmQuoCollect(); crmQuoEdit.items.push({ product_id: null, description: '', qty: 1, unit_price: 0 }); renderQuoEditor(); }
+function crmQuoRemoveLine(i) { crmQuoCollect(); crmQuoEdit.items.splice(i, 1); if (!crmQuoEdit.items.length) crmQuoEdit.items.push({ product_id: null, description: '', qty: 1, unit_price: 0 }); renderQuoEditor(); }
+
+function renderQuoEditor() {
+  const wrap = el('crm-quo-edit-wrap');
+  if (!wrap || !crmQuoEdit) return;
+  const e = crmQuoEdit;
+  const isDraft = e.status === 'draft';
+  const ro = isDraft ? '' : ' disabled';
+  const prodOptions = (sel) => '<option value="">— custom item —</option>' + crmProductsActive.map(p => '<option value="' + p.id + '"' + (Number(sel) === Number(p.id) ? ' selected' : '') + '>' + escapeHtml(p.name || '') + ' · ' + (Number(p.price) || 0) + '</option>').join('');
+  const itemRows = e.items.map((it, i) =>
+    '<tr><td style="min-width:180px"><select class="form-select form-select-sm quo-prod" onchange="crmQuoPickProduct(' + i + ', this.value)"' + ro + '>' + prodOptions(it.product_id) + '</select></td>'
+    + '<td><input class="form-control form-control-sm quo-desc" value="' + escapeHtml(it.description || '') + '" placeholder="Description"' + ro + '></td>'
+    + '<td style="width:92px"><input type="number" min="0" step="any" class="form-control form-control-sm quo-qty" value="' + (it.qty != null ? it.qty : 1) + '" oninput="crmQuoRecalc()"' + ro + '></td>'
+    + '<td style="width:132px"><input type="number" min="0" step="any" class="form-control form-control-sm quo-price" value="' + (it.unit_price != null ? it.unit_price : 0) + '" oninput="crmQuoRecalc()"' + ro + '></td>'
+    + '<td class="quo-lt text-end fw-semibold" style="width:120px">0.00</td>'
+    + '<td style="width:44px">' + (isDraft ? '<button class="btn btn-sm btn-outline-danger" type="button" onclick="crmQuoRemoveLine(' + i + ')">✕</button>' : '') + '</td></tr>').join('');
+  const custBlock = e.customer_id
+    ? '<div class="d-flex flex-wrap gap-2 align-items-center"><span class="fw-semibold fs-6">' + escapeHtml(e.customer_name || '') + '</span><span class="small text-muted mono">' + escapeHtml(e.customer_phone || '') + '</span>'
+      + (isDraft ? '<button class="btn btn-sm btn-outline-secondary" type="button" onclick="crmQuoEdit.customer_id=null;crmQuoEdit.deals=[];renderQuoEditor()">Change</button>' : '') + '</div>'
+    : '<div class="position-relative" style="max-width:460px"><input type="text" class="form-control" id="crm-quo-cust-q" placeholder="Search the customer by name or phone…" autocomplete="off" oninput="crmQuoCustSearch()">'
+      + '<div id="crm-quo-cust-results" class="list-group position-absolute w-100 shadow" style="z-index:1060;max-height:220px;overflow:auto" hidden></div></div>';
+  const dealOptions = '<option value="">No linked deal</option>' + (e.deals || []).map(d =>
+    '<option value="' + d.id + '"' + (Number(e.deal_id) === Number(d.id) ? ' selected' : '') + '>' + escapeHtml(d.title || ('Deal #' + d.id)) + ' · ' + escapeHtml(d.stage || '') + '</option>').join('');
+  let buttons = '<button class="btn btn-sm btn-outline-secondary" type="button" onclick="showView(\'crm-quotations\')">← All quotations</button> ';
+  if (isDraft) {
+    buttons += '<button class="btn btn-sm btn-primary" type="button" onclick="crmQuoSave()">Save draft</button> '
+      + '<button class="btn btn-sm btn-success" type="button" onclick="crmQuoSaveAndSend()">Save &amp; mark Sent</button> ';
+    if (e.id) buttons += '<button class="btn btn-sm btn-outline-danger" type="button" onclick="crmQuoDelete()">Delete</button> ';
+  }
+  if (e.id) {
+    buttons += '<button class="btn btn-sm btn-outline-dark" type="button" onclick="crmQuoDoc(\'print\')">🖨 Print</button> '
+      + '<button class="btn btn-sm btn-outline-dark" type="button" onclick="crmQuoDoc(\'pdf\')">PDF</button> ';
+  }
+  if (e.status === 'sent') {
+    buttons += '<button class="btn btn-sm btn-success" type="button" onclick="crmQuoSetStatus(\'accepted\')">✓ Accepted</button> '
+      + '<button class="btn btn-sm btn-outline-danger" type="button" onclick="crmQuoSetStatus(\'rejected\')">✗ Rejected</button> ';
+  }
+  if (e.id && e.status !== 'draft') {
+    buttons += '<button class="btn btn-sm btn-outline-primary" type="button" onclick="crmQuoRevise()">Revise (new draft)</button> '
+      + '<button class="btn btn-sm btn-outline-secondary" type="button" onclick="crmQuoDuplicate()">Duplicate</button> ';
+  }
+  if (e.status === 'accepted' && e.deal_id) {
+    buttons += '<button class="btn btn-sm btn-warning" type="button" onclick="crmQuoMoveDealWon()">Move linked deal to Won</button> ';
+  }
+  wrap.innerHTML =
+    '<div class="card mb-2"><div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">'
+    + '<strong>' + (e.id ? ('Quotation ' + escapeHtml(e.number || '')) : 'New Quotation') + '</strong>' + crmQuoStatusBadge(e.status)
+    + '<span class="d-flex flex-wrap gap-1">' + buttons + '</span></div>'
+    + '<div class="card-body">'
+    + '<div class="row g-3"><div class="col-md-7"><label class="form-label fw-semibold">Customer</label>' + custBlock + '</div>'
+    + '<div class="col-md-3"><label class="form-label fw-semibold">Linked deal</label><select class="form-select" id="crm-quo-deal"' + ro + '>' + dealOptions + '</select></div>'
+    + '<div class="col-md-2"><label class="form-label fw-semibold">Valid until</label><input type="date" class="form-control" id="crm-quo-valid" value="' + escapeHtml(e.valid_until ? String(e.valid_until).slice(0, 10) : '') + '"' + ro + '></div></div>'
+    + (e.sent_at ? '<div class="small text-muted mt-2">Sent ' + escapeHtml(String(e.sent_at).slice(0, 16).replace('T', ' ')) + (e.followup_task_id ? ' · a follow-up task is open for the owner' : '') + '</div>' : '')
+    + '<div class="table-responsive mt-3"><table class="table table-sm align-middle mb-0"><thead class="table-light"><tr><th>Catalog item</th><th>Description</th><th>Qty</th><th>Unit price</th><th class="text-end">Line total</th><th></th></tr></thead>'
+    + '<tbody id="crm-quo-items-body">' + itemRows + '</tbody></table></div>'
+    + (isDraft ? '<button class="btn btn-sm btn-outline-primary mt-2" type="button" onclick="crmQuoAddLine()">＋ Add line</button>' : '')
+    + '<div class="row g-3 mt-2"><div class="col-md-7">'
+    + '<label class="form-label fw-semibold">Notes</label><textarea class="form-control" id="crm-quo-notes" rows="2"' + ro + '>' + escapeHtml(e.notes || '') + '</textarea>'
+    + '<label class="form-label fw-semibold mt-2">Terms (printed)</label><textarea class="form-control" id="crm-quo-terms-in" rows="2"' + ro + '>' + escapeHtml(e.terms || '') + '</textarea>'
+    + '</div><div class="col-md-5"><div class="border rounded p-3">'
+    + '<div class="d-flex justify-content-between mb-2"><span>Subtotal</span><strong id="crm-quo-subtotal">—</strong></div>'
+    + '<div class="d-flex gap-2 align-items-center mb-2"><span class="flex-grow-1">Discount</span>'
+    + '<input type="number" min="0" step="any" class="form-control form-control-sm" id="crm-quo-disc" style="max-width:110px" value="' + (e.discount_value != null ? e.discount_value : 0) + '" oninput="crmQuoRecalc()"' + ro + '>'
+    + '<select class="form-select form-select-sm" id="crm-quo-disc-type" style="width:auto" onchange="crmQuoRecalc()"' + ro + '><option value="fixed"' + (e.discount_is_percent ? '' : ' selected') + '>EGP</option><option value="pct"' + (e.discount_is_percent ? ' selected' : '') + '>%</option></select>'
+    + '<strong id="crm-quo-disc-amt" style="min-width:100px;text-align:right">—</strong></div>'
+    + '<div class="d-flex gap-2 align-items-center mb-2"><span class="flex-grow-1"><input class="form-check-input me-1" type="checkbox" id="crm-quo-tax-on"' + (e.tax_enabled ? ' checked' : '') + ' onchange="crmQuoRecalc()"' + ro + '>VAT</span>'
+    + '<input type="number" min="0" max="100" step="any" class="form-control form-control-sm" id="crm-quo-tax-rate-in" style="max-width:90px" value="' + (e.tax_rate != null ? e.tax_rate : 14) + '" oninput="crmQuoRecalc()"' + ro + '><span>%</span>'
+    + '<strong id="crm-quo-tax-amt" style="min-width:100px;text-align:right">—</strong></div>'
+    + '<div class="d-flex justify-content-between border-top pt-2"><span class="fw-bold">Grand total</span><strong class="fs-5" id="crm-quo-total">—</strong></div>'
+    + '</div></div></div>'
+    + '</div></div>';
+  crmQuoRecalc();
+}
+async function crmQuoSave() {
+  crmQuoCollect();
+  const e = crmQuoEdit;
+  if (!e.customer_id) { showCrmToast('Pick the customer first', 'danger'); return null; }
+  const items = (e.items || []).filter(it => it.description && Number(it.qty) > 0);
+  if (!items.length) { showCrmToast('Add at least one item with a description and quantity', 'danger'); return null; }
+  const body = { customer_id: e.customer_id, deal_id: e.deal_id || null, items, discount_value: e.discount_value, discount_is_percent: e.discount_is_percent, tax_enabled: e.tax_enabled, tax_rate: e.tax_rate, valid_until: e.valid_until || '', notes: e.notes, terms: e.terms };
+  const r = e.id
+    ? await apiJson('/api/crm/quotations/' + e.id, { method: 'PUT', body: JSON.stringify(body) }).catch(err => ({ __err: err.message || 'Failed' }))
+    : await apiJson('/api/crm/quotations', { method: 'POST', body: JSON.stringify(body) }).catch(err => ({ __err: err.message || 'Failed' }));
+  if (!r || r.__err) { showCrmToast((r && r.__err) || 'Save failed', 'danger'); return null; }
+  showCrmToast('Quotation saved', 'success');
+  const id = r.id || e.id;
+  await crmOpenQuotationEditor(id);
+  return id;
+}
+async function crmQuoSaveAndSend() {
+  const id = await crmQuoSave();
+  if (id) await crmQuoSetStatus('sent');
+}
+async function crmQuoSetStatus(to) {
+  const r = await apiJson('/api/crm/quotations/' + crmQuoEdit.id + '/status', { method: 'POST', body: JSON.stringify({ status: to }) }).catch(e => ({ __err: e.message || 'Failed' }));
+  if (!r || r.__err) { showCrmToast((r && r.__err) || 'Failed', 'danger'); return; }
+  showCrmToast('Quotation ' + (crmQuoEdit.number || '') + ' → ' + to, 'success');
+  crmOpenQuotationEditor(crmQuoEdit.id);
+}
+async function crmQuoRevise() {
+  const r = await apiJson('/api/crm/quotations/' + crmQuoEdit.id + '/revise', { method: 'POST', body: JSON.stringify({}) }).catch(e => ({ __err: e.message || 'Failed' }));
+  if (!r || r.__err) { showCrmToast((r && r.__err) || 'Failed', 'danger'); return; }
+  showCrmToast('Revision draft created: ' + (r.number || ''), 'success');
+  crmOpenQuotationEditor(r.id);
+}
+async function crmQuoDuplicate() {
+  const r = await apiJson('/api/crm/quotations/' + crmQuoEdit.id + '/duplicate', { method: 'POST', body: JSON.stringify({}) }).catch(e => ({ __err: e.message || 'Failed' }));
+  if (!r || r.__err) { showCrmToast((r && r.__err) || 'Failed', 'danger'); return; }
+  showCrmToast('Duplicated as ' + (r.number || ''), 'success');
+  crmOpenQuotationEditor(r.id);
+}
+async function crmQuoDelete() {
+  if (!window.confirm('Delete this draft quotation?')) return;
+  const r = await apiJson('/api/crm/quotations/' + crmQuoEdit.id, { method: 'DELETE' }).catch(e => ({ __err: e.message || 'Failed' }));
+  if (!r || r.__err) { showCrmToast((r && r.__err) || 'Failed', 'danger'); return; }
+  showCrmToast('Quotation deleted', 'success');
+  crmQuoEdit = null;
+  showView('crm-quotations');
+}
+async function crmQuoMoveDealWon() {
+  if (!crmQuoEdit.deal_id) return;
+  const r = await apiJson('/api/crm/deals/' + crmQuoEdit.deal_id, { method: 'PATCH', body: JSON.stringify({ stage: 'Won' }) }).catch(e => ({ __err: e.message || 'Failed' }));
+  if (!r || r.__err) { showCrmToast((r && r.__err) || 'Failed', 'danger'); return; }
+  showCrmToast('Deal moved to Won', 'success');
+}
+async function crmQuoDoc(kind) {
+  const id = crmQuoEdit && crmQuoEdit.id;
+  if (!id) { showCrmToast('Save the quotation first', 'warning'); return; }
+  let url = apiUrl('api/crm/quotations/' + id + '/' + kind);
+  const headers = {};
+  if (issabelSso) url += '?issabel_sso=' + encodeURIComponent(issabelSso);
+  else if (token()) headers['Authorization'] = 'Bearer ' + token();
+  const w = window.open('about:blank', '_blank');
+  try {
+    const r = await fetch(url, { headers });
+    if (!r.ok) { let m = 'HTTP ' + r.status; try { const j = await r.json(); if (j && j.error) m = j.error; } catch (e) {} throw new Error(m); }
+    const obj = URL.createObjectURL(await r.blob());
+    if (w) w.location = obj; else window.open(obj, '_blank');
+  } catch (e) { if (w) w.close(); showCrmToast(e.message || 'Document failed', 'danger'); }
+}
+
 // ----- New ticket from the queue page -----
 let crmNtSearchTimer = null;
 function crmOpenNewTicket() {
@@ -5285,6 +5773,8 @@ const CRM_PERM_LABELS = {
   'deals.assign': 'Change a deal owner',
   'tasks.edit': 'Edit a task',
   'companies.edit': 'Edit a company',
+  'quotations.edit': 'Create / edit / send a quotation',
+  'quotations.catalog': 'Manage the product catalog',
 };
 let crmPermMatrix = {};
 async function loadCrmPermissions() {
@@ -5335,6 +5825,15 @@ async function initCrmSettings() {
     if (el('crm-set-pool-count')) el('crm-set-pool-count').textContent = (data && data.pool_count != null) ? (data.pool_count + ' waiting') : '—';
     if (el('crm-disp-enabled')) el('crm-disp-enabled').checked = !!s.dispositions_enabled;
     if (el('crm-disp-required')) el('crm-disp-required').checked = !!s.dispositions_required;
+    if (el('crm-quo-tax-enabled')) el('crm-quo-tax-enabled').checked = !!s.quo_tax_enabled;
+    if (el('crm-quo-tax-rate')) el('crm-quo-tax-rate').value = s.quo_tax_rate != null ? s.quo_tax_rate : 14;
+    if (el('crm-quo-valid-days')) el('crm-quo-valid-days').value = s.quo_valid_days != null ? s.quo_valid_days : 14;
+    if (el('crm-quo-followup-days')) el('crm-quo-followup-days').value = s.quo_followup_days != null ? s.quo_followup_days : 2;
+    if (el('crm-quo-company-name')) el('crm-quo-company-name').value = s.quo_company_name || '';
+    if (el('crm-quo-company-address')) el('crm-quo-company-address').value = s.quo_company_address || '';
+    if (el('crm-quo-company-phone')) el('crm-quo-company-phone').value = s.quo_company_phone || '';
+    if (el('crm-quo-company-tax')) el('crm-quo-company-tax').value = s.quo_company_tax || '';
+    if (el('crm-quo-terms')) el('crm-quo-terms').value = s.quo_terms || '';
     crmDispEnabledChanged();
     loadCrmDispositions();
     loadCrmSources();
@@ -5981,6 +6480,17 @@ async function runFeSelftest() {
       const trig = el('crm-rule-trigger');
       feCheck('rule builder offers all 9 triggers', !!trig && trig.options.length === 9, 'options=' + (trig ? trig.options.length : 'none'));
       crmRuleCancel();
+    });
+    await feStep('quotations + catalog pages render, editor opens', async () => {
+      showView('crm-quotations');
+      await feWaitFor('quotations table', () => !!el('crm-quo-rows'));
+      feCheck('quotations page renders', true);
+      showView('crm-products');
+      await feWaitFor('catalog table', () => !!el('crm-prod-rows'));
+      feCheck('catalog page renders', true);
+      await crmNewQuotation(fx.customerId);
+      await feWaitFor('quotation editor', () => !!el('crm-quo-items-body'));
+      feCheck('quotation editor opens for the fixture customer', !!(crmQuoEdit && Number(crmQuoEdit.customer_id) === Number(fx.customerId)));
     });
     await feStep('global search finds the fixture customer', async () => {
       showView('crm');

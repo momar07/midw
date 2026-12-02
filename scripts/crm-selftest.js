@@ -163,6 +163,7 @@ const fx = {
     rules: [], segments: [], tags: [], fieldDefs: [], interactions: [],
     dispositions: [],
     sources: [],
+    products: [],
 };
 let A1 = null; // first active agent
 let A2 = null; // second active agent (may be null)
@@ -587,6 +588,45 @@ async function testSources() {
     await api('PUT', '/api/crm/permissions', { matrix: { 'tickets.bulk': { agent: origBulk } } });
     const claim = await api('POST', '/api/crm/customers/' + ec + '/claim', {});
     check('claim refuses a session without an agent identity', claim.status === 400, 'HTTP ' + claim.status);
+    await step('quotations: catalog + totals + follow-up flow', async () => {
+        await setSettings({ quo_followup_days: 2 });
+        const custId = await makeCustomer(7);
+        const prod = await api('POST', '/api/crm/products', { name: TAG + ' widget', sku: 'ST-1', unit: 'piece', price: 100 });
+        check('catalog item created', prod.status === 201 && !!prod.json && !!prod.json.id, 'HTTP ' + prod.status);
+        if (prod.json && prod.json.id) fx.products.push(prod.json.id);
+        const created = await api('POST', '/api/crm/quotations', {
+            customer_id: custId,
+            items: [
+                { product_id: prod.json && prod.json.id, description: TAG + ' widget', qty: 2, unit_price: 100 },
+                { description: TAG + ' manual line', qty: 1, unit_price: 50 },
+            ],
+            discount_value: 10, discount_is_percent: 1,
+            tax_enabled: 1, tax_rate: 10,
+        });
+        check('quotation created', created.status === 201 && !!created.json && !!created.json.id, 'HTTP ' + created.status + ' ' + created.text.slice(0, 120));
+        const qid = created.json && created.json.id;
+        check('totals: subtotal 250, discount 25, tax 22.5, total 247.5',
+            !!created.json && Number(created.json.quotation.subtotal) === 250 && Number(created.json.quotation.discount_amount) === 25
+            && Number(created.json.quotation.tax_amount) === 22.5 && Number(created.json.quotation.total) === 247.5,
+            created.json ? JSON.stringify({ s: created.json.quotation.subtotal, d: created.json.quotation.discount_amount, t: created.json.quotation.tax_amount, g: created.json.quotation.total }) : 'none');
+        check('number assigned (QUO-…)', !!created.json && /^QUO-\d+$/.test(created.json.number || ''), created.json ? String(created.json.number) : 'none');
+        const sent = await api('POST', '/api/crm/quotations/' + qid + '/status', { status: 'sent' });
+        check('mark sent answers', sent.status === 200 && !!sent.json && sent.json.quotation.status === 'sent', 'HTTP ' + sent.status);
+        const ft = await q1('SELECT followup_task_id FROM crm_quotations WHERE id = ?', [qid]);
+        check('follow-up task opened on send', !!(ft && ft.followup_task_id), ft ? String(ft.followup_task_id) : 'none');
+        if (ft && ft.followup_task_id) fx.tasks.push(ft.followup_task_id);
+        const editSent = await api('PUT', '/api/crm/quotations/' + qid, { items: [{ description: 'x', qty: 1, unit_price: 1 }] });
+        check('a sent quotation refuses direct edit (409)', editSent.status === 409, 'HTTP ' + editSent.status);
+        const rev = await api('POST', '/api/crm/quotations/' + qid + '/revise', {});
+        check('revise creates a new draft (…-R2)', rev.status === 201 && !!rev.json && !!rev.json.id && rev.json.id !== qid && /-R2$/.test(rev.json.number || ''), 'HTTP ' + rev.status + ' ' + (rev.json ? String(rev.json.number) : ''));
+        const acc = await api('POST', '/api/crm/quotations/' + qid + '/status', { status: 'accepted' });
+        check('accept answers', acc.status === 200 && !!acc.json && acc.json.quotation.status === 'accepted', 'HTTP ' + acc.status);
+        if (ft && ft.followup_task_id) {
+            const t = await q1('SELECT status FROM crm_tasks WHERE id = ?', [ft.followup_task_id]);
+            check('follow-up task completed on decision', t && t.status === 'Done', t ? t.status : 'none');
+        }
+    });
+
     // Issabel SSO identity: forged refused, real resolves + exchanges
     // exactly once, replay refused, unlinked user locked OUT (never
     // admin — the fail-closed rule).
@@ -745,8 +785,13 @@ async function cleanup() {
         for (const id of fx.sources) {
             await q('DELETE FROM crm_sources WHERE id = ?', [id]);
         }
+        for (const id of fx.products) {
+            await q('DELETE FROM crm_products WHERE id = ?', [id]);
+        }
         if (fx.customers.length) {
             const inList = fx.customers.map(() => '?').join(',');
+            await q('DELETE FROM crm_quotation_items WHERE quotation_id IN (SELECT id FROM crm_quotations WHERE customer_id IN (' + inList + '))', fx.customers);
+            await q('DELETE FROM crm_quotations WHERE customer_id IN (' + inList + ')', fx.customers);
             await q('DELETE FROM crm_ticket_comments WHERE ticket_id IN (SELECT id FROM crm_tickets WHERE customer_id IN (' + inList + '))', fx.customers);
             await q('DELETE FROM crm_ticket_logs WHERE ticket_id IN (SELECT id FROM crm_tickets WHERE customer_id IN (' + inList + '))', fx.customers);
             await q('DELETE FROM crm_tasks WHERE customer_id IN (' + inList + ')', fx.customers);

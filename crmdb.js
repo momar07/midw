@@ -102,6 +102,59 @@ const TABLES = [
     + 'is_active TINYINT(1) DEFAULT 1, '
     + 'sort_order INT DEFAULT 0'
     + ')',
+    'CREATE TABLE IF NOT EXISTS crm_products ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'name VARCHAR(160) NOT NULL, '
+    + 'sku VARCHAR(60) DEFAULT \'\', '
+    + 'unit VARCHAR(30) DEFAULT \'\', '
+    + 'price DECIMAL(14,2) DEFAULT 0, '
+    + 'is_active TINYINT(1) DEFAULT 1, '
+    + 'sort_order INT DEFAULT 0, '
+    + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP, '
+    + 'updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP'
+    + ')',
+    'CREATE TABLE IF NOT EXISTS crm_quotations ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'number VARCHAR(20) UNIQUE, '
+    + 'customer_id INT NOT NULL, '
+    + 'deal_id INT NULL, '
+    + 'created_by_agent_id INT NULL, '
+    + 'owner_agent_id INT NULL, '
+    + 'status VARCHAR(12) DEFAULT \'draft\', '
+    + 'revision INT DEFAULT 1, '
+    + 'parent_id INT NULL, '
+    + 'currency VARCHAR(8) DEFAULT \'EGP\', '
+    + 'subtotal DECIMAL(14,2) DEFAULT 0, '
+    + 'discount_value DECIMAL(14,2) DEFAULT 0, '
+    + 'discount_is_percent TINYINT(1) DEFAULT 0, '
+    + 'discount_amount DECIMAL(14,2) DEFAULT 0, '
+    + 'tax_enabled TINYINT(1) DEFAULT 0, '
+    + 'tax_rate DECIMAL(5,2) DEFAULT 0, '
+    + 'tax_amount DECIMAL(14,2) DEFAULT 0, '
+    + 'total DECIMAL(14,2) DEFAULT 0, '
+    + 'valid_until DATE NULL, '
+    + 'notes TEXT NULL, '
+    + 'terms TEXT NULL, '
+    + 'sent_at DATETIME NULL, '
+    + 'sent_via VARCHAR(20) DEFAULT \'\', '
+    + 'decided_at DATETIME NULL, '
+    + 'followup_task_id INT NULL, '
+    + 'expired_notified TINYINT(1) DEFAULT 0, '
+    + 'created_at DATETIME DEFAULT CURRENT_TIMESTAMP, '
+    + 'updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, '
+    + 'INDEX idx_customer (customer_id), INDEX idx_status (status), INDEX idx_owner (owner_agent_id)'
+    + ')',
+    'CREATE TABLE IF NOT EXISTS crm_quotation_items ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'quotation_id INT NOT NULL, '
+    + 'product_id INT NULL, '
+    + 'description VARCHAR(300) NOT NULL, '
+    + 'qty DECIMAL(12,2) DEFAULT 1, '
+    + 'unit_price DECIMAL(14,2) DEFAULT 0, '
+    + 'line_total DECIMAL(14,2) DEFAULT 0, '
+    + 'sort_order INT DEFAULT 0, '
+    + 'INDEX idx_quotation (quotation_id)'
+    + ')',
     'CREATE TABLE IF NOT EXISTS crm_permissions ('
     + 'capability VARCHAR(64) NOT NULL, '
     + 'audience VARCHAR(16) NOT NULL, '
@@ -574,6 +627,17 @@ const SETTINGS_DEFAULTS = {
     // choices themselves live in crm_dispositions (per-company data).
     dispositions_enabled: 1,
     dispositions_required: 0,
+    // Quotations: tax, validity and follow-up defaults plus the
+    // company block printed on the document — all Settings options.
+    quo_tax_enabled: 0,
+    quo_tax_rate: 14,
+    quo_valid_days: 14,
+    quo_followup_days: 2,
+    quo_company_name: 'Nelo',
+    quo_company_address: '',
+    quo_company_phone: '',
+    quo_company_tax: '',
+    quo_terms: '',
     // KPI scorecard family weights (his approved defaults, Settings-editable)
     kpi_w_results: 30,
     kpi_w_activity: 20,
@@ -630,6 +694,8 @@ const PERMISSION_DEFAULTS = {
     'deals.assign': { agent: 'none', supervisor: 'any' },
     'tasks.edit': { agent: 'own', supervisor: 'any' },
     'companies.edit': { agent: 'none', supervisor: 'any' },
+    'quotations.edit': { agent: 'own', supervisor: 'any' },
+    'quotations.catalog': { agent: 'none', supervisor: 'any' },
 };
 let permCache = null;
 let permCacheAt = 0;

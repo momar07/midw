@@ -2093,6 +2093,27 @@ app.put('/api/crm/settings', async (req, res) => {
         if (b.dispositions_required !== undefined) {
             await crmdb.setSetting('dispositions_required', b.dispositions_required ? 1 : 0);
         }
+        if (b.quo_tax_enabled !== undefined) {
+            await crmdb.setSetting('quo_tax_enabled', b.quo_tax_enabled ? 1 : 0);
+        }
+        if (b.quo_tax_rate !== undefined) {
+            const v = Number(b.quo_tax_rate);
+            if (!Number.isFinite(v) || v < 0 || v > 100) return res.status(400).json({ error: 'tax rate out of range' });
+            await crmdb.setSetting('quo_tax_rate', v);
+        }
+        if (b.quo_valid_days !== undefined) {
+            const v = parseInt(b.quo_valid_days, 10);
+            if (!Number.isFinite(v) || v < 1 || v > 365) return res.status(400).json({ error: 'valid days out of range' });
+            await crmdb.setSetting('quo_valid_days', v);
+        }
+        if (b.quo_followup_days !== undefined) {
+            const v = parseInt(b.quo_followup_days, 10);
+            if (!Number.isFinite(v) || v < 0 || v > 90) return res.status(400).json({ error: 'follow-up days out of range' });
+            await crmdb.setSetting('quo_followup_days', v);
+        }
+        for (const k of ['quo_company_name', 'quo_company_address', 'quo_company_phone', 'quo_company_tax', 'quo_terms']) {
+            if (b[k] !== undefined) await crmdb.setSetting(k, String(b[k]).slice(0, k === 'quo_terms' ? 2000 : 300));
+        }
         for (const k of ['kpi_w_results', 'kpi_w_activity', 'kpi_w_pipeline', 'kpi_w_speed', 'kpi_w_quality']) {
             if (b[k] !== undefined) {
                 const v = parseInt(b[k], 10);
@@ -2101,6 +2122,555 @@ app.put('/api/crm/settings', async (req, res) => {
             }
         }
         res.json({ ok: true, settings: await crmdb.getSettings() });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ---------------------------------------------------------------------
+// Products catalog + Quotations. The catalog is its own page (items
+// with optional prices); a quotation line either picks a catalog item
+// (price prefilled, still editable — his rule) or is fully manual.
+// Documents are bilingual (Arabic + English). Tax, validity and the
+// follow-up delay are CRM Settings options. Record permissions ride
+// the matrix (quotations.edit / quotations.catalog); every state
+// change lands on the customer timeline and notifies the owner, the
+// creator and admins over the dashboard socket.
+// ---------------------------------------------------------------------
+function quoTotals(items, discountValue, discountIsPercent, taxEnabled, taxRate) {
+    const r2 = (n) => Math.round(n * 100) / 100;
+    const subtotal = items.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.unit_price) || 0), 0);
+    let discountAmount = discountIsPercent ? subtotal * (Number(discountValue) || 0) / 100 : (Number(discountValue) || 0);
+    if (discountAmount > subtotal) discountAmount = subtotal;
+    if (discountAmount < 0) discountAmount = 0;
+    const taxable = subtotal - discountAmount;
+    const taxAmount = taxEnabled ? taxable * (Number(taxRate) || 0) / 100 : 0;
+    return { subtotal: r2(subtotal), discount_amount: r2(discountAmount), tax_amount: r2(taxAmount), total: r2(taxable + taxAmount) };
+}
+
+function quoNormalizeItems(b) {
+    return (Array.isArray(b && b.items) ? b.items : []).map((it, i) => ({
+        product_id: parseInt(it.product_id, 10) || null,
+        description: String(it.description || '').trim().slice(0, 300),
+        qty: Number(it.qty) || 0,
+        unit_price: Number(it.unit_price) || 0,
+        sort_order: i,
+    })).filter(it => it.description && it.qty > 0);
+}
+
+async function quoLoad(id) {
+    const [qrows] = await crmdb.pool.execute(
+        'SELECT q.*, c.full_name AS customer_name, c.primary_phone AS customer_phone, c.email AS customer_email, '
+        + 'co.name AS company_name, d.title AS deal_title '
+        + 'FROM crm_quotations q JOIN crm_customers c ON c.id = q.customer_id '
+        + 'LEFT JOIN crm_companies co ON co.id = c.company_id '
+        + 'LEFT JOIN crm_deals d ON d.id = q.deal_id WHERE q.id = ? LIMIT 1', [id]);
+    if (!qrows.length) return null;
+    const [items] = await crmdb.pool.execute(
+        'SELECT * FROM crm_quotation_items WHERE quotation_id = ? ORDER BY sort_order, id', [id]);
+    return { quotation: qrows[0], items };
+}
+
+async function quoSaveItems(qid, items) {
+    await crmdb.pool.execute('DELETE FROM crm_quotation_items WHERE quotation_id = ?', [qid]);
+    for (const it of items) {
+        await crmdb.pool.execute(
+            'INSERT INTO crm_quotation_items (quotation_id, product_id, description, qty, unit_price, line_total, sort_order) VALUES (?,?,?,?,?,?,?)',
+            [qid, it.product_id, it.description, it.qty, it.unit_price, Math.round(it.qty * it.unit_price * 100) / 100, it.sort_order]);
+    }
+}
+
+function broadcastCrmQuotation(quo, event, text) {
+    if (!adminSessions || !adminSessions.size) return;
+    const msg = JSON.stringify({
+        type: 'crm_quotation', event,
+        quotation: { id: quo.id, number: quo.number, customer_id: quo.customer_id, customer_name: quo.customer_name || '', status: quo.status, total: quo.total, owner_agent_id: quo.owner_agent_id },
+        text: text || '', time: now(),
+    });
+    for (const entry of adminSessions) {
+        if (!entry.ws || entry.ws.readyState !== 1) continue;
+        const isAdmin = entry.isAdmin || entry.role === 'admin';
+        const isOwner = quo.owner_agent_id && entry.agent_id && Number(entry.agent_id) === Number(quo.owner_agent_id);
+        const isCreator = quo.created_by_agent_id && entry.agent_id && Number(entry.agent_id) === Number(quo.created_by_agent_id);
+        if (isAdmin || isOwner || isCreator) { try { entry.ws.send(msg); } catch (e) {} }
+    }
+}
+
+app.get('/api/crm/products', async (req, res) => {
+    try {
+        const all = String(req.query.all || '') === '1';
+        const [rows] = await crmdb.pool.execute(
+            'SELECT * FROM crm_products' + (all ? '' : ' WHERE is_active = 1') + ' ORDER BY sort_order, name');
+        res.json({ ok: true, products: rows });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/crm/products', async (req, res) => {
+    try {
+        if (!(await crmCan(req, 'quotations.catalog', null))) return res.status(403).json({ error: 'the catalog is supervisor-only' });
+        const b = req.body || {};
+        const name = String(b.name || '').trim();
+        if (!name) return res.status(400).json({ error: 'name required' });
+        const [r] = await crmdb.pool.execute(
+            'INSERT INTO crm_products (name, sku, unit, price, sort_order) VALUES (?,?,?,?,?)',
+            [name, String(b.sku || '').trim(), String(b.unit || '').trim(), Number(b.price) || 0, parseInt(b.sort_order, 10) || 0]);
+        res.status(201).json({ ok: true, id: r.insertId });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.put('/api/crm/products/:id', async (req, res) => {
+    try {
+        if (!(await crmCan(req, 'quotations.catalog', null))) return res.status(403).json({ error: 'the catalog is supervisor-only' });
+        const b = req.body || {};
+        const sets = [], vals = [];
+        if (b.name !== undefined) { sets.push('name = ?'); vals.push(String(b.name).trim()); }
+        if (b.sku !== undefined) { sets.push('sku = ?'); vals.push(String(b.sku).trim()); }
+        if (b.unit !== undefined) { sets.push('unit = ?'); vals.push(String(b.unit).trim()); }
+        if (b.price !== undefined) { sets.push('price = ?'); vals.push(Number(b.price) || 0); }
+        if (b.is_active !== undefined) { sets.push('is_active = ?'); vals.push(b.is_active ? 1 : 0); }
+        if (b.sort_order !== undefined) { sets.push('sort_order = ?'); vals.push(parseInt(b.sort_order, 10) || 0); }
+        if (!sets.length) return res.status(400).json({ error: 'nothing to update' });
+        vals.push(parseInt(req.params.id, 10));
+        await crmdb.pool.execute('UPDATE crm_products SET ' + sets.join(', ') + ' WHERE id = ?', vals);
+        res.json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/crm/quotations', async (req, res) => {
+    try {
+        const where = [], vals = [];
+        const auth = getCrmAuth(req);
+        if (auth && auth.role === 'agent' && (await crmScope(req, 'quotations.edit')) === 'own') {
+            where.push('(q.owner_agent_id = ? OR q.created_by_agent_id = ? OR q.owner_agent_id IS NULL)');
+            vals.push(auth.agent_id, auth.agent_id);
+        }
+        if (req.query.status) { where.push('q.status = ?'); vals.push(String(req.query.status)); }
+        if (req.query.customer_id) { where.push('q.customer_id = ?'); vals.push(parseInt(req.query.customer_id, 10)); }
+        if (req.query.q) { where.push('(q.number LIKE ? OR c.full_name LIKE ? OR c.primary_phone LIKE ?)'); const like = '%' + String(req.query.q) + '%'; vals.push(like, like, like); }
+        const [rows] = await crmdb.pool.execute(
+            'SELECT q.*, c.full_name AS customer_name, c.primary_phone AS customer_phone FROM crm_quotations q '
+            + 'JOIN crm_customers c ON c.id = q.customer_id '
+            + (where.length ? 'WHERE ' + where.join(' AND ') + ' ' : '')
+            + 'ORDER BY q.id DESC LIMIT 300', vals);
+        res.json({ ok: true, quotations: rows });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/crm/quotations', async (req, res) => {
+    try {
+        const b = req.body || {};
+        const customerId = parseInt(b.customer_id, 10);
+        if (!Number.isFinite(customerId)) return res.status(400).json({ error: 'customer_id required' });
+        const [cust] = await crmdb.pool.execute('SELECT id, assigned_agent_id FROM crm_customers WHERE id = ? LIMIT 1', [customerId]);
+        if (!cust.length) return res.status(404).json({ error: 'customer not found' });
+        const auth = getCrmAuth(req);
+        const settings = await crmdb.getSettings();
+        const items = quoNormalizeItems(b);
+        if (!items.length) return res.status(400).json({ error: 'at least one item with a description and quantity is required' });
+        const taxEnabled = b.tax_enabled !== undefined ? (b.tax_enabled ? 1 : 0) : (settings.quo_tax_enabled ? 1 : 0);
+        const taxRate = b.tax_rate !== undefined ? Number(b.tax_rate) || 0 : Number(settings.quo_tax_rate) || 0;
+        const discountValue = Number(b.discount_value) || 0;
+        const discountIsPercent = b.discount_is_percent ? 1 : 0;
+        const t = quoTotals(items, discountValue, discountIsPercent, taxEnabled, taxRate);
+        const validDays = parseInt(settings.quo_valid_days, 10) || 14;
+        const validUntil = b.valid_until ? String(b.valid_until).slice(0, 10)
+            : new Date(Date.now() + validDays * 86400000).toISOString().slice(0, 10);
+        const ownerId = parseInt(b.owner_agent_id, 10) || cust[0].assigned_agent_id || (auth && auth.agent_id) || null;
+        const [r] = await crmdb.pool.execute(
+            'INSERT INTO crm_quotations (customer_id, deal_id, created_by_agent_id, owner_agent_id, status, currency, subtotal, discount_value, discount_is_percent, discount_amount, tax_enabled, tax_rate, tax_amount, total, valid_until, notes, terms) '
+            + 'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            [customerId, parseInt(b.deal_id, 10) || null, (auth && auth.agent_id) || null, ownerId, 'draft',
+             String(b.currency || 'EGP').slice(0, 8), t.subtotal, discountValue, discountIsPercent, t.discount_amount,
+             taxEnabled, taxRate, t.tax_amount, t.total, validUntil, String(b.notes || ''),
+             String(b.terms !== undefined ? b.terms : (settings.quo_terms || ''))]);
+        const qid = r.insertId;
+        const number = 'QUO-' + (1000 + qid);
+        await crmdb.pool.execute('UPDATE crm_quotations SET number = ? WHERE id = ?', [number, qid]);
+        await quoSaveItems(qid, items);
+        await crmdb.timeline({ customer_id: customerId, kind: 'quotation', title: 'Quotation ' + number + ' created · ' + t.total + ' EGP', detail: items.length + ' item(s)', ref_type: 'quotation', ref_id: qid, actor_agent_id: (auth && auth.agent_id) || null });
+        const full = await quoLoad(qid);
+        res.status(201).json({ ok: true, id: qid, number, quotation: full.quotation, items: full.items });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/crm/quotations/:id', async (req, res) => {
+    try {
+        const full = await quoLoad(parseInt(req.params.id, 10));
+        if (!full) return res.status(404).json({ error: 'not found' });
+        if (!(await crmCan(req, 'quotations.edit', full.quotation.owner_agent_id, full.quotation.created_by_agent_id))) {
+            return res.status(403).json({ error: 'not your quotation' });
+        }
+        res.json({ ok: true, quotation: full.quotation, items: full.items });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.put('/api/crm/quotations/:id', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        const full = await quoLoad(id);
+        if (!full) return res.status(404).json({ error: 'not found' });
+        const q = full.quotation;
+        if (!(await crmCan(req, 'quotations.edit', q.owner_agent_id, q.created_by_agent_id))) return res.status(403).json({ error: 'not your quotation' });
+        if (q.status !== 'draft') return res.status(409).json({ error: 'only a draft can be edited — revise it to make a new draft' });
+        const b = req.body || {};
+        const items = quoNormalizeItems(b);
+        if (!items.length) return res.status(400).json({ error: 'at least one item with a description and quantity is required' });
+        const taxEnabled = b.tax_enabled !== undefined ? (b.tax_enabled ? 1 : 0) : q.tax_enabled;
+        const taxRate = b.tax_rate !== undefined ? Number(b.tax_rate) || 0 : Number(q.tax_rate) || 0;
+        const discountValue = b.discount_value !== undefined ? Number(b.discount_value) || 0 : Number(q.discount_value) || 0;
+        const discountIsPercent = b.discount_is_percent !== undefined ? (b.discount_is_percent ? 1 : 0) : q.discount_is_percent;
+        const t = quoTotals(items, discountValue, discountIsPercent, taxEnabled, taxRate);
+        await crmdb.pool.execute(
+            'UPDATE crm_quotations SET deal_id = ?, subtotal = ?, discount_value = ?, discount_is_percent = ?, discount_amount = ?, tax_enabled = ?, tax_rate = ?, tax_amount = ?, total = ?, valid_until = ?, notes = ?, terms = ? WHERE id = ?',
+            [b.deal_id !== undefined ? (parseInt(b.deal_id, 10) || null) : q.deal_id,
+             t.subtotal, discountValue, discountIsPercent, t.discount_amount, taxEnabled, taxRate, t.tax_amount, t.total,
+             b.valid_until !== undefined ? (String(b.valid_until).slice(0, 10) || null) : q.valid_until,
+             b.notes !== undefined ? String(b.notes) : q.notes,
+             b.terms !== undefined ? String(b.terms) : q.terms, id]);
+        await quoSaveItems(id, items);
+        const after = await quoLoad(id);
+        res.json({ ok: true, quotation: after.quotation, items: after.items });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/crm/quotations/:id/status', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        const full = await quoLoad(id);
+        if (!full) return res.status(404).json({ error: 'not found' });
+        const q = full.quotation;
+        if (!(await crmCan(req, 'quotations.edit', q.owner_agent_id, q.created_by_agent_id))) return res.status(403).json({ error: 'not your quotation' });
+        const to = String((req.body || {}).status || '');
+        const auth = getCrmAuth(req);
+        if (to === 'sent') {
+            if (q.status !== 'draft') return res.status(409).json({ error: 'only a draft can be marked sent' });
+            await crmdb.pool.execute("UPDATE crm_quotations SET status = 'sent', sent_at = NOW(), sent_via = ? WHERE id = ?",
+                [String((req.body || {}).via || 'manual').slice(0, 20), id]);
+            const settings = await crmdb.getSettings();
+            let taskId = null;
+            const days = parseInt(settings.quo_followup_days, 10) || 0;
+            const assignee = q.owner_agent_id || (auth && auth.agent_id) || null;
+            if (days > 0 && assignee) {
+                const due = new Date(Date.now() + days * 86400000);
+                due.setHours(10, 0, 0, 0);
+                const [tr] = await crmdb.pool.execute(
+                    'INSERT INTO crm_tasks (customer_id, title, notes, assigned_agent_id, created_by_agent_id, priority, due_at) VALUES (?,?,?,?,?,?,?)',
+                    [q.customer_id, 'Follow up — ' + q.number, 'Quotation follow-up for ' + q.number + ' (' + q.total + ' ' + q.currency + ')',
+                     assignee, (auth && auth.agent_id) || null, 'Medium', due.toISOString().slice(0, 19).replace('T', ' ')]);
+                taskId = tr.insertId;
+                await crmdb.pool.execute('UPDATE crm_quotations SET followup_task_id = ? WHERE id = ?', [taskId, id]);
+            }
+            await crmdb.timeline({ customer_id: q.customer_id, kind: 'quotation', title: 'Quotation ' + q.number + ' sent', detail: 'Total ' + q.total + ' ' + q.currency, ref_type: 'quotation', ref_id: id, actor_agent_id: (auth && auth.agent_id) || null });
+            const after = await quoLoad(id);
+            broadcastCrmQuotation(after.quotation, 'sent', 'Quotation ' + q.number + ' sent · ' + (after.quotation.customer_name || ''));
+            return res.json({ ok: true, quotation: after.quotation, followup_task_id: taskId });
+        }
+        if (to === 'accepted' || to === 'rejected') {
+            if (q.status !== 'sent') return res.status(409).json({ error: 'only a sent quotation can be decided' });
+            await crmdb.pool.execute('UPDATE crm_quotations SET status = ?, decided_at = NOW() WHERE id = ?', [to, id]);
+            if (q.followup_task_id) {
+                await crmdb.pool.execute("UPDATE crm_tasks SET status = 'Done' WHERE id = ? AND status <> 'Done'", [q.followup_task_id]).catch(() => {});
+            }
+            await crmdb.timeline({ customer_id: q.customer_id, kind: 'quotation', title: 'Quotation ' + q.number + ' ' + to, detail: '', ref_type: 'quotation', ref_id: id, actor_agent_id: (auth && auth.agent_id) || null });
+            const after = await quoLoad(id);
+            broadcastCrmQuotation(after.quotation, to, 'Quotation ' + q.number + ' ' + to + ' · ' + (after.quotation.customer_name || ''));
+            return res.json({ ok: true, quotation: after.quotation });
+        }
+        return res.status(400).json({ error: 'unsupported transition' });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+async function quoCopy(sourceId, opts) {
+    const src = await quoLoad(sourceId);
+    if (!src) return null;
+    const q = src.quotation;
+    const customerId = (opts && opts.customerId) || q.customer_id;
+    const asRevision = !!(opts && opts.asRevision);
+    const revision = asRevision ? Number(q.revision || 1) + 1 : 1;
+    const [r] = await crmdb.pool.execute(
+        'INSERT INTO crm_quotations (customer_id, deal_id, created_by_agent_id, owner_agent_id, status, revision, parent_id, currency, subtotal, discount_value, discount_is_percent, discount_amount, tax_enabled, tax_rate, tax_amount, total, valid_until, notes, terms) '
+        + 'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        [customerId, q.deal_id, (opts && opts.actorId) || q.created_by_agent_id, q.owner_agent_id, 'draft', revision,
+         asRevision ? q.id : null, q.currency, q.subtotal, q.discount_value, q.discount_is_percent, q.discount_amount,
+         q.tax_enabled, q.tax_rate, q.tax_amount, q.total, q.valid_until ? String(q.valid_until).slice(0, 10) : null, q.notes, q.terms]);
+    const nid = r.insertId;
+    let number = 'QUO-' + (1000 + nid);
+    if (asRevision) {
+        const base = String(q.number || '').replace(/-R\d+$/, '');
+        number = base + '-R' + revision;
+    }
+    await crmdb.pool.execute('UPDATE crm_quotations SET number = ? WHERE id = ?', [number, nid]);
+    await quoSaveItems(nid, src.items.map((it, i) => ({
+        product_id: it.product_id, description: it.description, qty: Number(it.qty), unit_price: Number(it.unit_price), sort_order: i,
+    })));
+    return quoLoad(nid);
+}
+
+app.post('/api/crm/quotations/:id/revise', async (req, res) => {
+    try {
+        const full = await quoLoad(parseInt(req.params.id, 10));
+        if (!full) return res.status(404).json({ error: 'not found' });
+        if (!(await crmCan(req, 'quotations.edit', full.quotation.owner_agent_id, full.quotation.created_by_agent_id))) return res.status(403).json({ error: 'not your quotation' });
+        if (full.quotation.status === 'draft') return res.status(409).json({ error: 'a draft is edited directly — no revision needed' });
+        const auth = getCrmAuth(req);
+        const copy = await quoCopy(full.quotation.id, { asRevision: true, actorId: (auth && auth.agent_id) || null });
+        await crmdb.timeline({ customer_id: full.quotation.customer_id, kind: 'quotation', title: 'Quotation ' + copy.quotation.number + ' drafted (revision of ' + full.quotation.number + ')', detail: '', ref_type: 'quotation', ref_id: copy.quotation.id, actor_agent_id: (auth && auth.agent_id) || null });
+        res.status(201).json({ ok: true, id: copy.quotation.id, number: copy.quotation.number, quotation: copy.quotation, items: copy.items });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/crm/quotations/:id/duplicate', async (req, res) => {
+    try {
+        const full = await quoLoad(parseInt(req.params.id, 10));
+        if (!full) return res.status(404).json({ error: 'not found' });
+        if (!(await crmCan(req, 'quotations.edit', full.quotation.owner_agent_id, full.quotation.created_by_agent_id))) return res.status(403).json({ error: 'not your quotation' });
+        const auth = getCrmAuth(req);
+        const copy = await quoCopy(full.quotation.id, { customerId: parseInt((req.body || {}).customer_id, 10) || undefined, actorId: (auth && auth.agent_id) || null });
+        res.status(201).json({ ok: true, id: copy.quotation.id, number: copy.quotation.number, quotation: copy.quotation, items: copy.items });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.delete('/api/crm/quotations/:id', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        const full = await quoLoad(id);
+        if (!full) return res.status(404).json({ error: 'not found' });
+        if (!(await crmCan(req, 'quotations.edit', full.quotation.owner_agent_id, full.quotation.created_by_agent_id))) return res.status(403).json({ error: 'not your quotation' });
+        if (full.quotation.status !== 'draft') return res.status(409).json({ error: 'only a draft can be deleted' });
+        await crmdb.pool.execute('DELETE FROM crm_quotation_items WHERE quotation_id = ?', [id]);
+        await crmdb.pool.execute('DELETE FROM crm_quotations WHERE id = ?', [id]);
+        res.json({ ok: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+async function crmQuotationSweep() {
+    try {
+        const [rows] = await crmdb.pool.execute(
+            "SELECT id FROM crm_quotations WHERE status = 'sent' AND valid_until IS NOT NULL AND valid_until < CURDATE() AND expired_notified = 0 LIMIT 50");
+        for (const row of rows) {
+            await crmdb.pool.execute("UPDATE crm_quotations SET status = 'expired', expired_notified = 1 WHERE id = ?", [row.id]);
+            const full = await quoLoad(row.id);
+            if (!full) continue;
+            await crmdb.timeline({ customer_id: full.quotation.customer_id, kind: 'quotation', title: 'Quotation ' + full.quotation.number + ' expired', detail: 'No decision before the validity date', ref_type: 'quotation', ref_id: row.id, actor_agent_id: null });
+            broadcastCrmQuotation(full.quotation, 'expired', 'Quotation ' + full.quotation.number + ' expired without a decision');
+        }
+    } catch (e) { console.warn('crm quotation sweep: ' + e.message); }
+}
+
+// Quotation documents: a bilingual print page (the browser renders
+// Arabic perfectly) and a server PDF for sending. The PDF path uses
+// pdfkit with the Amiri font, fetched once from
+// Google Fonts into assets/fonts (fonts are binary and cannot ride
+// the git push flow); if the font is not there yet the PDF endpoint
+// answers 501 and the print page remains the fallback.
+const QUO_FONT_DIR = path.join(__dirname, 'assets', 'fonts');
+const QUO_FONT_FILES = { regular: 'Amiri-Regular.ttf', bold: 'Amiri-Bold.ttf' };
+function quoFontPath(kind) { return path.join(QUO_FONT_DIR, QUO_FONT_FILES[kind]); }
+function quoFontsReady() {
+    const fsx = require('fs');
+    try {
+        return fsx.statSync(quoFontPath('regular')).size > 50000 && fsx.statSync(quoFontPath('bold')).size > 50000;
+    } catch (e) { return false; }
+}
+function ensureQuoFonts() {
+    const fsx = require('fs');
+    try { fsx.mkdirSync(QUO_FONT_DIR, { recursive: true }); } catch (e) {}
+    for (const kind of Object.keys(QUO_FONT_FILES)) {
+        const dest = quoFontPath(kind);
+        try { if (fsx.statSync(dest).size > 50000) continue; } catch (e) {}
+        const url = 'https://raw.githubusercontent.com/google/fonts/main/ofl/amiri/' + QUO_FONT_FILES[kind];
+        const tmp = dest + '.tmp';
+        const out = fsx.createWriteStream(tmp);
+        https.get(url, (resp) => {
+            if (resp.statusCode !== 200) { try { fsx.unlinkSync(tmp); } catch (e) {} return; }
+            resp.pipe(out);
+            out.on('finish', () => out.close(() => { try { fsx.renameSync(tmp, dest); console.log('[crm] quotation font ready: ' + QUO_FONT_FILES[kind]); } catch (e) {} }));
+        }).on('error', () => { try { fsx.unlinkSync(tmp); } catch (e) {} });
+    }
+}
+try { ensureQuoFonts(); } catch (e) {}
+
+function quoMoney(n, currency) {
+    const v = Number(n) || 0;
+    return v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ' + (currency || 'EGP');
+}
+
+app.get('/api/crm/quotations/:id/print', async (req, res) => {
+    try {
+        const full = await quoLoad(parseInt(req.params.id, 10));
+        if (!full) return res.status(404).send('not found');
+        if (!(await crmCan(req, 'quotations.edit', full.quotation.owner_agent_id, full.quotation.created_by_agent_id))) {
+            return res.status(403).send('not your quotation');
+        }
+        const q = full.quotation;
+        const s = await crmdb.getSettings();
+        const esc = (v) => String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        const dateStr = q.created_at ? String(q.created_at).slice(0, 10) : '';
+        const validStr = q.valid_until ? String(q.valid_until).slice(0, 10) : '';
+        const rows = full.items.map((it, i) =>
+            '<tr><td>' + (i + 1) + '</td><td class="item">' + esc(it.description) + '</td><td>' + (Number(it.qty) || 0) + '</td><td>'
+            + quoMoney(it.unit_price, '') + '</td><td>' + quoMoney(it.line_total, '') + '</td></tr>').join('');
+        const totals = '<tr><td colspan="4">المجموع الفرعي · Subtotal</td><td>' + quoMoney(q.subtotal, q.currency) + '</td></tr>'
+            + (Number(q.discount_amount) > 0 ? '<tr><td colspan="4">الخصم · Discount</td><td>− ' + quoMoney(q.discount_amount, q.currency) + '</td></tr>' : '')
+            + (q.tax_enabled ? '<tr><td colspan="4">ضريبة القيمة المضافة · VAT (' + (Number(q.tax_rate) || 0) + '%)</td><td>' + quoMoney(q.tax_amount, q.currency) + '</td></tr>' : '')
+            + '<tr class="grand"><td colspan="4">الإجمالي النهائي · Grand total</td><td>' + quoMoney(q.total, q.currency) + '</td></tr>';
+        const html = '<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>' + esc(q.number) + '</title><style>'
+            + 'body{font-family:"Segoe UI",Tahoma,Arial,sans-serif;color:#1f2430;margin:40px}header{text-align:center;border-bottom:3px solid #5e3a87;padding-bottom:12px}'
+            + 'h1{margin:0;font-size:26px}.muted{color:#666;font-size:12px}.title{display:flex;justify-content:space-between;align-items:baseline;margin:22px 0 6px}'
+            + 'table{width:100%;border-collapse:collapse;margin-top:10px}th,td{border:1px solid #d5d9e2;padding:7px 9px;font-size:13px;text-align:right}'
+            + 'th{background:#f0eef7}td.item{text-align:right}.totals td{font-weight:600}.grand td{background:#efeafd;font-size:15px}'
+            + '.meta{display:flex;gap:28px;flex-wrap:wrap;font-size:13px}.meta b{color:#5e3a87}footer{margin-top:28px;text-align:center;color:#666;font-size:12px;border-top:1px solid #ddd;padding-top:10px}'
+            + '@media print{body{margin:12px}}</style></head><body>'
+            + '<header><h1>' + esc(s.quo_company_name || 'Nelo') + '</h1>'
+            + (s.quo_company_address ? '<div class="muted">' + esc(s.quo_company_address) + '</div>' : '')
+            + '<div class="muted">' + [s.quo_company_phone, s.quo_company_tax ? 'الرقم الضريبي / Tax ID: ' + s.quo_company_tax : ''].filter(Boolean).map(esc).join(' · ') + '</div></header>'
+            + '<div class="title"><div style="font-size:20px;font-weight:700">عرض سعر · Quotation</div><div class="muted">' + esc(q.number) + (Number(q.revision) > 1 ? ' · Rev.' + q.revision : '') + '</div></div>'
+            + '<div class="meta"><span><b>العميل / Customer:</b> ' + esc(q.customer_name || '') + (q.company_name ? ' — ' + esc(q.company_name) : '') + '</span>'
+            + '<span><b>التليفون / Phone:</b> ' + esc(q.customer_phone || '') + '</span>'
+            + '<span><b>التاريخ / Date:</b> ' + esc(dateStr) + '</span>'
+            + (validStr ? '<span><b>صالح حتى / Valid until:</b> ' + esc(validStr) + '</span>' : '') + '</div>'
+            + '<table><thead><tr><th style="width:36px">#</th><th>البند · Item</th><th style="width:70px">الكمية · Qty</th><th style="width:120px">سعر الوحدة · Unit price</th><th style="width:130px">الإجمالي · Total</th></tr></thead>'
+            + '<tbody>' + rows + '</tbody><tbody class="totals">' + totals + '</tbody></table>'
+            + (q.notes ? '<p style="font-size:13px"><b>ملاحظات / Notes:</b> ' + esc(q.notes) + '</p>' : '')
+            + (q.terms ? '<p class="muted" style="white-space:pre-wrap">' + esc(q.terms) + '</p>' : '')
+            + '<footer>شكرًا لتعاملكم معنا · Thank you for your business</footer>'
+            + '<script>window.addEventListener("load",function(){setTimeout(function(){window.print()},250)})</script>'
+            + '</body></html>';
+        res.type('html').send(html);
+    } catch (e) { res.status(500).send(e.message); }
+});
+
+// Mixed-direction text for the PDF: pdfkit/fontkit shapes each run
+// correctly (Arabic glyphs join and order inside a run, Latin and
+// digits draw left-to-right) but it does NOT reorder runs — so the
+// runs are laid out here explicitly, right-to-left in logical order
+// for lines that contain Arabic. Verified geometrically against
+// pdftotext -bbox on rendered samples.
+const QUO_AR = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+function quoRuns(s) {
+    return String(s == null ? '' : s).match(/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]+|[^\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]+/g) || [];
+}
+function quoTextWidth(doc, s) { return quoRuns(s).reduce((w, r) => w + doc.widthOfString(r), 0); }
+// Draws one line. anchor: 'right' = x is the right edge, 'center' = x
+// is the middle, 'left' = x is the left edge. Returns line height.
+function quoLine(doc, s, x, y, anchor) {
+    const str = String(s == null ? '' : s);
+    if (!QUO_AR.test(str)) {
+        const w = doc.widthOfString(str);
+        const sx = anchor === 'center' ? x - w / 2 : (anchor === 'right' ? x - w : x);
+        doc.text(str, sx, y, { lineBreak: false });
+        return doc.currentLineHeight();
+    }
+    const runs = quoRuns(str);
+    const widths = runs.map(r => doc.widthOfString(r));
+    const total = widths.reduce((a, b) => a + b, 0);
+    let cursor = anchor === 'center' ? x + total / 2 : (anchor === 'left' ? x + total : x);
+    runs.forEach((r, i) => { cursor -= widths[i]; doc.text(r, cursor, y, { lineBreak: false }); });
+    return doc.currentLineHeight();
+}
+function quoPara(doc, s, xRight, y, maxWidth, lineGap) {
+    const tokens = String(s || '').split(/\s+/).filter(Boolean);
+    if (!tokens.length) return y;
+    const spaceW = doc.widthOfString(' ');
+    let lineTokens = [], lineW = 0, cy = y;
+    const flush = () => {
+        if (!lineTokens.length) return;
+        quoLine(doc, lineTokens.join(' '), xRight, cy, 'right');
+        cy += lineGap; lineTokens = []; lineW = 0;
+    };
+    for (const t of tokens) {
+        const w = quoTextWidth(doc, t);
+        if (lineTokens.length && lineW + spaceW + w > maxWidth) flush();
+        lineTokens.push(t);
+        lineW += (lineTokens.length > 1 ? spaceW : 0) + w;
+    }
+    flush();
+    return cy;
+}
+
+app.get('/api/crm/quotations/:id/pdf', async (req, res) => {
+    try {
+        const full = await quoLoad(parseInt(req.params.id, 10));
+        if (!full) return res.status(404).json({ error: 'not found' });
+        if (!(await crmCan(req, 'quotations.edit', full.quotation.owner_agent_id, full.quotation.created_by_agent_id))) {
+            return res.status(403).json({ error: 'not your quotation' });
+        }
+        let PDFDocument;
+        try { PDFDocument = require('pdfkit'); } catch (e) { return res.status(501).json({ error: 'pdf library not installed yet — run the middleware update' }); }
+        if (!quoFontsReady()) { try { ensureQuoFonts(); } catch (e) {} return res.status(501).json({ error: 'quotation fonts are being prepared — try again in a few seconds' }); }
+        const q = full.quotation;
+        const s = await crmdb.getSettings();
+        const doc = new PDFDocument({ size: 'A4', margins: { top: 44, bottom: 44, left: 46, right: 46 } });
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', 'inline; filename="' + (q.number || 'quotation') + '.pdf"');
+        doc.pipe(res);
+        doc.registerFont('amiri', quoFontPath('regular'));
+        doc.registerFont('amiri-bold', quoFontPath('bold'));
+        const L = doc.page.margins.left;
+        const R = doc.page.width - doc.page.margins.right;
+        const W = R - L;
+        let y = doc.page.margins.top;
+        doc.fillColor('#1f2430');
+        doc.font('amiri-bold').fontSize(20);
+        y += quoLine(doc, s.quo_company_name || 'Nelo', (L + R) / 2, y, 'center') + 2;
+        doc.font('amiri').fontSize(10).fillColor('#666666');
+        if (s.quo_company_address) y += quoLine(doc, s.quo_company_address, (L + R) / 2, y, 'center') + 1;
+        const contactLine = [s.quo_company_phone, s.quo_company_tax ? 'الرقم الضريبي / Tax ID: ' + s.quo_company_tax : ''].filter(Boolean).join(' · ');
+        if (contactLine) y += quoLine(doc, contactLine, (L + R) / 2, y, 'center') + 1;
+        y += 4;
+        doc.strokeColor('#5e3a87').lineWidth(2).moveTo(L, y).lineTo(R, y).stroke();
+        y += 12;
+        doc.font('amiri-bold').fontSize(17).fillColor('#1f2430');
+        y += quoLine(doc, 'عرض سعر · Quotation ' + (q.number || '') + (Number(q.revision) > 1 ? ' · Rev.' + q.revision : ''), R, y, 'right') + 4;
+        doc.font('amiri').fontSize(11);
+        y += quoLine(doc, 'العميل / Customer: ' + (q.customer_name || '') + (q.company_name ? ' — ' + q.company_name : ''), R, y, 'right') + 2;
+        y += quoLine(doc, 'التليفون / Phone: ' + (q.customer_phone || ''), R, y, 'right') + 2;
+        y += quoLine(doc, 'التاريخ / Date: ' + (q.created_at ? String(q.created_at).slice(0, 10) : '') + (q.valid_until ? ' · صالح حتى / Valid until: ' + String(q.valid_until).slice(0, 10) : ''), R, y, 'right') + 10;
+        // Items table: # | item | qty | unit price | total
+        const cols = [30, W - 30 - 55 - 95 - 105, 55, 95, 105];
+        const colX = [L];
+        for (let i = 0; i < cols.length; i++) colX.push(colX[i] + cols[i]);
+        doc.rect(L, y - 3, W, 26).fill('#f0eef7');
+        doc.fillColor('#1f2430');
+        const headers = [['#', ''], ['البند', 'Item'], ['الكمية', 'Qty'], ['سعر الوحدة', 'Unit price'], ['الإجمالي', 'Total']];
+        headers.forEach((h, i) => {
+            doc.font('amiri-bold').fontSize(10);
+            quoLine(doc, h[0], colX[i + 1] - 4, y, 'right');
+            if (h[1]) { doc.font('amiri').fontSize(7.5).fillColor('#666666'); quoLine(doc, h[1], colX[i + 1] - 4, y + 12, 'right'); doc.fillColor('#1f2430'); }
+        });
+        y += 26;
+        doc.strokeColor('#d5d9e2').lineWidth(0.6).moveTo(L, y).lineTo(R, y).stroke();
+        full.items.forEach((it, i) => {
+            doc.font('amiri').fontSize(10.5);
+            doc.text(String(i + 1), colX[0] + 3, y + 3, { width: cols[0] - 6, align: 'right', lineBreak: false });
+            quoLine(doc, String(it.description || ''), colX[2] - 4, y + 3, 'right');
+            doc.text(String(Number(it.qty) || 0), colX[2] + 3, y + 3, { width: cols[2] - 6, align: 'right', lineBreak: false });
+            doc.text(quoMoney(it.unit_price, ''), colX[3] + 3, y + 3, { width: cols[3] - 6, align: 'right', lineBreak: false });
+            doc.text(quoMoney(it.line_total, ''), colX[4] + 3, y + 3, { width: cols[4] - 6, align: 'right', lineBreak: false });
+            y += 19;
+            doc.strokeColor('#d5d9e2').lineWidth(0.6).moveTo(L, y).lineTo(R, y).stroke();
+        });
+        y += 8;
+        const tot = (label, val, bold, size) => {
+            doc.font(bold ? 'amiri-bold' : 'amiri').fontSize(size || 11);
+            y += quoLine(doc, label + '  ' + val, R, y, 'right') + 2;
+        };
+        tot('المجموع الفرعي · Subtotal:', quoMoney(q.subtotal, q.currency), false);
+        if (Number(q.discount_amount) > 0) tot('الخصم · Discount:', '− ' + quoMoney(q.discount_amount, q.currency), false);
+        if (q.tax_enabled) tot('ضريبة القيمة المضافة · VAT (' + (Number(q.tax_rate) || 0) + '%):', quoMoney(q.tax_amount, q.currency), false);
+        tot('الإجمالي النهائي · Grand total:', quoMoney(q.total, q.currency), true, 13);
+        if (q.notes) {
+            y += 6;
+            doc.font('amiri').fontSize(10.5);
+            y = quoPara(doc, 'ملاحظات / Notes: ' + q.notes, R, y, W, 14) + 2;
+        }
+        if (q.terms) {
+            doc.font('amiri').fontSize(9.5).fillColor('#666666');
+            y = quoPara(doc, q.terms, R, y, W, 13) + 4;
+            doc.fillColor('#1f2430');
+        }
+        y += 8;
+        doc.font('amiri').fontSize(10).fillColor('#666666');
+        quoLine(doc, 'شكرًا لتعاملكم معنا · Thank you for your business', (L + R) / 2, y, 'center');
+        doc.end();
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -6592,7 +7162,7 @@ async function crmSlaSweep() {
         crmSlaSweepBusy = false;
     }
 }
-setInterval(() => { crmSlaSweep().catch(() => {}); crmLeadSweep().catch(() => {}); crmTaskOverdueSweep().catch(() => {}); crmAutoLogCalls().catch(() => {}); }, 60000);
+setInterval(() => { crmSlaSweep().catch(() => {}); crmLeadSweep().catch(() => {}); crmTaskOverdueSweep().catch(() => {}); crmAutoLogCalls().catch(() => {}); crmQuotationSweep().catch(() => {}); }, 60000);
 
 // Automation sweep trigger: open tasks past their due time fire once
 // per (task, due_at) — moving the due date re-arms them.

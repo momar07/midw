@@ -128,6 +128,8 @@ create_module cc_crm_settings crm-settings
 create_module cc_crm_scorecard crm-scorecard
 create_module cc_crm_automation crm-automation
 create_module cc_crm_selftest crm-selftest
+create_module cc_crm_quotations crm-quotations
+create_module cc_crm_products crm-products
 
 #-----------------------------------------------------------------------------
 # adopt the owner's own CRM modules (created by hand in Issabel before
@@ -229,7 +231,7 @@ done
 echo "== the menu"
 sqlite3 "$MENU_DB" <<SQL
 BEGIN;
-DELETE FROM menu WHERE id IN ('cc_parent', 'cc_monitor', 'cc_agents_mgr', 'cc_pauses', 'cc_reports', 'cc_crm', 'cc_report_builder', 'cc_recordings', 'cc_tasks', 'cc_crm_settings', 'cc_crm_scorecard', 'cc_crm_automation', 'cc_crm_selftest');
+DELETE FROM menu WHERE id IN ('cc_parent', 'cc_monitor', 'cc_agents_mgr', 'cc_pauses', 'cc_reports', 'cc_crm', 'cc_report_builder', 'cc_recordings', 'cc_tasks', 'cc_crm_settings', 'cc_crm_scorecard', 'cc_crm_automation', 'cc_crm_selftest', 'cc_crm_quotations', 'cc_crm_products');
 -- The order matters: Issabel removes a menu entry whose parent is not in the
 -- list yet and only adds it back when a child points to it, so the category
 -- has to come before its modules (like every other category of Issabel).
@@ -246,7 +248,9 @@ INSERT INTO menu (id, IdParent, Link, Name, Type, order_no) VALUES
     ('cc_crm_settings', 'cc_parent',   '', 'CRM Settings',   'module', 22),
     ('cc_crm_scorecard', 'cc_parent',  '', 'Scorecard',      'module', 23),
     ('cc_crm_automation', 'cc_parent', '', 'Automation',     'module', 24),
-    ('cc_crm_selftest', 'cc_parent',   '', 'Frontend Test',  'module', 25);
+    ('cc_crm_selftest', 'cc_parent',   '', 'Frontend Test',  'module', 25),
+    ('cc_crm_quotations', 'cc_parent', '', 'Quotations',     'module', 26),
+    ('cc_crm_products', 'cc_parent',   '', 'Catalog',        'module', 27);
 COMMIT;
 SQL
 
@@ -319,6 +323,32 @@ UPDATE menu SET IdParent = (SELECT IdParent FROM menu WHERE Name = 'Automation' 
    AND EXISTS (SELECT 1 FROM menu WHERE Name = 'Automation' AND Type = 'module' AND IdParent <> 'cc_parent');
 SQL
 
+# Quotations belongs in the CRM group too, right after Sales.
+sqlite3 "$MENU_DB" <<SQL
+UPDATE menu SET order_no = order_no + 1
+ WHERE IdParent = (SELECT IdParent FROM menu WHERE Name = 'Sales' AND Type = 'module' AND IdParent <> 'cc_parent' LIMIT 1)
+   AND order_no > (SELECT order_no FROM menu WHERE Name = 'Sales' AND Type = 'module' AND IdParent <> 'cc_parent' LIMIT 1)
+   AND id <> 'cc_crm_quotations'
+   AND EXISTS (SELECT 1 FROM menu WHERE Name = 'Sales' AND Type = 'module' AND IdParent <> 'cc_parent');
+UPDATE menu SET IdParent = (SELECT IdParent FROM menu WHERE Name = 'Sales' AND Type = 'module' AND IdParent <> 'cc_parent' LIMIT 1),
+       order_no = (SELECT order_no FROM menu WHERE Name = 'Sales' AND Type = 'module' AND IdParent <> 'cc_parent' LIMIT 1) + 1
+ WHERE id = 'cc_crm_quotations'
+   AND EXISTS (SELECT 1 FROM menu WHERE Name = 'Sales' AND Type = 'module' AND IdParent <> 'cc_parent');
+SQL
+
+# Catalog belongs in the CRM group too, right after Quotations.
+sqlite3 "$MENU_DB" <<SQL
+UPDATE menu SET order_no = order_no + 1
+ WHERE IdParent = (SELECT IdParent FROM menu WHERE Name = 'Quotations' AND Type = 'module' AND IdParent <> 'cc_parent' LIMIT 1)
+   AND order_no > (SELECT order_no FROM menu WHERE Name = 'Quotations' AND Type = 'module' AND IdParent <> 'cc_parent' LIMIT 1)
+   AND id <> 'cc_crm_products'
+   AND EXISTS (SELECT 1 FROM menu WHERE Name = 'Quotations' AND Type = 'module' AND IdParent <> 'cc_parent');
+UPDATE menu SET IdParent = (SELECT IdParent FROM menu WHERE Name = 'Quotations' AND Type = 'module' AND IdParent <> 'cc_parent' LIMIT 1),
+       order_no = (SELECT order_no FROM menu WHERE Name = 'Quotations' AND Type = 'module' AND IdParent <> 'cc_parent' LIMIT 1) + 1
+ WHERE id = 'cc_crm_products'
+   AND EXISTS (SELECT 1 FROM menu WHERE Name = 'Quotations' AND Type = 'module' AND IdParent <> 'cc_parent');
+SQL
+
 #-----------------------------------------------------------------------------
 # the permissions of the administrator
 #-----------------------------------------------------------------------------
@@ -343,6 +373,8 @@ RESOURCE_CRM_SETTINGS=$((RESOURCE_BASE + 10))
 RESOURCE_SCORECARD=$((RESOURCE_BASE + 11))
 RESOURCE_AUTOMATION=$((RESOURCE_BASE + 12))
 RESOURCE_SELFTEST=$((RESOURCE_BASE + 13))
+RESOURCE_QUOTATIONS=$((RESOURCE_BASE + 14))
+RESOURCE_PRODUCTS=$((RESOURCE_BASE + 15))
 PERMISSION_PARENT=$((PERMISSION_BASE + 1))
 PERMISSION_MONITOR=$((PERMISSION_BASE + 2))
 PERMISSION_AGENTS=$((PERMISSION_BASE + 3))
@@ -356,12 +388,14 @@ PERMISSION_CRM_SETTINGS=$((PERMISSION_BASE + 10))
 PERMISSION_SCORECARD=$((PERMISSION_BASE + 11))
 PERMISSION_AUTOMATION=$((PERMISSION_BASE + 12))
 PERMISSION_SELFTEST=$((PERMISSION_BASE + 13))
+PERMISSION_QUOTATIONS=$((PERMISSION_BASE + 14))
+PERMISSION_PRODUCTS=$((PERMISSION_BASE + 15))
 
 sqlite3 "$ACL_DB" <<SQL
 BEGIN;
-DELETE FROM acl_resource WHERE name IN ('cc_parent', 'cc_monitor', 'cc_agents_mgr', 'cc_pauses', 'cc_reports', 'cc_crm', 'cc_report_builder', 'cc_recordings', 'cc_tasks', 'cc_crm_settings', 'cc_crm_scorecard', 'cc_crm_automation', 'cc_crm_selftest');
+DELETE FROM acl_resource WHERE name IN ('cc_parent', 'cc_monitor', 'cc_agents_mgr', 'cc_pauses', 'cc_reports', 'cc_crm', 'cc_report_builder', 'cc_recordings', 'cc_tasks', 'cc_crm_settings', 'cc_crm_scorecard', 'cc_crm_automation', 'cc_crm_selftest', 'cc_crm_quotations', 'cc_crm_products');
 DELETE FROM acl_group_permission WHERE id_resource IN (
-    SELECT id FROM acl_resource WHERE name IN ('cc_parent', 'cc_monitor', 'cc_agents_mgr', 'cc_pauses', 'cc_reports', 'cc_crm', 'cc_report_builder', 'cc_recordings', 'cc_tasks', 'cc_crm_settings', 'cc_crm_scorecard', 'cc_crm_automation', 'cc_crm_selftest'));
+    SELECT id FROM acl_resource WHERE name IN ('cc_parent', 'cc_monitor', 'cc_agents_mgr', 'cc_pauses', 'cc_reports', 'cc_crm', 'cc_report_builder', 'cc_recordings', 'cc_tasks', 'cc_crm_settings', 'cc_crm_scorecard', 'cc_crm_automation', 'cc_crm_selftest', 'cc_crm_quotations', 'cc_crm_products'));
 INSERT INTO acl_resource (id, name, description) VALUES
     ($RESOURCE_PARENT, 'cc_parent',      'Call Center'),
     ($RESOURCE_MONITOR, 'cc_monitor',     'Live Monitor'),
@@ -375,7 +409,9 @@ INSERT INTO acl_resource (id, name, description) VALUES
     ($RESOURCE_CRM_SETTINGS, 'cc_crm_settings', 'CRM Settings'),
     ($RESOURCE_SCORECARD, 'cc_crm_scorecard', 'Scorecard'),
     ($RESOURCE_AUTOMATION, 'cc_crm_automation', 'Automation'),
-    ($RESOURCE_SELFTEST, 'cc_crm_selftest', 'Frontend Test');
+    ($RESOURCE_SELFTEST, 'cc_crm_selftest', 'Frontend Test'),
+    ($RESOURCE_QUOTATIONS, 'cc_crm_quotations', 'Quotations'),
+    ($RESOURCE_PRODUCTS, 'cc_crm_products', 'Catalog');
 INSERT INTO acl_group_permission (id, id_action, id_group, id_resource) VALUES
     ($PERMISSION_PARENT, 1, 1, $RESOURCE_PARENT),
     ($PERMISSION_MONITOR, 1, 1, $RESOURCE_MONITOR),
@@ -389,7 +425,9 @@ INSERT INTO acl_group_permission (id, id_action, id_group, id_resource) VALUES
     ($PERMISSION_CRM_SETTINGS, 1, 1, $RESOURCE_CRM_SETTINGS),
     ($PERMISSION_SCORECARD, 1, 1, $RESOURCE_SCORECARD),
     ($PERMISSION_AUTOMATION, 1, 1, $RESOURCE_AUTOMATION),
-    ($PERMISSION_SELFTEST, 1, 1, $RESOURCE_SELFTEST);
+    ($PERMISSION_SELFTEST, 1, 1, $RESOURCE_SELFTEST),
+    ($PERMISSION_QUOTATIONS, 1, 1, $RESOURCE_QUOTATIONS),
+    ($PERMISSION_PRODUCTS, 1, 1, $RESOURCE_PRODUCTS);
 COMMIT;
 SQL
 
