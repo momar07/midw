@@ -3861,7 +3861,7 @@ async function renderCrm360(id) {
     + '<div class="row g-2"><div class="col-md-7"><div class="card h-100"><div class="card-body py-2">'
     + '<div class="fw-semibold mb-1">Activity timeline</div><div>' + chips + '</div>'
     + '<div id="crm360-events"><div class="text-muted small">Loading…</div></div>'
-    + '<div class="text-center mt-1"><button type="button" class="btn btn-sm btn-link" id="crm360-more-btn" onclick="crm360LoadMore()">Load more</button></div>'
+    + '<div class="d-flex justify-content-between align-items-center mt-1" id="crm360-pager"><button type="button" class="btn btn-sm btn-outline-secondary" id="crm360-prev-btn" onclick="crm360TlNav(-1)">← Previous</button><span class="small text-muted" id="crm360-page-label"></span><button type="button" class="btn btn-sm btn-outline-secondary" id="crm360-next-btn" onclick="crm360TlNav(1)">Next →</button></div>'
     + '</div></div></div>'
     + '<div class="col-md-5">' + sideHtml + '</div></div>';
   // Phones & tags are editing tools now: they render into the edit extras,
@@ -3884,8 +3884,10 @@ async function renderCrm360(id) {
   }
   if (crm360Kind === 'call') loadCrmWrapup(id);
   crm360Events = [];
+  crm360TlPage = 1;
+  crm360TlCursors = [null];
   if (crm360Kind === 'whatsapp') { crm360WaFirstOpen = null; loadCrm360Whatsapp(id); }
-  else loadCrm360Timeline(id, false);
+  else loadCrm360Timeline(id);
   loadCrm360AllTags(id, data.tags || []);
 }
 
@@ -3916,21 +3918,34 @@ function crm360RenderEvents() {
 }
 
 let crm360TimelineTotal = 0;
-async function loadCrm360Timeline(id, append) {
-  const qs = ['limit=25'];
+let crm360TlPage = 1;
+let crm360TlCursors = [null]; // before_id per page (page 1 = no cursor)
+const CRM360_TL_PAGE_SIZE = 10;
+async function loadCrm360Timeline(id) {
+  const qs = ['limit=' + CRM360_TL_PAGE_SIZE];
   if (crm360Kind) qs.push('kind=' + encodeURIComponent(crm360Kind));
-  if (append && crm360Events.length) qs.push('before_id=' + crm360Events[crm360Events.length - 1].id);
+  const cursor = crm360TlCursors[crm360TlPage - 1];
+  if (cursor) qs.push('before_id=' + cursor);
   const data = await apiJson('api/crm/customers/' + id + '/timeline?' + qs.join('&')).catch(() => null);
   if (!data || String(crmSelectedId) !== String(id)) return;
-  crm360Events = append ? crm360Events.concat(data.events || []) : (data.events || []);
+  crm360Events = data.events || [];
   crm360TimelineTotal = (data && data.total != null) ? data.total : crm360Events.length;
+  if (crm360Events.length) crm360TlCursors[crm360TlPage] = crm360Events[crm360Events.length - 1].id;
   crm360RenderEvents();
-  const btn = el('crm360-more-btn');
-  if (btn) {
-    const done = crm360Events.length >= crm360TimelineTotal;
-    btn.style.display = done ? 'none' : '';
-    btn.textContent = 'Load more (' + crm360Events.length + ' of ' + crm360TimelineTotal + ')';
-  }
+  const totalPages = Math.max(1, Math.ceil(crm360TimelineTotal / CRM360_TL_PAGE_SIZE));
+  const label = el('crm360-page-label');
+  if (label) label.textContent = crm360TimelineTotal ? ('Page ' + crm360TlPage + ' of ' + totalPages + ' · ' + crm360TimelineTotal + ' event(s)') : '';
+  const prev = el('crm360-prev-btn');
+  if (prev) prev.disabled = crm360TlPage <= 1;
+  const next = el('crm360-next-btn');
+  if (next) next.disabled = crm360TlPage >= totalPages;
+}
+function crm360TlNav(dir) {
+  const totalPages = Math.max(1, Math.ceil(crm360TimelineTotal / CRM360_TL_PAGE_SIZE));
+  const target = crm360TlPage + (dir > 0 ? 1 : -1);
+  if (target < 1 || target > totalPages || !crmSelectedId) return;
+  crm360TlPage = target;
+  loadCrm360Timeline(crmSelectedId);
 }
 function crm360SetKind(k) { crm360Kind = k || ''; if (crmSelectedId) renderCrm360(crmSelectedId); }
 
@@ -3940,7 +3955,7 @@ function crm360SetKind(k) { crm360Kind = k || ''; if (crmSelectedId) renderCrm36
 async function loadCrm360Whatsapp(customerId) {
   const box = el('crm360-events');
   if (!box) return;
-  const more = el('crm360-more-btn');
+  const more = el('crm360-pager');
   if (more) more.style.display = 'none';
   box.innerHTML = '<div class="text-muted small">Loading conversations…</div>';
   const data = await apiJson('api/crm/customers/' + customerId + '/whatsapp').catch(() => null);
@@ -3961,7 +3976,7 @@ async function loadCrm360Whatsapp(customerId) {
     + (t.last_body ? '<div class="small">' + escapeHtml(String(t.last_body).slice(0, 120)) + '</div>' : '')
     + '<div class="small text-muted">' + (t.assigned_username ? '@' + escapeHtml(t.assigned_username) + ' · ' : '') + crm360Fmt(t.last_at || t.updated_at) + '</div></div>').join('');
 }
-function crm360LoadMore() { if (crmSelectedId) loadCrm360Timeline(crmSelectedId, true); }
+
 function crm360Call() { const b = el('crm-call-primary'); if (b) b.click(); }
 function crm360OpenTasks() {
   // Tasks live on their own page now; open it filtered to this customer.
