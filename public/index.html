@@ -7,7 +7,9 @@
 <link rel="stylesheet" href="vendor/bootstrap.min.css">
 <style>
   html, body { min-height: 100%; }
-  body { background: #f1f3f4; overflow-y: auto; }
+  html, body { height: 100%; }
+  body { background: #f1f3f4; overflow: hidden; display: flex; flex-direction: column; height: 100vh; }
+  body > nav { flex: 0 0 auto; }
   .navbar { background: linear-gradient(90deg, #0b1e3a, #103a52); box-shadow: 0 1px 6px rgba(0,0,0,.25); }
   .navbar-brand { color: #fff; font-weight: 700; letter-spacing: .5px; }
   .nelo-logo { width: 34px; height: 34px; border-radius: 9px; background: #20c997; color: #04382a; font-weight: 800; font-size: 16px; display: inline-flex; align-items: center; justify-content: center; flex: none; }
@@ -30,8 +32,8 @@
   #status-line { font-size: .9rem; }
   .view { display: none; }
   .view.active { display: block; }
-  #view-report-builder.active { display: flex; flex-direction: column; height: calc(100vh - 56px); min-height: 520px; overflow: hidden; padding-bottom: 12px; }
-  .main-wrap { padding-bottom: 1rem; overflow-y: auto; max-height: calc(100vh - 56px); }
+  #view-report-builder.active { display: flex; flex-direction: column; height: 100%; min-height: 520px; overflow: hidden; padding-bottom: 12px; }
+  .main-wrap { padding-bottom: 1rem; overflow-y: auto; flex: 1 1 auto; min-height: 0; }
   #view-report-builder { overflow: hidden; }
   #rb-sql { min-height: 60px; max-height: none; resize: vertical; flex: 1; }
   #view-report-builder .card-body { padding: 12px 14px; }
@@ -133,8 +135,8 @@
   .crm-badge-vip { background:#fef3c7; color:#92400e; }
   .crm-badge-blacklist { background:#fee2e2; color:#991b1b; }
   .crm-badge-normal { background:#f1f5f9; color:#475569; }
-  #view-crm.active { height: calc(100vh - 100px); min-height: 560px; }
-  .crm-layout { display:grid; grid-template-columns: 32% 1fr; gap:16px; align-items: stretch; min-height: calc(100vh - 100px); height: 100%; }
+  #view-crm.active { display: flex; flex-direction: column; height: 100%; min-height: 560px; }
+  .crm-layout { display:grid; grid-template-columns: 32% 1fr; gap:16px; align-items: stretch; flex: 1 1 auto; min-height: 0; }
   @media (max-width: 992px){ #view-crm.active { height: auto; } .crm-layout { grid-template-columns: 1fr; min-height: 0; height: auto; } }
   .crm-left-card { height: 100%; display:flex; flex-direction:column; min-height: 0; }
   .crm-right-col { height: 100%; min-height: 0; gap: 12px !important; }
