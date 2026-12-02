@@ -2904,7 +2904,7 @@ function setStatus(text, color) {
     else { dot.style.background = '#adb5bd'; dot.style.boxShadow = 'none'; }
   }
   const line = el('status-line'); if (!line) return;
-  if (text === 'connected' || text === 'connecting...') { line.textContent = ''; line.style.display = 'none'; return; }
+  if (/^(re)?connect/i.test(text)) { line.textContent = ''; line.style.display = 'none'; return; }
   line.textContent = text; line.className = 'navbar-text ' + c; line.style.display = '';
 }
 function tryConnect() { if (!token() && !issabelSso) { setStatus('unauthorized', 'text-danger'); return; } openSocket(); }
