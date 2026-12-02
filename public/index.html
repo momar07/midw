@@ -2795,7 +2795,21 @@ async function fetchCrmSession() {
     const d = await r.json().catch(()=>null);
     if (!r.ok) {
       if (d && d.error === 'not_linked') { crmShowUnlinked(d.issabel_user || ''); return { role: 'unlinked' }; }
-      if (d && /already used/.test(d.error || '')) { setStatus('session link already used — reopen the page from Issabel', 'text-danger'); }
+      if (d && /already used/.test(d.error || '') && !window.__crmSsoRetried) {
+        // The same shell URL loaded twice in this tab (theme reload,
+        // tab restore): the token was already exchanged HERE, so the
+        // tab's stored session is the same user's — fall back to it.
+        let stored = '';
+        try { stored = sessionStorage.getItem('crm_sso_session') || ''; } catch (e) {}
+        if (stored) {
+          window.__crmSsoRetried = true;
+          authToken = stored;
+          issabelSso = '';
+          try { history.replaceState(null, '', location.pathname + location.hash); } catch (e) {}
+          return fetchCrmSession();
+        }
+        setStatus('session link already used — reopen the page from Issabel', 'text-danger');
+      }
       return null;
     }
     if (!d || !d.ok) return null;
