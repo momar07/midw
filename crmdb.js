@@ -398,6 +398,8 @@ async function ensureSchema() {
     // Ownership & distribution (CRM Phase 2): assignment stamps.
     await addColumnIfMissing('crm_customers', 'owner_assigned_at',
         'ALTER TABLE crm_customers ADD COLUMN owner_assigned_at DATETIME NULL');
+    await addColumnIfMissing('crm_quotations', 'replied_at',
+        'ALTER TABLE crm_quotations ADD COLUMN replied_at DATETIME NULL');
     await addColumnIfMissing('crm_customers', 'first_contact_at',
         'ALTER TABLE crm_customers ADD COLUMN first_contact_at DATETIME NULL');
     await addColumnIfMissing('crm_customers', 'first_contact_breaches',

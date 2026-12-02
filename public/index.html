@@ -4286,7 +4286,7 @@ async function loadQuotationsPage() {
   const d = await apiJson('/api/crm/quotations' + (qs.length ? '?' + qs.join('&') : '')).catch(() => null);
   const rows = (d && d.quotations) || [];
   tbody.innerHTML = rows.length ? rows.map(r =>
-    '<tr role="button" onclick="crmOpenQuotationEditor(' + r.id + ')"><td class="mono fw-semibold">' + escapeHtml(r.number || ('#' + r.id)) + (Number(r.revision) > 1 ? ' <span class="badge bg-light text-dark border">Rev.' + r.revision + '</span>' : '') + '</td>'
+    '<tr role="button" onclick="crmOpenQuotationEditor(' + r.id + ')"><td class="mono fw-semibold">' + escapeHtml(r.number || ('#' + r.id)) + (Number(r.revision) > 1 ? ' <span class="badge bg-light text-dark border">Rev.' + r.revision + '</span>' : '') + (r.replied_at ? ' <span class="badge text-bg-success">💬 replied</span>' : '') + '</td>'
     + '<td>' + escapeHtml(r.customer_name || '') + '<div class="small text-muted mono">' + escapeHtml(r.customer_phone || '') + '</div></td>'
     + '<td class="fw-semibold">' + crmMoney(r.total) + '</td>'
     + '<td>' + crmQuoStatusBadge(r.status) + '</td>'
@@ -4454,6 +4454,10 @@ function renderQuoEditor() {
   if (e.id) {
     buttons += '<button class="btn btn-sm btn-outline-dark" type="button" onclick="crmQuoDoc(\'print\')">🖨 Print</button> '
       + '<button class="btn btn-sm btn-outline-dark" type="button" onclick="crmQuoDoc(\'pdf\')">PDF</button> ';
+    if (e.status === 'draft' || e.status === 'sent') {
+      buttons += '<button class="btn btn-sm btn-success" type="button" onclick="crmQuoSendWhatsapp(\'document\')">📲 WhatsApp PDF</button> '
+        + '<button class="btn btn-sm btn-outline-success" type="button" onclick="crmQuoSendWhatsapp(\'text\')">💬 WhatsApp text</button> ';
+    }
   }
   if (e.status === 'sent') {
     buttons += '<button class="btn btn-sm btn-success" type="button" onclick="crmQuoSetStatus(\'accepted\')">✓ Accepted</button> '
@@ -4469,6 +4473,7 @@ function renderQuoEditor() {
   wrap.innerHTML =
     '<div class="card mb-2"><div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">'
     + '<strong>' + (e.id ? ('Quotation ' + escapeHtml(e.number || '')) : 'New Quotation') + '</strong>' + crmQuoStatusBadge(e.status)
+    + (e.replied_at ? '<span class="badge text-bg-success">💬 Customer replied ' + escapeHtml(fmtWhen(e.replied_at)) + '</span>' : '')
     + '<span class="d-flex flex-wrap gap-1">' + buttons + '</span></div>'
     + '<div class="card-body">'
     + '<div class="row g-3"><div class="col-md-7"><label class="form-label fw-semibold">Customer</label>' + custBlock + '</div>'
@@ -4546,6 +4551,22 @@ async function crmQuoMoveDealWon() {
   const r = await apiJson('/api/crm/deals/' + crmQuoEdit.deal_id, { method: 'PATCH', body: JSON.stringify({ stage: 'Won' }) }).catch(e => ({ __err: e.message || 'Failed' }));
   if (!r || r.__err) { showCrmToast((r && r.__err) || 'Failed', 'danger'); return; }
   showCrmToast('Deal moved to Won', 'success');
+}
+// Sends the quotation through the WhatsApp module (PDF document or
+// text summary). Unsaved edits are saved first; a draft becomes Sent
+// (follow-up task included) when the send is accepted by the queue.
+async function crmQuoSendWhatsapp(mode) {
+  if (!crmQuoEdit) return;
+  if (crmQuoEdit.status === 'draft') { const id = await crmQuoSave(); if (!id) return; }
+  if (!crmQuoEdit.id) return;
+  showCrmToast('Sending on WhatsApp…', 'The quotation is being queued on the WhatsApp line');
+  const data = await apiJson('/api/crm/quotations/' + crmQuoEdit.id + '/send-whatsapp', { method: 'POST', body: JSON.stringify({ mode }) }).catch(e => ({ __err: e.message || 'Failed' }));
+  if (!data || data.__err || !data.ok) {
+    showCrmToast('WhatsApp send refused', ((data && (data.message || data.__err)) || 'Unknown error'), 'danger');
+    return;
+  }
+  showCrmToast('Quotation queued on WhatsApp', 'It delivers through the WhatsApp queue' + (data.ticket_id ? ' · conversation #' + data.ticket_id : ''));
+  await crmOpenQuotationEditor(crmQuoEdit.id);
 }
 async function crmQuoDoc(kind) {
   const id = crmQuoEdit && crmQuoEdit.id;

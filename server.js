@@ -2331,6 +2331,36 @@ app.put('/api/crm/quotations/:id', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// The shared "marked sent" transition: stamps the row, opens the
+// follow-up task (Settings delay, due at 10:00), writes the timeline
+// event and notifies. Used by the status endpoint and the WhatsApp
+// send, so both paths behave identically.
+async function quoApplySent(id, via, auth) {
+    const full = await quoLoad(id);
+    if (!full) return null;
+    const q = full.quotation;
+    await crmdb.pool.execute("UPDATE crm_quotations SET status = 'sent', sent_at = NOW(), sent_via = ? WHERE id = ?",
+        [String(via || 'manual').slice(0, 20), id]);
+    const settings = await crmdb.getSettings();
+    let taskId = null;
+    const days = parseInt(settings.quo_followup_days, 10) || 0;
+    const assignee = q.owner_agent_id || (auth && auth.agent_id) || null;
+    if (days > 0 && assignee) {
+        const due = new Date(Date.now() + days * 86400000);
+        due.setHours(10, 0, 0, 0);
+        const [tr] = await crmdb.pool.execute(
+            'INSERT INTO crm_tasks (customer_id, title, notes, assigned_agent_id, created_by_agent_id, priority, due_at) VALUES (?,?,?,?,?,?,?)',
+            [q.customer_id, 'Follow up — ' + q.number, 'Quotation follow-up for ' + q.number + ' (' + q.total + ' ' + q.currency + ')',
+             assignee, (auth && auth.agent_id) || null, 'Medium', due.toISOString().slice(0, 19).replace('T', ' ')]);
+        taskId = tr.insertId;
+        await crmdb.pool.execute('UPDATE crm_quotations SET followup_task_id = ? WHERE id = ?', [taskId, id]);
+    }
+    await crmdb.timeline({ customer_id: q.customer_id, kind: 'quotation', title: 'Quotation ' + q.number + ' sent', detail: 'Total ' + q.total + ' ' + q.currency + (via === 'whatsapp' ? ' · via WhatsApp' : ''), ref_type: 'quotation', ref_id: id, actor_agent_id: (auth && auth.agent_id) || null });
+    const after = await quoLoad(id);
+    broadcastCrmQuotation(after.quotation, 'sent', 'Quotation ' + q.number + ' sent · ' + (after.quotation.customer_name || ''));
+    return { quotation: after.quotation, followup_task_id: taskId };
+}
+
 app.post('/api/crm/quotations/:id/status', async (req, res) => {
     try {
         const id = parseInt(req.params.id, 10);
@@ -2342,26 +2372,8 @@ app.post('/api/crm/quotations/:id/status', async (req, res) => {
         const auth = getCrmAuth(req);
         if (to === 'sent') {
             if (q.status !== 'draft') return res.status(409).json({ error: 'only a draft can be marked sent' });
-            await crmdb.pool.execute("UPDATE crm_quotations SET status = 'sent', sent_at = NOW(), sent_via = ? WHERE id = ?",
-                [String((req.body || {}).via || 'manual').slice(0, 20), id]);
-            const settings = await crmdb.getSettings();
-            let taskId = null;
-            const days = parseInt(settings.quo_followup_days, 10) || 0;
-            const assignee = q.owner_agent_id || (auth && auth.agent_id) || null;
-            if (days > 0 && assignee) {
-                const due = new Date(Date.now() + days * 86400000);
-                due.setHours(10, 0, 0, 0);
-                const [tr] = await crmdb.pool.execute(
-                    'INSERT INTO crm_tasks (customer_id, title, notes, assigned_agent_id, created_by_agent_id, priority, due_at) VALUES (?,?,?,?,?,?,?)',
-                    [q.customer_id, 'Follow up — ' + q.number, 'Quotation follow-up for ' + q.number + ' (' + q.total + ' ' + q.currency + ')',
-                     assignee, (auth && auth.agent_id) || null, 'Medium', due.toISOString().slice(0, 19).replace('T', ' ')]);
-                taskId = tr.insertId;
-                await crmdb.pool.execute('UPDATE crm_quotations SET followup_task_id = ? WHERE id = ?', [taskId, id]);
-            }
-            await crmdb.timeline({ customer_id: q.customer_id, kind: 'quotation', title: 'Quotation ' + q.number + ' sent', detail: 'Total ' + q.total + ' ' + q.currency, ref_type: 'quotation', ref_id: id, actor_agent_id: (auth && auth.agent_id) || null });
-            const after = await quoLoad(id);
-            broadcastCrmQuotation(after.quotation, 'sent', 'Quotation ' + q.number + ' sent · ' + (after.quotation.customer_name || ''));
-            return res.json({ ok: true, quotation: after.quotation, followup_task_id: taskId });
+            const done = await quoApplySent(id, String((req.body || {}).via || 'manual'), auth);
+            return res.json({ ok: true, quotation: done.quotation, followup_task_id: done.followup_task_id });
         }
         if (to === 'accepted' || to === 'rejected') {
             if (q.status !== 'sent') return res.status(409).json({ error: 'only a sent quotation can be decided' });
@@ -2375,6 +2387,60 @@ app.post('/api/crm/quotations/:id/status', async (req, res) => {
             return res.json({ ok: true, quotation: after.quotation });
         }
         return res.status(400).json({ error: 'unsupported transition' });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Send the quotation itself on WhatsApp, through the WhatsApp
+// service's internal crm-send (which rides the outbound queue with
+// every guardrail). mode 'document' sends the PDF; mode 'text' sends
+// a bilingual summary. A successful send of a DRAFT runs the same
+// marked-sent transition as the manual button (follow-up task
+// included); a refusal by the WhatsApp side (reply-first, closed
+// 24h window, paused channel…) is surfaced to the agent verbatim.
+app.post('/api/crm/quotations/:id/send-whatsapp', async (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        const full = await quoLoad(id);
+        if (!full) return res.status(404).json({ error: 'not found' });
+        const q = full.quotation;
+        if (!(await crmCan(req, 'quotations.edit', q.owner_agent_id, q.created_by_agent_id))) return res.status(403).json({ error: 'not your quotation' });
+        if (q.status !== 'draft' && q.status !== 'sent') return res.status(409).json({ error: 'only a draft or sent quotation can be sent on WhatsApp' });
+        const phone = String(q.customer_phone || '').replace(/\D/g, '');
+        if (phone.length < 7) return res.status(422).json({ error: 'the customer has no usable phone number' });
+        const mode = (req.body || {}).mode === 'text' ? 'text' : 'document';
+        const settings = await crmdb.getSettings();
+        const payload = { phone, mode, ref: 'quotation ' + q.number, contact_name: q.customer_name || '' };
+        if (mode === 'document') {
+            let buf;
+            try { buf = await buildQuotationPdfBuffer(full, settings); }
+            catch (e) { return res.status(e.status || 500).json({ error: e.message }); }
+            payload.filename = (q.number || 'quotation') + '.pdf';
+            payload.mimetype = 'application/pdf';
+            payload.caption = 'عرض سعر ' + q.number + ' · Quotation ' + q.number + ' — ' + (settings.quo_company_name || 'Nelo');
+            payload.content_base64 = buf.toString('base64');
+        } else {
+            const lines = (full.items || []).map((it, i) => (i + 1) + '. ' + it.description + ' × ' + (Number(it.qty) || 0) + ' = ' + quoMoney(it.line_total, ''));
+            payload.text = 'عرض سعر · Quotation ' + q.number + '\n' + lines.join('\n')
+                + '\nالإجمالي · Total: ' + quoMoney(q.total, q.currency)
+                + (q.valid_until ? '\nصالح حتى · Valid until: ' + String(q.valid_until).slice(0, 10) : '')
+                + '\n' + (settings.quo_company_name || 'Nelo');
+        }
+        const r = await waInternalPost('/internal/crm-send', payload, 20000);
+        if (!r || !r.ok) {
+            return res.status(422).json({ error: 'whatsapp_send_refused', message: String((r && r.error) || 'the WhatsApp service did not answer') });
+        }
+        const auth = getCrmAuth(req);
+        let after = full.quotation;
+        if (q.status === 'draft') {
+            const done = await quoApplySent(id, 'whatsapp', auth);
+            after = done.quotation;
+        } else {
+            // A re-send re-arms the reply watch: the next customer
+            // reply stamps replied_at and notifies again.
+            await crmdb.pool.execute('UPDATE crm_quotations SET replied_at = NULL WHERE id = ?', [id]);
+            await crmdb.timeline({ customer_id: q.customer_id, kind: 'quotation', title: 'Quotation ' + q.number + ' re-sent via WhatsApp', detail: mode, ref_type: 'quotation', ref_id: id, actor_agent_id: (auth && auth.agent_id) || null });
+        }
+        res.json({ ok: true, quotation: after, ticket_id: r.json && r.json.ticket_id, queue_id: r.json && r.json.queue_id, provider_type: r.json && r.json.provider_type });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -2599,22 +2665,22 @@ function quoPara(doc, s, xRight, y, maxWidth, lineGap) {
     return cy;
 }
 
-app.get('/api/crm/quotations/:id/pdf', async (req, res) => {
-    try {
-        const full = await quoLoad(parseInt(req.params.id, 10));
-        if (!full) return res.status(404).json({ error: 'not found' });
-        if (!(await crmCan(req, 'quotations.edit', full.quotation.owner_agent_id, full.quotation.created_by_agent_id))) {
-            return res.status(403).json({ error: 'not your quotation' });
-        }
+// Builds the quotation PDF into a Buffer (used by the download route
+// and by the WhatsApp send, which needs the bytes themselves).
+function buildQuotationPdfBuffer(full, s) {
+    return new Promise((resolve, reject) => {
         let PDFDocument;
-        try { PDFDocument = require('pdfkit'); } catch (e) { return res.status(501).json({ error: 'pdf library not installed yet — run the middleware update' }); }
-        if (!quoFontsReady()) { try { ensureQuoFonts(); } catch (e) {} return res.status(501).json({ error: 'quotation fonts are being prepared — try again in a few seconds' }); }
+        try { PDFDocument = require('pdfkit'); } catch (e) { const err = new Error('pdf library not installed yet — run the middleware update'); err.status = 501; return reject(err); }
+        if (!quoFontsReady()) { try { ensureQuoFonts(); } catch (e) {} const err = new Error('quotation fonts are being prepared — try again in a few seconds'); err.status = 501; return reject(err); }
+        const chunks = [];
+        const { Writable } = require('stream');
+        const sink = new Writable({ write(chunk, enc, cb) { chunks.push(chunk); cb(); } });
+        sink.on('finish', () => resolve(Buffer.concat(chunks)));
+        sink.on('error', reject);
+        try {
         const q = full.quotation;
-        const s = await crmdb.getSettings();
         const doc = new PDFDocument({ size: 'A4', margins: { top: 44, bottom: 44, left: 46, right: 46 } });
-        res.setHeader('Content-Type', 'application/pdf');
-        res.setHeader('Content-Disposition', 'inline; filename="' + (q.number || 'quotation') + '.pdf"');
-        doc.pipe(res);
+        doc.pipe(sink);
         doc.registerFont('amiri', quoFontPath('regular'));
         doc.registerFont('amiri-bold', quoFontPath('bold'));
         const L = doc.page.margins.left;
@@ -2684,7 +2750,23 @@ app.get('/api/crm/quotations/:id/pdf', async (req, res) => {
         doc.font('amiri').fontSize(10).fillColor('#666666');
         quoLine(doc, 'شكرًا لتعاملكم معنا · Thank you for your business', (L + R) / 2, y, 'center');
         doc.end();
-    } catch (e) { res.status(500).json({ error: e.message }); }
+        } catch (e) { reject(e); }
+    });
+}
+
+app.get('/api/crm/quotations/:id/pdf', async (req, res) => {
+    try {
+        const full = await quoLoad(parseInt(req.params.id, 10));
+        if (!full) return res.status(404).json({ error: 'not found' });
+        if (!(await crmCan(req, 'quotations.edit', full.quotation.owner_agent_id, full.quotation.created_by_agent_id))) {
+            return res.status(403).json({ error: 'not your quotation' });
+        }
+        const s = await crmdb.getSettings();
+        const buf = await buildQuotationPdfBuffer(full, s);
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', 'inline; filename="' + (full.quotation.number || 'quotation') + '.pdf"');
+        res.send(buf);
+    } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
 });
 
 // Workflow automation (Phase 2): supervisor-built event rules.
@@ -3280,6 +3362,34 @@ async function crmRegisterWhatsappContact(opts) {
     }
     return { customer_id: found.id, created: found.created, owner_agent_id: ownerAgentId, claimed };
 }
+
+// The WhatsApp service reports a customer reply here: any SENT
+// quotation of that customer gets its replied_at stamp, its
+// follow-up task completes, the timeline notes it and the owner is
+// notified — the follow-up loop closes itself.
+app.post('/internal/crm/whatsapp-reply', async (req, res) => {
+    if (!config.adminToken) return res.status(404).json({ error: 'the admin hook is off' });
+    const header = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    if (header !== config.adminToken) return res.status(401).json({ error: 'unauthorized' });
+    try {
+        const phone = String((req.body || {}).phone || '').trim();
+        if (!phone) return res.status(400).json({ error: 'phone is required' });
+        const cust = await crmdb.findCustomerByPhone(phone).catch(() => null);
+        if (!cust) return res.json({ ok: true, matched: false });
+        const [rows] = await crmdb.pool.execute(
+            "SELECT id, number, followup_task_id FROM crm_quotations WHERE customer_id = ? AND status = 'sent' AND replied_at IS NULL ORDER BY id DESC LIMIT 10", [cust.id]);
+        for (const q of rows) {
+            await crmdb.pool.execute('UPDATE crm_quotations SET replied_at = COALESCE(replied_at, NOW()) WHERE id = ?', [q.id]);
+            if (q.followup_task_id) {
+                await crmdb.pool.execute("UPDATE crm_tasks SET status = 'Done' WHERE id = ? AND status <> 'Done'", [q.followup_task_id]).catch(() => {});
+            }
+            await crmdb.timeline({ customer_id: cust.id, kind: 'quotation', title: 'Customer replied on WhatsApp · ' + q.number, detail: 'The follow-up loop is closed', ref_type: 'quotation', ref_id: q.id, actor_agent_id: null });
+            const full = await quoLoad(q.id);
+            if (full) broadcastCrmQuotation(full.quotation, 'replied', 'Customer replied on WhatsApp · ' + q.number);
+        }
+        res.json({ ok: true, matched: rows.length > 0, quotations: rows.map(r => r.id) });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
 
 app.post('/internal/crm/register-contact', async (req, res) => {
     if (!config.adminToken) return res.status(404).json({ error: 'the admin hook is off' });

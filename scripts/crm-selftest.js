@@ -615,6 +615,15 @@ async function testSources() {
         const ft = await q1('SELECT followup_task_id FROM crm_quotations WHERE id = ?', [qid]);
         check('follow-up task opened on send', !!(ft && ft.followup_task_id), ft ? String(ft.followup_task_id) : 'none');
         if (ft && ft.followup_task_id) fx.tasks.push(ft.followup_task_id);
+        const custRow = await q1('SELECT phone FROM crm_customers WHERE id = ?', [custId]);
+        const reply = await api('POST', '/internal/crm/whatsapp-reply', { phone: custRow && custRow.phone });
+        check('whatsapp-reply matches the sent quotation', reply.status === 200 && !!reply.json && reply.json.matched === true, 'HTTP ' + reply.status + ' ' + JSON.stringify(reply.json));
+        const qr = await q1('SELECT replied_at FROM crm_quotations WHERE id = ?', [qid]);
+        check('reply stamps replied_at', !!(qr && qr.replied_at), qr ? String(qr.replied_at) : 'none');
+        if (ft && ft.followup_task_id) {
+            const t2 = await q1('SELECT status FROM crm_tasks WHERE id = ?', [ft.followup_task_id]);
+            check('reply completes the follow-up task', t2 && t2.status === 'Done', t2 ? t2.status : 'none');
+        }
         const editSent = await api('PUT', '/api/crm/quotations/' + qid, { items: [{ description: 'x', qty: 1, unit_price: 1 }] });
         check('a sent quotation refuses direct edit (409)', editSent.status === 409, 'HTTP ' + editSent.status);
         const rev = await api('POST', '/api/crm/quotations/' + qid + '/revise', {});
@@ -625,6 +634,10 @@ async function testSources() {
             const t = await q1('SELECT status FROM crm_tasks WHERE id = ?', [ft.followup_task_id]);
             check('follow-up task completed on decision', t && t.status === 'Done', t ? t.status : 'none');
         }
+        const sw = await api('POST', '/api/crm/quotations/' + qid + '/send-whatsapp', { mode: 'text' });
+        check('WhatsApp send refuses a decided quotation (409)', sw.status === 409, 'HTTP ' + sw.status);
+        const anon = await apiAnon('POST', '/internal/crm/whatsapp-reply', { phone: '01000000000' });
+        check('whatsapp-reply refuses anonymous callers (401)', anon.status === 401 || anon.status === 404, 'HTTP ' + anon.status);
     });
 
     // Issabel SSO identity: forged refused, real resolves + exchanges
