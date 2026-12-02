@@ -576,6 +576,7 @@
             <button class="crm-filter-pill agent-only" id="crm-owner-mine" type="button">My Customers</button>
             <button class="crm-filter-pill" id="crm-owner-pool" type="button">Lead pool</button>
             <select class="form-select form-select-sm" id="crm-category-filter" style="width:auto;min-width:150px"><option value="">All Categories</option></select>
+            <select class="form-select form-select-sm" id="crm-dir-source" style="width:auto;min-width:140px" onchange="crmDirSourceChanged()"><option value="">All sources</option></select>
           </div>
           <input type="search" class="form-control" id="crm-search" placeholder="Search by name, phone, company...">
           <div class="d-flex flex-wrap gap-1 align-items-center mt-2">
@@ -648,6 +649,7 @@
               </div>
               <div class="col-md-4"><label class="form-label">Email</label><input class="form-control" id="crm-email"></div>
               <div class="col-md-4"><label class="form-label">Category</label><select class="form-select" id="crm-category"><option value="NORMAL">Normal</option><option value="VIP">VIP</option><option value="LEAD">Lead</option><option value="PROSPECT">Prospect</option><option value="ACTIVE_CLIENT">Active Client</option><option value="BLACKLIST">Blacklist</option></select></div>
+              <div class="col-md-4"><label class="form-label">Source</label><select class="form-select" id="crm-source"><option value="">— Choose a source… —</option></select></div>
               <div class="col-md-4"><label class="form-label">Assigned Agent</label><select class="form-select" id="crm-assigned-agent"><option value="">Unassigned</option></select></div>
               <div class="col-12"><label class="form-label">Address</label><input type="text" class="form-control" id="crm-address"></div>
             </div>
@@ -915,6 +917,21 @@
         <div class="mt-3 d-flex gap-2 align-items-center">
           <button type="button" class="btn btn-primary" onclick="saveCrmDispositions()">Save dispositions</button>
           <span class="small text-muted" id="crm-disp-msg"></span>
+        </div>
+      </div>
+    </div>
+    <div class="card mb-2">
+      <div class="card-header"><strong>Customer sources</strong></div>
+      <div class="card-body">
+        <p class="small text-muted mb-2">Where a customer came from. The list is picked on every manual create; system entry points stamp their own (WhatsApp registration writes “WhatsApp”). Switching a source off keeps it on existing customers — it only leaves the picker.</p>
+        <div id="crm-src-list"><div class="text-muted small">Loading…</div></div>
+        <div class="d-flex flex-wrap gap-2 align-items-end mt-2 border-top pt-2">
+          <div><label class="form-label small mb-1">New source name</label><input class="form-control form-control-sm" id="crm-src-new-name" placeholder="e.g. Instagram"></div>
+          <button type="button" class="btn btn-sm btn-primary" onclick="crmSrcAdd()">+ Add source</button>
+        </div>
+        <div class="mt-3 d-flex gap-2 align-items-center">
+          <button type="button" class="btn btn-primary" onclick="saveCrmSources()">Save sources</button>
+          <span class="small text-muted" id="crm-src-msg"></span>
         </div>
       </div>
     </div>
@@ -1226,7 +1243,11 @@ function showView(name) {
     name = normalizeViewName(name);
     if (authMode === 'agent' && ['monitor','reports','report-builder','agents','pauses','recordings'].indexOf(name) !== -1) name = 'crm';
     const targetHash = '#' + (raw || name);
-    if (location.hash !== targetHash) { location.hash = targetHash; return; }
+    // Rewrite the hash only when the VIEW differs — extra parameters
+    // on the same view (e.g. #crm&customer=12 from a WhatsApp deep
+    // link) must survive, or the target page never sees them.
+    const curViewPart = (location.hash || '').replace(/^#/, '').split(/[?&]/)[0];
+    if (curViewPart !== (raw || name)) { location.hash = targetHash; return; }
     for (const view of document.querySelectorAll('.view')) {
       const on = view.id === 'view-' + name;
       view.classList.toggle('active', on);
@@ -3237,6 +3258,8 @@ let crmCategories = [];
 let crmAgentsList = [];
 let crmOwnerFilter = 'all';
 let crmCategoryFilter = '';
+let crmSourceFilter = '';
+function crmDirSourceChanged() { crmSourceFilter = el('crm-dir-source') ? (el('crm-dir-source').value || '') : ''; crmPage = 1; loadCrmCustomers(); }
 let crmLogContext = { cdr_uniqueid: '', agent_ext: '' };
 let crmCustomerTickets = [];
 let crmQueueTickets = [];
@@ -3257,6 +3280,7 @@ function crmCategoryLabel(code) {
 async function initCrmView() {
   try { await Promise.all([loadCrmLogDispositions(), loadCrmCategories(), loadCrmAgentsForSelects(), loadCrmCompaniesPicker(), loadCrmFieldDefs(), loadCrmSegments()]); } catch(e) {}
   crmWireGlobalSearch();
+  if (!crmSourcesCache.length) loadCrmSources();
   if (!crmCustomers.length) loadCrmCustomers();
   // Deep link from the WhatsApp module's CRM chip: #crm&customer=<id>
   // opens that customer's 360 directly, once per page load.
@@ -3325,6 +3349,7 @@ async function loadCrmCustomers() {
   const qs = new URLSearchParams({ page: String(crmPage), limit: String(crmLimit), owner: crmOwnerFilter || 'all' });
   if (q) qs.set('q', q);
   if (crmCategoryFilter) qs.set('category', crmCategoryFilter);
+  if (crmSourceFilter) qs.set('source', crmSourceFilter);
   const data = await apiJson('api/crm/customers?' + qs.toString()).catch(()=>({rows:[],total:0,page:1,limit:crmLimit}));
   crmCustomers = data.rows || [];
   crmTotal = data.total || 0;
@@ -3793,6 +3818,11 @@ function fillCrmProfile(c) {
   if (el('crm-address')) el('crm-address').value = c.address || '';
   const cat = (c.category_code || (c.tag === 'VIP' ? 'VIP' : c.tag === 'Blacklist' ? 'BLACKLIST' : 'NORMAL')).toUpperCase();
   if (el('crm-category')) el('crm-category').value = cat;
+  if (el('crm-source')) {
+    if (!crmSourcesCache.length) loadCrmSources();
+    fillCrmSourceSelects(c.source || '');
+    el('crm-source').value = c.source || '';
+  }
   if (el('crm-assigned-agent')) el('crm-assigned-agent').value = c.assigned_agent_id ? String(c.assigned_agent_id) : '';
   if (el('crm-profile-title')) el('crm-profile-title').textContent = 'Customer Profile — #' + c.id;
 }
@@ -3829,11 +3859,15 @@ async function saveCrmCustomer() {
     company_id: (el('crm-company-id') && el('crm-company-id').value) ? parseInt(el('crm-company-id').value, 10) : null,
     email: (el('crm-email') && el('crm-email').value || '').trim(),
     category_code: (el('crm-category') && el('crm-category').value) || 'NORMAL',
+    source: (el('crm-source') && el('crm-source').value) || '',
     assigned_agent_id: (el('crm-assigned-agent') && el('crm-assigned-agent').value) || '',
     address: (el('crm-address') && el('crm-address').value || '').trim(),
     custom_fields: collectCrmCustomFields(),
   };
   if (!body.full_name || !body.primary_phone) { if (el('crm-profile-msg')) el('crm-profile-msg').textContent = 'Full name and primary phone are required.'; return; }
+  // A manual create always names its source (system entry points
+  // stamp theirs automatically).
+  if (!(Number.isFinite(id) && id > 0) && !body.source) { if (el('crm-profile-msg')) el('crm-profile-msg').textContent = 'Choose a source for the new customer.'; return; }
   const path = Number.isFinite(id) && id > 0 ? ('api/crm/customers/' + id) : 'api/crm/customers';
   const method = Number.isFinite(id) && id > 0 ? 'PUT' : 'POST';
   const data = await apiJson(path, { method, body: JSON.stringify(body) }).catch(e => ({ __err: e.message || 'Save failed' }));
@@ -5076,7 +5110,89 @@ async function initCrmSettings() {
     if (el('crm-disp-required')) el('crm-disp-required').checked = !!s.dispositions_required;
     crmDispEnabledChanged();
     loadCrmDispositions();
+    loadCrmSources();
   } catch (e) { showCrmToast(e.message || 'Settings load failed', 'danger'); }
+}
+
+// ---- Customer sources (managed list) ----
+let crmSourcesRows = [];
+let crmSourcesCache = [];
+async function loadCrmSources() {
+  const data = await apiJson('/api/crm/sources?all=1').catch(() => null);
+  crmSourcesRows = (data && data.rows) || [];
+  crmSourcesCache = crmSourcesRows.filter(r => Number(r.is_active) === 1);
+  renderCrmSources();
+  fillCrmSourceSelects();
+}
+function renderCrmSources() {
+  const wrap = el('crm-src-list');
+  if (!wrap) return;
+  if (!crmSourcesRows.length) { wrap.innerHTML = '<div class="text-muted small">No sources yet.</div>'; return; }
+  wrap.innerHTML = crmSourcesRows.map((r, i) =>
+    '<div class="d-flex flex-wrap gap-2 align-items-center border rounded p-2 mb-1">'
+    + '<input class="form-control form-control-sm" style="max-width:220px" value="' + escapeHtml(r.name || '') + '" data-src-name="' + r.id + '">'
+    + '<label class="small mb-0"><input type="checkbox" data-src-active="' + r.id + '"' + (Number(r.is_active) === 1 ? ' checked' : '') + '> Active</label>'
+    + '<span class="ms-auto d-flex gap-1"><button type="button" class="btn btn-sm btn-outline-secondary" onclick="crmSrcMove(' + r.id + ',-1)" ' + (i === 0 ? 'disabled' : '') + '>↑</button>'
+    + '<button type="button" class="btn btn-sm btn-outline-secondary" onclick="crmSrcMove(' + r.id + ',1)" ' + (i === crmSourcesRows.length - 1 ? 'disabled' : '') + '>↓</button></span>'
+    + '</div>').join('');
+}
+function crmSrcCollect() {
+  for (const r of crmSourcesRows) {
+    const n = document.querySelector('[data-src-name="' + r.id + '"]');
+    const a = document.querySelector('[data-src-active="' + r.id + '"]');
+    if (n) r.name = n.value.trim();
+    if (a) r.is_active = a.checked ? 1 : 0;
+  }
+}
+function crmSrcMove(id, dir) {
+  crmSrcCollect();
+  const i = crmSourcesRows.findIndex(r => r.id === id);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= crmSourcesRows.length) return;
+  const tmp = crmSourcesRows[i]; crmSourcesRows[i] = crmSourcesRows[j]; crmSourcesRows[j] = tmp;
+  crmSourcesRows.forEach((r, ix) => { r.sort_order = ix + 1; });
+  renderCrmSources();
+}
+async function crmSrcAdd() {
+  const inp = el('crm-src-new-name');
+  const name = inp ? inp.value.trim() : '';
+  if (!name) { showCrmToast('Type the source name first', 'warning'); return; }
+  const r = await apiJson('/api/crm/sources', { method: 'POST', body: JSON.stringify({ name }) }).catch(e => ({ __err: e.message }));
+  if (r && r.__err) { showCrmToast(r.__err, 'danger'); return; }
+  if (inp) inp.value = '';
+  showCrmToast('Source added', 'success');
+  loadCrmSources();
+}
+async function saveCrmSources() {
+  crmSrcCollect();
+  for (const r of crmSourcesRows) {
+    if (!r.name) { showCrmToast('Every source needs a name', 'warning'); return; }
+    const resp = await apiJson('/api/crm/sources/' + r.id, { method: 'PUT', body: JSON.stringify({ name: r.name, is_active: r.is_active, sort_order: r.sort_order }) }).catch(e => ({ __err: e.message }));
+    if (resp && resp.__err) { showCrmToast(resp.__err, 'danger'); return; }
+  }
+  if (el('crm-src-msg')) el('crm-src-msg').textContent = 'Saved ' + new Date().toLocaleTimeString();
+  showCrmToast('Sources saved', 'success');
+  loadCrmSources();
+}
+// Fill the customer form picker + the directory filter from the
+// active sources; a value not in the active list (legacy or
+// deactivated) is kept as an extra option so it is never lost.
+function fillCrmSourceSelects(extraValue) {
+  const names = crmSourcesCache.map(r => r.name);
+  const keep = (v) => { if (v && names.indexOf(v) === -1) names.push(v); };
+  const formSel = el('crm-source');
+  const cur = formSel ? formSel.value : '';
+  keep(extraValue || cur);
+  if (formSel) {
+    formSel.innerHTML = '<option value="">— Choose a source… —</option>' + names.map(n => '<option>' + escapeHtml(n) + '</option>').join('');
+    formSel.value = extraValue || cur || '';
+  }
+  const dirSel = el('crm-dir-source');
+  if (dirSel) {
+    const dv = dirSel.value;
+    dirSel.innerHTML = '<option value="">All sources</option>' + crmSourcesCache.map(r => '<option>' + escapeHtml(r.name) + '</option>').join('');
+    dirSel.value = dv || '';
+  }
 }
 
 async function saveCrmSettings() {
@@ -5617,6 +5733,8 @@ async function runFeSelftest() {
       feCheck('strategy select populated (' + (el('crm-set-strategy') || {}).value + ')', true);
       await feWaitFor('dispositions manager', () => { const l = el('crm-disp-list'); return l && !l.textContent.includes('Loading'); });
       feCheck('dispositions manager rendered with the outcomes list', true);
+      await feWaitFor('sources manager', () => { const l = el('crm-src-list'); return l && !l.textContent.includes('Loading') && l.querySelector('[data-src-name]'); });
+      feCheck('sources manager rendered with the managed list', true);
     });
     await feStep('scorecard renders agent rows', async () => {
       showView('crm-scorecard');

@@ -842,6 +842,54 @@ app.get('/api/crm/session', async (req, res) => {
     });
 });
 
+// Customer sources: an admin-managed list (CRM Settings), picked on
+// every manual create and stamped automatically by system entry
+// points (WhatsApp registration writes 'WhatsApp'). Deactivate,
+// never delete — existing customers keep their source string.
+app.get('/api/crm/sources', async (req, res) => {
+    try {
+        const all = String(req.query.all || '') === '1';
+        const [rows] = await crmdb.pool.execute(
+            'SELECT id, name, is_active, sort_order FROM crm_sources' + (all ? '' : ' WHERE is_active = 1') + ' ORDER BY sort_order, id');
+        res.json({ ok: true, rows });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/crm/sources', async (req, res) => {
+    if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
+    try {
+        const name = String((req.body || {}).name || '').trim().slice(0, 80);
+        if (!name) return res.status(400).json({ error: 'name is required' });
+        const [mx] = await crmdb.pool.execute('SELECT COALESCE(MAX(sort_order), 0) AS m FROM crm_sources');
+        const [r] = await crmdb.pool.execute(
+            'INSERT INTO crm_sources (name, is_active, sort_order) VALUES (?, 1, ?)', [name, Number(mx[0].m || 0) + 1]);
+        res.status(201).json({ ok: true, id: r.insertId });
+    } catch (e) {
+        if (e && e.code === 'ER_DUP_ENTRY') return res.status(409).json({ error: 'a source with that name exists' });
+        res.status(500).json({ error: e.message });
+    }
+});
+
+app.put('/api/crm/sources/:id', async (req, res) => {
+    if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
+    try {
+        const id = parseInt(req.params.id, 10);
+        const b = req.body || {};
+        const sets = [];
+        const vals = [];
+        if (b.name !== undefined) { sets.push('name = ?'); vals.push(String(b.name).trim().slice(0, 80)); }
+        if (b.is_active !== undefined) { sets.push('is_active = ?'); vals.push(b.is_active ? 1 : 0); }
+        if (b.sort_order !== undefined) { sets.push('sort_order = ?'); vals.push(parseInt(b.sort_order, 10) || 0); }
+        if (!sets.length) return res.status(400).json({ error: 'nothing to update' });
+        vals.push(id);
+        await crmdb.pool.execute('UPDATE crm_sources SET ' + sets.join(', ') + ' WHERE id = ?', vals);
+        res.json({ ok: true });
+    } catch (e) {
+        if (e && e.code === 'ER_DUP_ENTRY') return res.status(409).json({ error: 'a source with that name exists' });
+        res.status(500).json({ error: e.message });
+    }
+});
+
 app.get('/api/crm/dispositions', async (req, res) => {
     try {
         const all = String((req.query || {}).all || '') === '1';
@@ -1014,6 +1062,8 @@ app.get('/api/crm/customers', async (req, res) => {
             where.push('c.assigned_agent_id = ?'); vals.push(parseInt(owner, 10));
         }
         if (category && category !== 'ALL') { where.push('UPPER(c.category_code) = ?'); vals.push(category); }
+        const source = String(req.query.source || '').trim();
+        if (source) { where.push('c.source = ?'); vals.push(source.slice(0, 80)); }
         const whereSql = where.length ? (' WHERE ' + where.join(' AND ')) : '';
         const [countRows] = await crmdb.pool.execute('SELECT COUNT(*) AS total FROM crm_customers c' + whereSql, vals);
         const [rows] = await crmdb.pool.execute(
@@ -2346,6 +2396,59 @@ app.post('/internal/crm/customer-link', async (req, res) => {
         if (!rows.length) return res.status(404).json({ error: 'customer not found' });
         const token = signToken({ issabel_user: username, exp: now() + 600 });
         res.json({ ok: true, url: '/cc/?issabel_sso=' + token + '#crm&customer=' + customerId });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// One door into the CRM for WhatsApp contact saves (phonebar chat
+// window + the web module, via the internal route below): find-or-
+// create by phone with source 'WhatsApp'; a customer with no owner
+// is claimed by the agent who saved him — an existing owner is
+// never taken over. Returns null when the phone is unusable.
+async function crmRegisterWhatsappContact(opts) {
+    const o = opts || {};
+    const found = await crmdb.findOrCreateCustomer({
+        phone: o.phone, name: o.name || null, source: 'WhatsApp',
+        actor_label: o.actor_label || 'WhatsApp',
+    });
+    if (!found) return null;
+    let ownerAgentId = null;
+    const [rows] = await crmdb.pool.execute('SELECT assigned_agent_id, email FROM crm_customers WHERE id = ? LIMIT 1', [found.id]);
+    if (rows.length) {
+        ownerAgentId = rows[0].assigned_agent_id || null;
+        if (o.email && !rows[0].email) {
+            await crmdb.pool.execute('UPDATE crm_customers SET email = ? WHERE id = ?',
+                [String(o.email).slice(0, 160), found.id]).catch(() => {});
+        }
+    }
+    let claimed = false;
+    if (!ownerAgentId && o.agent_id) {
+        await crmdb.assignOwner(found.id, o.agent_id, 'whatsapp', o.agent_id);
+        ownerAgentId = o.agent_id;
+        claimed = true;
+    }
+    return { customer_id: found.id, created: found.created, owner_agent_id: ownerAgentId, claimed };
+}
+
+app.post('/internal/crm/register-contact', async (req, res) => {
+    if (!config.adminToken) return res.status(404).json({ error: 'the admin hook is off' });
+    const header = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    if (header !== config.adminToken) return res.status(401).json({ error: 'unauthorized' });
+    try {
+        const b = req.body || {};
+        const phone = String(b.phone || '').trim();
+        if (!phone) return res.status(400).json({ error: 'phone is required' });
+        let agentId = null;
+        const uid = parseInt(b.issabel_user_id, 10);
+        if (uid) {
+            const [ar] = await db.pool.execute('SELECT id FROM cc_agents WHERE issabel_user_id = ? AND is_active = 1 LIMIT 1', [uid]);
+            if (ar.length) agentId = ar[0].id;
+        }
+        const r = await crmRegisterWhatsappContact({
+            phone, name: b.name || null, email: b.email || null,
+            agent_id: agentId, actor_label: 'WhatsApp',
+        });
+        if (!r) return res.status(400).json({ ok: false, error: 'phone not recognized' });
+        res.json(Object.assign({ ok: true }, r));
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -4922,20 +5025,16 @@ async function handleWhatsAppContact(entry, msg) {
     let crm = null;
     try {
         const number = String((r.json.contact && r.json.contact.number) || '').trim();
-        const normalized = normalizePhone(number);
-        if (number && normalized) {
-            const [cust] = await crmdb.pool.execute('SELECT id FROM crm_customers WHERE phone_normalized = ? LIMIT 1', [normalized]);
-            if (cust.length) {
-                crm = 'exists';
-            } else {
-                await crmdb.pool.execute(
-                    'INSERT INTO crm_customers (full_name, primary_phone, phone_normalized, secondary_phone, company, email, tag, address, custom_fields, assigned_agent_id, category_code) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-                    [name || number, number, normalized, null, null, email || null, 'NORMAL', null, null, null, 'NORMAL']);
-                crm = 'created';
-            }
+        if (number) {
+            const reg = await crmRegisterWhatsappContact({
+                phone: number, name: name || null, email: email || null,
+                agent_id: session && session.agentId ? session.agentId : null,
+                actor_label: 'WhatsApp',
+            });
+            crm = reg ? (reg.created ? 'created' : 'exists') : 'failed';
         }
     } catch (e) {
-        console.error('whatsapp bridge: CRM find-or-create failed: ' + e.message);
+        console.error('whatsapp bridge: CRM register failed: ' + e.message);
         crm = 'failed';
     }
     return answer(true, crm, null);

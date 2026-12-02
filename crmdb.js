@@ -96,6 +96,12 @@ const TABLES = [
     + 'label VARCHAR(100) NOT NULL, '
     + 'is_active TINYINT(1) DEFAULT 1'
     + ')',
+    'CREATE TABLE IF NOT EXISTS crm_sources ('
+    + 'id INT AUTO_INCREMENT PRIMARY KEY, '
+    + 'name VARCHAR(80) UNIQUE NOT NULL, '
+    + 'is_active TINYINT(1) DEFAULT 1, '
+    + 'sort_order INT DEFAULT 0'
+    + ')',
     'CREATE TABLE IF NOT EXISTS crm_interactions ('
     + 'id INT AUTO_INCREMENT PRIMARY KEY, '
     + 'customer_id INT NOT NULL, '
@@ -389,6 +395,15 @@ async function ensureSchema() {
             }
         }
     } catch (e) { console.warn('crm_dispositions seed: ' + e.message); }
+    try {
+        const [rows] = await pool.execute('SELECT COUNT(*) AS c FROM crm_sources');
+        if (!rows[0].c) {
+            const seeds = ['WhatsApp', 'Facebook', 'Phone call', 'Walk-in', 'Website', 'Other'];
+            for (let i = 0; i < seeds.length; i++) {
+                await pool.execute('INSERT IGNORE INTO crm_sources (name, is_active, sort_order) VALUES (?, 1, ?)', [seeds[i], i + 1]);
+            }
+        }
+    } catch (e) { console.warn('crm_sources seed: ' + e.message); }
     try {
         const [rows] = await pool.execute('SELECT COUNT(*) AS c FROM crm_customer_categories');
         if (!rows[0].c) {

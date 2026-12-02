@@ -142,6 +142,7 @@ const fx = {
     customers: [], companies: [], tickets: [], deals: [], tasks: [],
     rules: [], segments: [], tags: [], fieldDefs: [], interactions: [],
     dispositions: [],
+    sources: [],
 };
 let A1 = null; // first active agent
 let A2 = null; // second active agent (may be null)
@@ -515,6 +516,37 @@ async function testWrapup() {
     check('rule deactivated with the quick action', !!drule2 && Number(drule2.is_active) === 0, drule2 ? 'is_active=' + drule2.is_active : 'rule missing');
 }
 
+async function testSources() {
+    group('Sources · managed list + WhatsApp registration');
+    const s = await api('POST', '/api/crm/sources', { name: TAG + ' Source' });
+    check('source create answers', s.status === 201 && !!(s.json && s.json.id), 'HTTP ' + s.status);
+    if (s.json && s.json.id) fx.sources.push(s.json.id);
+    const list = await api('GET', '/api/crm/sources');
+    const names = ((list.json && list.json.rows) || []).map(r => r.name);
+    check('sources list carries the seeds + the fixture', names.indexOf('WhatsApp') !== -1 && names.indexOf(TAG + ' Source') !== -1, names.join(','));
+    const off = await api('PUT', '/api/crm/sources/' + (s.json && s.json.id), { is_active: false });
+    check('source deactivate answers', off.status === 200, 'HTTP ' + off.status);
+    const list2 = await api('GET', '/api/crm/sources');
+    check('deactivated source leaves the active list', ((list2.json && list2.json.rows) || []).every(r => r.name !== TAG + ' Source'), '');
+    // WhatsApp registration: find-or-create + owner claim by the saver.
+    const linked = await q('SELECT id FROM asterisk.cc_agents WHERE issabel_user_id IS NOT NULL AND is_active = 1 ORDER BY id LIMIT 1');
+    if (linked.length) {
+        const uidRows = await q('SELECT issabel_user_id FROM asterisk.cc_agents WHERE id = ?', [linked[0].id]);
+        const phone = '017' + String(Math.floor(10000000 + Math.random() * 89999999));
+        const reg = await api('POST', '/internal/crm/register-contact', { phone, name: TAG + ' WA Reg', issabel_user_id: uidRows[0].issabel_user_id });
+        check('register-contact creates the customer', reg.status === 200 && !!(reg.json && reg.json.ok) && reg.json.created === true, 'HTTP ' + reg.status + ' ' + JSON.stringify(reg.json));
+        if (reg.json && reg.json.customer_id) fx.customers.push(reg.json.customer_id);
+        const prof = await api('GET', '/api/crm/customers/' + (reg.json && reg.json.customer_id) + '/profile');
+        const cust = (prof.json && prof.json.customer) || {};
+        check('registered customer carries source WhatsApp', cust.source === 'WhatsApp', 'source=' + cust.source);
+        check('saver claims the unowned customer', Number(cust.assigned_agent_id) === Number(linked[0].id), 'owner=' + cust.assigned_agent_id + ' saver=' + linked[0].id);
+        const reg2 = await api('POST', '/internal/crm/register-contact', { phone, name: TAG + ' WA Reg' });
+        check('second registration finds, never duplicates or steals', reg2.status === 200 && !!reg2.json && reg2.json.created === false && Number(reg2.json.owner_agent_id) === Number(linked[0].id), JSON.stringify(reg2.json));
+    } else {
+        check('register-contact checks need an agent with issabel_user_id', false, 'none found in cc_agents');
+    }
+}
+
 async function testAuto() {
     group('Automation · instant triggers');
     let custA = null;
@@ -639,6 +671,9 @@ async function cleanup() {
             await q('DELETE FROM crm_rules WHERE id IN (SELECT rule_id FROM crm_dispositions WHERE id = ? AND rule_id IS NOT NULL)', [id]);
             await q('DELETE FROM crm_dispositions WHERE id = ?', [id]);
         }
+        for (const id of fx.sources) {
+            await q('DELETE FROM crm_sources WHERE id = ?', [id]);
+        }
         if (fx.customers.length) {
             const inList = fx.customers.map(() => '?').join(',');
             await q('DELETE FROM crm_ticket_comments WHERE ticket_id IN (SELECT id FROM crm_tickets WHERE customer_id IN (' + inList + '))', fx.customers);
@@ -719,7 +754,7 @@ async function cleanup() {
     console.log('Options: keep=' + KEEP + ' · only=' + (ONLY || 'all') + ' · verbose=' + VERBOSE);
     await snapshotSettings();
     try {
-        if (!ONLY || ONLY === 'api') await testApi();
+        if (!ONLY || ONLY === 'api') { await testApi(); await testSources(); }
         if (!ONLY || ONLY === 'flows') await testFlows();
         if (!ONLY || ONLY === 'auto') { await testWrapup(); await testAuto(); }
     } finally {
