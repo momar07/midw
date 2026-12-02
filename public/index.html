@@ -8,8 +8,20 @@
 <style>
   html, body { min-height: 100%; }
   body { background: #f1f3f4; overflow-y: auto; }
-  .navbar { background: #303641; }
-  .navbar-brand { color: #fff; }
+  .navbar { background: linear-gradient(90deg, #0b1e3a, #103a52); box-shadow: 0 1px 6px rgba(0,0,0,.25); }
+  .navbar-brand { color: #fff; font-weight: 700; letter-spacing: .5px; }
+  .nelo-logo { width: 34px; height: 34px; border-radius: 9px; background: #20c997; color: #04382a; font-weight: 800; font-size: 16px; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+  .nelo-bell-btn { width: 38px; height: 38px; border-radius: 50%; border: none; background: rgba(255,255,255,.10); display: inline-flex; align-items: center; justify-content: center; padding: 0; }
+  .nelo-bell-btn:hover, .nelo-bell-btn:focus { background: rgba(255,255,255,.20); }
+  .nelo-profile { display: inline-flex; align-items: center; gap: 10px; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.16); border-radius: 12px; padding: 5px 10px 5px 6px; }
+  .nelo-avatar { position: relative; width: 36px; height: 36px; border-radius: 50%; background: #0dcaf0; color: #052c33; font-weight: 800; font-size: 13px; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+  .nelo-avatar-dot { position: absolute; bottom: 0; right: 0; width: 10px; height: 10px; border-radius: 50%; background: #adb5bd; border: 2px solid #103a52; }
+  .nelo-profile-lines { display: inline-flex; flex-direction: column; line-height: 1.25; }
+  .nelo-profile-name { color: #fff; font-weight: 700; font-size: 13.5px; white-space: nowrap; }
+  .nelo-profile-role { color: rgba(255,255,255,.65); font-size: 11.5px; white-space: nowrap; }
+  .nelo-logout-btn { background: none; border: none; border-left: 1px solid rgba(255,255,255,.18); padding: 2px 2px 2px 10px; margin-left: 2px; display: inline-flex; align-items: center; cursor: pointer; }
+  .nelo-logout-btn:hover svg { stroke: #7ce7d4; }
+  .nelo-logout-btn[hidden] { display: none; }
   .panel { border-radius: 6px; }
   .badge-status { font-size: .85rem; }
   .table thead th { white-space: nowrap; }
@@ -170,7 +182,7 @@
 
 <nav class="navbar navbar-dark mb-3">
   <div class="container-fluid">
-    <span class="navbar-brand" id="app-brand">NELO DASHBOARD</span>
+    <span class="d-inline-flex align-items-center gap-2"><span class="nelo-logo">N</span><span class="navbar-brand mb-0" id="app-brand">NELO DASHBOARD</span></span>
     <ul class="nav crm-nav ms-3 me-auto" id="main-nav">
       <li class="nav-item admin-only"><a class="nav-link active" href="#monitor" data-view="monitor" onclick="event.preventDefault();showView('monitor')">Monitor</a></li>
       <li class="nav-item admin-only"><a class="nav-link" href="#reports" data-view="reports" onclick="event.preventDefault();showView('reports')">Reports</a></li>
@@ -185,7 +197,7 @@
     </ul>
     <div class="d-flex align-items-center gap-2">
       <span class="dropdown">
-        <button class="btn btn-sm btn-outline-light position-relative" type="button" id="crm-bell-btn" data-bs-toggle="dropdown" onclick="loadCrmBell()">🔔<span class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger" id="crm-bell-count" hidden>0</span></button>
+        <button class="nelo-bell-btn position-relative" type="button" id="crm-bell-btn" data-bs-toggle="dropdown" onclick="loadCrmBell()" title="Notifications"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#7ce7d4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger" id="crm-bell-count" hidden>0</span></button>
         <div class="dropdown-menu dropdown-menu-end shadow" style="width:360px;max-height:70vh;overflow:auto">
           <div class="d-flex justify-content-between align-items-center px-3 py-2 border-bottom">
             <strong>Notifications</strong>
@@ -194,8 +206,11 @@
           <div id="crm-bell-list"><div class="px-3 py-2 text-muted small">Loading…</div></div>
         </div>
       </span>
-      <button class="btn btn-sm btn-outline-light" type="button" id="crm-logout-btn" hidden onclick="crmLogout()">⏻ Logout</button>
-      <span class="badge text-bg-secondary" id="identity-badge">Not signed in</span>
+      <span class="nelo-profile" id="identity-badge">
+        <span class="nelo-avatar"><span id="identity-avatar">?</span><span class="nelo-avatar-dot" id="identity-dot"></span></span>
+        <span class="nelo-profile-lines"><span class="nelo-profile-name" id="identity-name">Not signed in</span><span class="nelo-profile-role" id="identity-role"></span></span>
+        <button class="nelo-logout-btn" type="button" id="crm-logout-btn" hidden onclick="crmLogout()" title="Logout" aria-label="Logout"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"><path d="M18.36 6.64a9 9 0 1 1-12.72 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg></button>
+      </span>
       <span class="navbar-text" id="status-line">not connected</span>
     </div>
   </div>
@@ -2878,7 +2893,7 @@ function initReportsUI() {
 }
 
 // ----- connection -----
-function setStatus(text, color) { const line = el('status-line'); line.textContent = text; line.className = 'navbar-text ' + (color || ''); }
+function setStatus(text, color) { const line = el('status-line'); line.textContent = text; line.className = 'navbar-text ' + (color || ''); const dot = el('identity-dot'); if (dot) dot.style.background = (text === 'connected') ? '#51cf66' : (((color || '').indexOf('danger') !== -1) ? '#ff6b6b' : '#adb5bd'); }
 function tryConnect() { if (!token() && !issabelSso) { setStatus('unauthorized', 'text-danger'); return; } openSocket(); }
 let wsConnected = false;
 function openSocket() {
@@ -2992,16 +3007,22 @@ function refresh() {
 
 function updateIdentityBadge() {
   const b = el('identity-badge'); if (!b) return;
+  const nameEl = el('identity-name'), roleEl = el('identity-role'), avEl = el('identity-avatar');
+  let name = 'Not signed in', role = '';
   if (authMode === 'agent' && currentAgent) {
-    b.textContent = (window.crmIsSupervisor ? 'Supervisor: ' : 'Agent: ') + (currentAgent.username || 'agent') + ' (' + (currentAgent.extension || '') + ')';
-    b.className = 'badge text-bg-info';
+    name = currentAgent.username || 'agent';
+    role = (window.crmIsSupervisor ? 'Supervisor' : 'Agent') + (currentAgent.extension ? ' · ext ' + currentAgent.extension : '');
   } else if (authMode === 'admin') {
-    b.textContent = issabelUser ? ('Supervisor (' + issabelUser + ')') : 'Supervisor (admin)';
-    b.className = 'badge text-bg-secondary';
-  } else {
-    b.textContent = 'Not signed in';
-    b.className = 'badge text-bg-warning';
+    name = issabelUser || 'admin';
+    role = 'Supervisor';
   }
+  if (nameEl) nameEl.textContent = name;
+  if (roleEl) roleEl.textContent = role;
+  if (avEl) {
+    if (name === 'Not signed in') avEl.textContent = '?';
+    else { const p = String(name).trim().split(/\s+/); avEl.textContent = (p[0].charAt(0) + (p[1] ? p[1].charAt(0) : '')).toUpperCase(); }
+  }
+  b.title = role ? (name + ' — ' + role) : name;
 }
 function applyAuthMode() {
   const agent = authMode === 'agent';
