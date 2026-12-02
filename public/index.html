@@ -1011,6 +1011,7 @@
           <select class="form-select form-select-sm" id="crm-q-sla" style="width:auto"><option value="">SLA: all</option><option value="breached">SLA breached</option><option value="risk">SLA at risk</option><option value="overdue">Overdue (due date)</option></select>
           <input type="search" class="form-control form-control-sm" id="crm-q-search" placeholder="Search ticket/customer/phone" style="width:240px">
           <button class="btn btn-sm btn-outline-secondary" id="crm-q-refresh" type="button">Refresh</button>
+          <button class="btn btn-sm btn-primary" type="button" onclick="crmOpenNewTicket()">＋ New Ticket</button>
         </div>
       </div>
       <div class="card-body py-2 border-bottom d-flex flex-wrap align-items-center gap-2">
@@ -1050,6 +1051,30 @@
     <div class="small text-muted" id="crm-transfer-msg"></div>
   </div>
   <div class="modal-footer"><button class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary" id="crm-transfer-confirm" type="button">Confirm Transfer</button></div>
+</div></div></div>
+
+<div class="modal fade" id="crm-ticket-new-modal" tabindex="-1"><div class="modal-dialog"><div class="modal-content">
+  <div class="modal-header"><h5 class="modal-title">New Ticket</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+  <div class="modal-body">
+    <div class="mb-2 position-relative"><label class="form-label">Customer</label>
+      <input type="text" class="form-control" id="crm-nt-customer-q" placeholder="Search by name or phone…" autocomplete="off" oninput="crmNtCustomerSearch()">
+      <input type="hidden" id="crm-nt-customer-id">
+      <div id="crm-nt-customer-results" class="list-group position-absolute w-100 shadow" style="z-index:1060;max-height:220px;overflow:auto" hidden></div>
+      <div class="small text-success mt-1" id="crm-nt-customer-picked"></div>
+    </div>
+    <div class="mb-2"><label class="form-label">Subject</label><input type="text" class="form-control" id="crm-nt-subject" placeholder="What is this ticket about?"></div>
+    <div class="row g-2 mb-2">
+      <div class="col-6"><label class="form-label">Category</label><select class="form-select" id="crm-nt-category"><option>General</option><option>Complaint</option><option>Technical Support</option><option>Sales / Quote</option><option>Billing</option></select></div>
+      <div class="col-6"><label class="form-label">Priority</label><select class="form-select" id="crm-nt-priority"><option>Low</option><option selected>Medium</option><option>High</option><option>Urgent</option></select></div>
+    </div>
+    <div class="row g-2 mb-2">
+      <div class="col-6"><label class="form-label">Assignee</label><select class="form-select" id="crm-nt-assignee"><option value="">Unassigned</option></select></div>
+      <div class="col-6"><label class="form-label">Due</label><input type="datetime-local" class="form-control" id="crm-nt-due"></div>
+    </div>
+    <div class="mb-2"><label class="form-label">Description</label><textarea class="form-control" id="crm-nt-desc" rows="3"></textarea></div>
+    <div class="small text-muted" id="crm-nt-msg"></div>
+  </div>
+  <div class="modal-footer"><button class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button><button class="btn btn-primary" type="button" onclick="crmCreateTicketFromQueue()">Create Ticket</button></div>
 </div></div></div>
 
 <div class="modal fade" id="agent-modal" tabindex="-1"><div class="modal-dialog"><div class="modal-content">
@@ -2791,6 +2816,7 @@ async function fetchCrmSession() {
     window.crmAgentId = d.agent_id || null;
     authMode = d.role === 'agent' ? 'agent' : 'admin';
     currentAgent = d.role === 'agent' ? { id: d.agent_id, username: d.agent_name, extension: d.agent_ext } : null;
+    updateIdentityBadge();
     if (d.session_token) {
       // The exchange: the introductory Issabel token dies here. The
       // session token lives in this tab only (sessionStorage), and
@@ -2833,10 +2859,10 @@ function refresh() {
 function updateIdentityBadge() {
   const b = el('identity-badge'); if (!b) return;
   if (authMode === 'agent' && currentAgent) {
-    b.textContent = 'Agent: ' + (currentAgent.username || 'agent') + ' (' + (currentAgent.extension || '') + ')' + (window.crmVia === 'issabel_sso' ? ' · via Issabel' : '');
+    b.textContent = (window.crmIsSupervisor ? 'Supervisor: ' : 'Agent: ') + (currentAgent.username || 'agent') + ' (' + (currentAgent.extension || '') + ')';
     b.className = 'badge text-bg-info';
   } else if (authMode === 'admin') {
-    b.textContent = issabelUser ? ('Supervisor (' + issabelUser + ')' + (window.crmVia === 'issabel_sso' ? ' · via Issabel' : '')) : 'Supervisor (admin)';
+    b.textContent = issabelUser ? ('Supervisor (' + issabelUser + ')') : 'Supervisor (admin)';
     b.className = 'badge text-bg-secondary';
   } else {
     b.textContent = 'Not signed in';
@@ -3373,7 +3399,7 @@ async function loadCrmAgentsForSelects() {
   const data = await apiJson('api/crm/agents').catch(()=>({rows:[]}));
   crmAgentsList = data.rows || [];
   const opts = '<option value="">Unassigned</option>' + crmAgentsList.map(a => '<option value="'+a.id+'">'+escapeHtml((a.username||'') + ' (' + (a.sip_extension||'') + ')')+'</option>').join('');
-  ['crm-assigned-agent','crm-new-ticket-assignee','crm-transfer-agent'].forEach(id => {
+  ['crm-assigned-agent','crm-nt-assignee','crm-transfer-agent'].forEach(id => {
     const sel = el(id); if (!sel) return; const cur = sel.value; sel.innerHTML = (id === 'crm-transfer-agent' ? crmAgentsList.map(a => '<option value="'+a.id+'">'+escapeHtml((a.username||'') + ' (' + (a.sip_extension||'') + ')')+'</option>').join('') : opts); if (cur) sel.value = cur;
   });
 }
@@ -4049,6 +4075,67 @@ function dueClass(due) {
 function ticketStatusOptions(cur) {
   return ['Open','In Progress','Waiting Customer','Escalated','Closed'].map(s => '<option value="'+s+'"'+(s===cur?' selected':'')+'>'+s+'</option>').join('');
 }
+// ----- New ticket from the queue page -----
+let crmNtSearchTimer = null;
+function crmOpenNewTicket() {
+  ['crm-nt-customer-q', 'crm-nt-subject', 'crm-nt-desc', 'crm-nt-due'].forEach(id => { if (el(id)) el(id).value = ''; });
+  if (el('crm-nt-customer-id')) el('crm-nt-customer-id').value = '';
+  if (el('crm-nt-customer-picked')) el('crm-nt-customer-picked').textContent = '';
+  if (el('crm-nt-customer-results')) el('crm-nt-customer-results').hidden = true;
+  if (el('crm-nt-msg')) el('crm-nt-msg').textContent = '';
+  loadCrmAgentsForSelects();
+  try { new bootstrap.Modal(document.getElementById('crm-ticket-new-modal')).show(); } catch (e) {}
+}
+function crmNtCustomerSearch() {
+  // Any manual edit invalidates the previous pick.
+  if (el('crm-nt-customer-id')) el('crm-nt-customer-id').value = '';
+  if (el('crm-nt-customer-picked')) el('crm-nt-customer-picked').textContent = '';
+  clearTimeout(crmNtSearchTimer);
+  crmNtSearchTimer = setTimeout(async () => {
+    const q = ((el('crm-nt-customer-q') && el('crm-nt-customer-q').value) || '').trim();
+    const box = el('crm-nt-customer-results');
+    if (!box) return;
+    if (q.length < 2) { box.hidden = true; box.innerHTML = ''; return; }
+    const d = await apiJson('/api/crm/search?q=' + encodeURIComponent(q)).catch(() => null);
+    const rows = (d && d.customers) || [];
+    box.innerHTML = rows.length ? rows.map(c =>
+      '<a href="#" class="list-group-item list-group-item-action py-2" onclick="crmNtPickCustomer(' + c.id + ', this);return false;" data-name="' + escapeHtml(c.full_name || '') + '">'
+      + '<span class="fw-semibold">' + escapeHtml(c.full_name || '') + '</span> <span class="small text-muted mono">' + escapeHtml(c.primary_phone || '') + '</span></a>').join('')
+      : '<div class="list-group-item small text-muted">No customers match.</div>';
+    box.hidden = false;
+  }, 250);
+}
+function crmNtPickCustomer(id, node) {
+  if (el('crm-nt-customer-id')) el('crm-nt-customer-id').value = String(id);
+  const name = node ? (node.getAttribute('data-name') || '') : '';
+  if (el('crm-nt-customer-q')) el('crm-nt-customer-q').value = name;
+  if (el('crm-nt-customer-picked')) el('crm-nt-customer-picked').textContent = '✓ ' + name;
+  const box = el('crm-nt-customer-results');
+  if (box) box.hidden = true;
+}
+async function crmCreateTicketFromQueue() {
+  const msg = el('crm-nt-msg');
+  const customerId = parseInt(el('crm-nt-customer-id') && el('crm-nt-customer-id').value, 10);
+  if (!Number.isFinite(customerId) || customerId <= 0) { if (msg) msg.textContent = 'Pick the customer first — search, then click his name.'; return; }
+  const subject = ((el('crm-nt-subject') && el('crm-nt-subject').value) || '').trim();
+  if (!subject) { if (msg) msg.textContent = 'Subject required.'; return; }
+  const body = {
+    customer_id: customerId,
+    subject,
+    category: (el('crm-nt-category') && el('crm-nt-category').value) || 'General',
+    priority: (el('crm-nt-priority') && el('crm-nt-priority').value) || 'Medium',
+    assigned_agent_id: (el('crm-nt-assignee') && el('crm-nt-assignee').value) || '',
+    due_at: (el('crm-nt-due') && el('crm-nt-due').value) || '',
+    description: ((el('crm-nt-desc') && el('crm-nt-desc').value) || '').trim(),
+  };
+  const data = await apiJson('/api/crm/tickets', { method: 'POST', body: JSON.stringify(body) }).catch(e => ({ __err: e.message || 'Failed' }));
+  if (data && data.__err) { if (msg) msg.textContent = data.__err; return; }
+  try { const m = bootstrap.Modal.getInstance(document.getElementById('crm-ticket-new-modal')); if (m) m.hide(); } catch (e) {}
+  showCrmToast('Ticket created: ' + (data.ticket_number || ''), 'success');
+  loadTicketsQueue();
+  if (data.id) openTicketWorkspace(data.id);
+}
+
 function openTransferModal(ticketId) {
   if (el('crm-transfer-ticket-id')) el('crm-transfer-ticket-id').value = String(ticketId || '');
   if (el('crm-transfer-note')) el('crm-transfer-note').value = '';
