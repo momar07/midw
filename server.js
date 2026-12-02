@@ -2327,6 +2327,28 @@ app.get('/internal/crm/owner-by-phone', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Deep link into the CRM 360 for the WhatsApp module's CRM chip:
+// mints a 10-minute issabel_sso token naming the CLICKING agent and
+// returns the dashboard URL that opens that customer. The token is
+// the only credential in the URL and it expires; no admin token
+// ever leaves the server.
+app.post('/internal/crm/customer-link', async (req, res) => {
+    if (!config.adminToken) return res.status(404).json({ error: 'the admin hook is off' });
+    const header = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    if (header !== config.adminToken) return res.status(401).json({ error: 'unauthorized' });
+    try {
+        const b = req.body || {};
+        const customerId = parseInt(b.customer_id, 10);
+        const username = String(b.issabel_username || '').trim();
+        if (!customerId) return res.status(400).json({ error: 'customer_id is required' });
+        if (!username) return res.status(400).json({ error: 'issabel_username is required' });
+        const [rows] = await crmdb.pool.execute('SELECT id FROM crm_customers WHERE id = ? LIMIT 1', [customerId]);
+        if (!rows.length) return res.status(404).json({ error: 'customer not found' });
+        const token = signToken({ issabel_user: username, exp: now() + 600 });
+        res.json({ ok: true, url: '/cc/?issabel_sso=' + token + '#crm&customer=' + customerId });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // Ticketing T3: canned templates, the ticket workspace payload, comments.
 app.get('/api/crm/ticket-templates', async (req, res) => {
     try {

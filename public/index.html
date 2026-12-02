@@ -3258,6 +3258,13 @@ async function initCrmView() {
   try { await Promise.all([loadCrmLogDispositions(), loadCrmCategories(), loadCrmAgentsForSelects(), loadCrmCompaniesPicker(), loadCrmFieldDefs(), loadCrmSegments()]); } catch(e) {}
   crmWireGlobalSearch();
   if (!crmCustomers.length) loadCrmCustomers();
+  // Deep link from the WhatsApp module's CRM chip: #crm&customer=<id>
+  // opens that customer's 360 directly, once per page load.
+  const m = (location.hash || '').match(/[?&]customer=(\d+)/);
+  if (m && !window.__crmDeepCustomerDone) {
+    window.__crmDeepCustomerDone = true;
+    selectCrmCustomer(parseInt(m[1], 10));
+  }
 }
 
 function debounceCrmSearch() {
