@@ -545,6 +545,16 @@ async function testSources() {
     } else {
         check('register-contact checks need an agent with issabel_user_id', false, 'none found in cc_agents');
     }
+    // Profile edits land on the timeline with a field-level diff.
+    const ec = await makeCustomer('EditLog');
+    const put = await api('PUT', '/api/crm/customers/' + ec, { email: TAG.toLowerCase() + '@example.com', source: 'WhatsApp' });
+    check('profile edit answers', put.status === 200, 'HTTP ' + put.status);
+    const after = await api('GET', '/api/crm/customers/' + ec + '/timeline');
+    const evs = ((after.json && after.json.events) || []).filter(e => e.title === 'Profile updated');
+    check('profile edit logged with the changed fields', evs.length === 1 && String(evs[0].detail || '').indexOf('@example.com') !== -1 && String(evs[0].detail || '').indexOf('WhatsApp') !== -1, JSON.stringify(evs[0] || null));
+    await api('PUT', '/api/crm/customers/' + ec, { email: TAG.toLowerCase() + '@example.com', source: 'WhatsApp' });
+    const after2 = await api('GET', '/api/crm/customers/' + ec + '/timeline');
+    check('a no-change save logs nothing', ((after2.json && after2.json.events) || []).filter(e => e.title === 'Profile updated').length === 1, '');
 }
 
 async function testAuto() {

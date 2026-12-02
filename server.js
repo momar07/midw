@@ -1217,11 +1217,12 @@ app.put('/api/crm/customers/:id', async (req, res) => {
         }
         if (b.custom_fields !== undefined) { const cf = parseCustomFields(b.custom_fields); fields.push('custom_fields = ?'); vals.push(cf ? JSON.stringify(cf) : null); }
         if (!fields.length) return res.status(400).json({ error: 'no fields' });
-        let prevOwner = null;
-        if (b.assigned_agent_id !== undefined) {
-            const [cur] = await crmdb.pool.execute('SELECT assigned_agent_id FROM crm_customers WHERE id = ?', [id]);
-            prevOwner = cur.length ? cur[0].assigned_agent_id : null;
-        }
+        // Snapshot the row before the write: profile edits are
+        // diffed against it and logged to the timeline (below).
+        const [curRows] = await crmdb.pool.execute(
+            'SELECT full_name, primary_phone, secondary_phone, company, company_id, email, category_code, address, city, source, custom_fields, assigned_agent_id FROM crm_customers WHERE id = ?', [id]);
+        const prev = curRows.length ? curRows[0] : null;
+        const prevOwner = prev ? prev.assigned_agent_id : null;
         vals.push(id);
         const [r] = await crmdb.pool.execute('UPDATE crm_customers SET ' + fields.join(', ') + ' WHERE id = ?', vals);
         if (!r.affectedRows) return res.status(404).json({ error: 'not found' });
@@ -1234,6 +1235,74 @@ app.put('/api/crm/customers/:id', async (req, res) => {
                 } catch (e) { console.warn('crm assignOwner on update: ' + e.message); }
             }
         }
+        // Log what actually changed (owner assignment has its own
+        // 'Lead assigned' event; an un-assign is noted here).
+        try {
+            if (prev) {
+                const fmt = (v) => { const s = v == null ? '' : String(v).trim(); return s ? (s.length > 60 ? s.slice(0, 60) + '…' : s) : '—'; };
+                const diffs = [];
+                const cmp = (label, oldV, newV) => {
+                    if (newV === undefined) return;
+                    const o = oldV == null ? '' : String(oldV).trim();
+                    const n = newV == null ? '' : String(newV).trim();
+                    if (o !== n) diffs.push(label + ': ' + fmt(o) + ' → ' + fmt(n));
+                };
+                cmp('name', prev.full_name, b.full_name !== undefined ? String(b.full_name).trim() : undefined);
+                cmp('phone', prev.primary_phone, b.primary_phone !== undefined ? String(b.primary_phone).trim() : undefined);
+                cmp('secondary phone', prev.secondary_phone, b.secondary_phone !== undefined ? (b.secondary_phone ? String(b.secondary_phone).trim() : null) : undefined);
+                cmp('email', prev.email, b.email !== undefined ? (b.email ? String(b.email).trim() : null) : undefined);
+                cmp('company', prev.company, b.company !== undefined ? (b.company ? String(b.company).trim() : null) : undefined);
+                cmp('category', prev.category_code, b.category_code !== undefined ? String(b.category_code || 'NORMAL').toUpperCase()
+                    : (b.tag !== undefined ? (String(b.tag) === 'VIP' ? 'VIP' : String(b.tag) === 'Blacklist' ? 'BLACKLIST' : 'NORMAL') : undefined));
+                cmp('address', prev.address, b.address !== undefined ? (b.address ? String(b.address).trim() : null) : undefined);
+                cmp('city', prev.city, b.city !== undefined ? (b.city ? String(b.city).trim() : null) : undefined);
+                cmp('source', prev.source, b.source !== undefined ? (b.source ? String(b.source).trim() : null) : undefined);
+                if (b.company_id !== undefined) {
+                    const ncid = (b.company_id === null || b.company_id === '' || b.company_id === 0 || b.company_id === '0') ? null : (parseInt(b.company_id, 10) || null);
+                    if ((prev.company_id || null) !== ncid) {
+                        const ids = [prev.company_id, ncid].filter(Boolean);
+                        let names = {};
+                        if (ids.length) {
+                            const [crows] = await crmdb.pool.execute('SELECT id, name FROM crm_companies WHERE id IN (' + ids.map(() => '?').join(',') + ')', ids);
+                            names = Object.fromEntries(crows.map(x => [x.id, x.name]));
+                        }
+                        diffs.push('company link: ' + fmt(prev.company_id ? (names[prev.company_id] || ('#' + prev.company_id)) : null) + ' → ' + fmt(ncid ? (names[ncid] || ('#' + ncid)) : null));
+                    }
+                }
+                if (b.custom_fields !== undefined) {
+                    const oldCf = (() => { try { return typeof prev.custom_fields === 'string' ? JSON.parse(prev.custom_fields || '{}') : (prev.custom_fields || {}); } catch (e) { return {}; } })();
+                    const newCf = parseCustomFields(b.custom_fields) || {};
+                    const keys = Array.from(new Set(Object.keys(oldCf).concat(Object.keys(newCf))));
+                    const changedKeys = keys.filter(k => String(oldCf[k] == null ? '' : oldCf[k]) !== String(newCf[k] == null ? '' : newCf[k]));
+                    if (changedKeys.length) {
+                        let labels = {};
+                        try {
+                            const [defs] = await crmdb.pool.execute('SELECT field_key, label FROM crm_field_defs');
+                            labels = Object.fromEntries(defs.map(d => [d.field_key, d.label]));
+                        } catch (e) { /* keys are fine on their own */ }
+                        for (const k of changedKeys) diffs.push((labels[k] || k) + ': ' + fmt(oldCf[k]) + ' → ' + fmt(newCf[k]));
+                    }
+                }
+                if (b.assigned_agent_id !== undefined) {
+                    const newAssigned = (b.assigned_agent_id === null || b.assigned_agent_id === '' || b.assigned_agent_id === 0 || b.assigned_agent_id === '0') ? null : (parseInt(b.assigned_agent_id, 10) || null);
+                    if (!newAssigned && prevOwner) diffs.push('owner: removed');
+                }
+                if (diffs.length) {
+                    let actorLabel = (req.crmAuth && req.crmAuth.role === 'agent') ? null : 'admin';
+                    const actorId = (req.crmAuth && req.crmAuth.agent_id) || null;
+                    if (actorId) {
+                        const [ar] = await db.pool.execute('SELECT COALESCE(agent_name, username) AS name FROM cc_agents WHERE id = ? LIMIT 1', [actorId]);
+                        if (ar.length) actorLabel = ar[0].name;
+                    }
+                    await crmdb.timeline({
+                        customer_id: id, kind: 'system',
+                        title: 'Profile updated',
+                        detail: diffs.join(' · '),
+                        actor_agent_id: actorId, actor_label: actorLabel,
+                    });
+                }
+            }
+        } catch (e) { console.warn('crm profile edit log: ' + e.message); }
         const [rows] = await crmdb.pool.execute('SELECT c.*, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext FROM crm_customers c LEFT JOIN asterisk.cc_agents a ON a.id=c.assigned_agent_id WHERE c.id = ?', [id]);
         res.json({ ok: true, customer: rows[0] || null });
     } catch (e) {
