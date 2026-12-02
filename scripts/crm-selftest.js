@@ -634,6 +634,18 @@ async function testSources() {
             const t = await q1('SELECT status FROM crm_tasks WHERE id = ?', [ft.followup_task_id]);
             check('follow-up task completed on decision', t && t.status === 'Done', t ? t.status : 'none');
         }
+        const zd = await api('POST', '/api/crm/deals', { customer_id: custId, title: TAG + ' zero deal', value: 0 });
+        check('zero-value deal created', zd.status === 201 || zd.status === 200, 'HTTP ' + zd.status);
+        const zdId = zd.json && (zd.json.id || (zd.json.deal && zd.json.deal.id));
+        if (zdId) fx.deals.push(zdId);
+        const q2 = await api('POST', '/api/crm/quotations', { customer_id: custId, deal_id: zdId, items: [{ description: TAG + ' priced line', qty: 1, unit_price: 300 }] });
+        check('quotation linked to the zero deal', q2.status === 201 && !!q2.json && !!q2.json.id, 'HTTP ' + q2.status);
+        if (q2.json && q2.json.id) {
+            await api('POST', '/api/crm/quotations/' + q2.json.id + '/status', { status: 'sent' });
+            await api('POST', '/api/crm/quotations/' + q2.json.id + '/status', { status: 'accepted' });
+            const dv = await q1('SELECT value FROM crm_deals WHERE id = ?', [zdId]);
+            check('accepting the quotation fills the zero deal value (300)', !!dv && Number(dv.value) === 300, dv ? String(dv.value) : 'none');
+        }
         const sw = await api('POST', '/api/crm/quotations/' + qid + '/send-whatsapp', { mode: 'text' });
         check('WhatsApp send refuses a decided quotation (409)', sw.status === 409, 'HTTP ' + sw.status);
         const anon = await apiAnon('POST', '/internal/crm/whatsapp-reply', { phone: '01000000000' });

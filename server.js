@@ -2361,6 +2361,25 @@ async function quoApplySent(id, via, auth) {
     return { quotation: after.quotation, followup_task_id: taskId };
 }
 
+// An accepted quotation IS the agreed price: when the linked deal
+// still carries no value (created quickly, value left empty), the
+// deal inherits the accepted quotation's total — otherwise a Won
+// deal lands in the pipeline and the scorecard at 0. A deal that
+// already has a value is never overwritten. Runs on quotation
+// acceptance and again on any move into Won (self-healing).
+async function dealFillValueFromQuotation(dealId) {
+    try {
+        const [d] = await crmdb.pool.execute('SELECT id, customer_id, value FROM crm_deals WHERE id = ?', [dealId]);
+        if (!d.length || Number(d[0].value) > 0) return false;
+        const [qs] = await crmdb.pool.execute(
+            "SELECT number, total FROM crm_quotations WHERE deal_id = ? AND status = 'accepted' ORDER BY id DESC LIMIT 1", [dealId]);
+        if (!qs.length || !(Number(qs[0].total) > 0)) return false;
+        await crmdb.pool.execute('UPDATE crm_deals SET value = ? WHERE id = ?', [qs[0].total, dealId]);
+        await crmdb.timeline({ customer_id: d[0].customer_id, kind: 'deal', title: 'Deal value set from accepted quotation ' + qs[0].number, detail: String(qs[0].total), ref_type: 'deal', ref_id: dealId, actor_agent_id: null });
+        return true;
+    } catch (e) { return false; }
+}
+
 app.post('/api/crm/quotations/:id/status', async (req, res) => {
     try {
         const id = parseInt(req.params.id, 10);
@@ -2382,6 +2401,7 @@ app.post('/api/crm/quotations/:id/status', async (req, res) => {
                 await crmdb.pool.execute("UPDATE crm_tasks SET status = 'Done' WHERE id = ? AND status <> 'Done'", [q.followup_task_id]).catch(() => {});
             }
             await crmdb.timeline({ customer_id: q.customer_id, kind: 'quotation', title: 'Quotation ' + q.number + ' ' + to, detail: '', ref_type: 'quotation', ref_id: id, actor_agent_id: (auth && auth.agent_id) || null });
+            if (to === 'accepted' && q.deal_id) await dealFillValueFromQuotation(q.deal_id);
             const after = await quoLoad(id);
             broadcastCrmQuotation(after.quotation, to, 'Quotation ' + q.number + ' ' + to + ' · ' + (after.quotation.customer_name || ''));
             return res.json({ ok: true, quotation: after.quotation });
@@ -4307,6 +4327,7 @@ app.patch('/api/crm/deals/:id', async (req, res) => {
                 entity_type: 'deal', entity_id: id, customer_id: cur[0].customer_id,
                 deal: { id: id, stage: stageChange.to, value: cur[0].value }, to_stage: stageChange.to,
             }, 'stage:' + id + ':' + stageChange.to);
+            if (stageChange.to === 'Won') await dealFillValueFromQuotation(id);
         }
         res.json({ ok: true });
     } catch (e) { res.status(500).json({ error: e.message }); }
