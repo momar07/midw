@@ -194,6 +194,7 @@
           <div id="crm-bell-list"><div class="px-3 py-2 text-muted small">Loading…</div></div>
         </div>
       </span>
+      <button class="btn btn-sm btn-outline-light" type="button" id="crm-logout-btn" hidden onclick="crmLogout()">⏻ Logout</button>
       <span class="badge text-bg-secondary" id="identity-badge">Not signed in</span>
       <span class="navbar-text" id="status-line">not connected</span>
     </div>
@@ -3041,6 +3042,12 @@ window.addEventListener('load', function () {
   try {
     const params = new URLSearchParams(location.search);
     issabelSso = params.get('issabel_sso') || params.get('sso') || '';
+    // Full-chrome mode (pilot): the Issabel shell hid its own top bar
+    // and this dashboard's bar takes its place — only then does the
+    // Logout button show; it asks the shell to run the real Issabel
+    // logout. Read here, before the session exchange scrubs the URL.
+    window.crmChromeFull = params.get('chrome') === 'full';
+    const loBtn = el('crm-logout-btn'); if (loBtn && window.crmChromeFull) loBtn.hidden = false;
     const fromLink = params.get('token') || params.get('admin_token') || '';
     let hashToken = '';
     try { const hm = (location.hash||'').match(/[?&](?:token|issabel_sso|sso)=([^&]+)/); if (hm) hashToken = decodeURIComponent(hm[1]); } catch(e) {}
@@ -4347,6 +4354,20 @@ async function crmQuoListDelete(id) {
   if (!r || r.__err) { showCrmToast((r && r.__err) || 'Failed', 'danger'); return; }
   showCrmToast('Quotation deleted', 'success');
   loadQuotationsPage();
+}
+
+// Full-chrome logout: the dashboard cannot end the Issabel session
+// itself — the shell that hid the top bar listens for this message
+// and navigates the parent page to the real Issabel logout link.
+function crmLogout() {
+  try {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ type: 'nelo-logout' }, '*');
+      showCrmToast('Logging out…', 'Ending the Issabel session.');
+      return;
+    }
+  } catch (e) {}
+  showCrmToast('Logout', 'Open the Issabel user menu to log out.');
 }
 
 // ----- Notification Center bell -----

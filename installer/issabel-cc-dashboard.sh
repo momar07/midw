@@ -53,6 +53,19 @@ fi
 create_module() {
     local dir=$1
     local hash=$2
+    local full=$3
+    # Optional 'full' chrome mode (pilot, 2026-12-02): the shell also
+    # hides Issabel's own top bar, stretches the dashboard into the
+    # freed space, and bridges a logout request from the dashboard
+    # (which shows its own Logout button only in this mode) to the
+    # real Issabel logout link it finds in the page. Off by default;
+    # a module opts in with the third argument 'full'.
+    local chrome=''
+    local extra_js=''
+    if [ "$full" = "full" ]; then
+        chrome='&chrome=full'
+        extra_js=" . '(function(){var logoutHref=\"\";function findLogout(){try{var as=document.querySelectorAll(\"a\");for(var i=0;i<as.length;i++){var h=as[i].getAttribute(\"href\")||\"\";if(h.indexOf(\"logout\")!==-1){logoutHref=h;return;}}}catch(e){}}function hideTop(){try{var f=document.getElementById(\"myframe\");if(!f)return;var sels=[\".main-header\",\"#header\",\"header\"];var bar=null;for(var i=0;i<sels.length&&!bar;i++){var els=document.querySelectorAll(sels[i]);for(var j=0;j<els.length;j++){var el=els[j];if(el.contains(f))continue;var r=el.getBoundingClientRect();if(r.top<=2&&r.height>=20&&r.height<=120){bar=el;break;}}}if(bar)bar.style.display=\"none\";var cw=document.querySelector(\".content-wrapper\");if(cw){cw.style.paddingTop=\"0px\";cw.style.marginTop=\"0px\";}var ms=document.querySelector(\".main-sidebar\");if(ms){ms.style.paddingTop=\"0px\";}}catch(e){}}function all2(){findLogout();hideTop();try{var f=document.getElementById(\"myframe\");if(f){var r=f.getBoundingClientRect();var h=window.innerHeight-r.top-10;if(h>320)f.style.height=h+\"px\";}}catch(e){}}window.addEventListener(\"message\",function(ev){try{if(ev.data&&ev.data.type===\"nelo-logout\"){findLogout();if(logoutHref){window.location.href=logoutHref;}}}catch(e){}});all2();window.addEventListener(\"load\",all2);setTimeout(all2,400);setTimeout(all2,1500);})();'"
+    fi
     echo "== the module $dir"
     install -d -o asterisk -g asterisk "$MODULES_DIR/$dir"
     cat > "$MODULES_DIR/$dir/index.php" <<EOF
@@ -107,9 +120,9 @@ function _moduleContent(&\$smarty, \$module_name)
     # bar (the same trick as the WhatsApp shells) and stretches the
     # iframe to the bottom of the window, so the dashboard gets the
     # space the bar used to take.
-    return '<iframe id="myframe" src="' . \$scheme . '://' . \$host . '/cc/?issabel_sso=' . urlencode(\$sso) . '#${hash}"'
+    return '<iframe id="myframe" src="' . \$scheme . '://' . \$host . '/cc/?issabel_sso=' . urlencode(\$sso) . '${chrome}#${hash}"'
         . ' style="width:100%;height:calc(100vh - 170px);border:0" scrolling="no"></iframe>'
-        . '<script>' . '(function(){function hideBar(){try{var f=document.getElementById("myframe");if(!f)return;var sels=[".content-header",".breadcrumb","#breadcrumb",".page-header",".module-title"];var bar=null;for(var i=0;i<sels.length&&!bar;i++){var els=document.querySelectorAll(sels[i]);for(var j=0;j<els.length;j++){var el=els[j];if(el.contains(f))continue;var r=el.getBoundingClientRect();if(r.height>0&&r.height<=90){bar=el;break;}}}if(!bar)return;var w=bar.parentElement;if(w&&!w.contains(f)&&w.children.length<=2){var wr=w.getBoundingClientRect();if(wr.height>0&&wr.height<=110){bar=w;}}bar.style.display="none";}catch(e){}}function fit(){try{var f=document.getElementById("myframe");if(!f)return;var r=f.getBoundingClientRect();if(r.top<0)return;var h=window.innerHeight-r.top-10;if(h>320)f.style.height=h+"px";}catch(e){}}function all(){hideBar();fit();}all();window.addEventListener("load",all);window.addEventListener("resize",fit);setTimeout(all,400);setTimeout(fit,1500);})();' . '</script>';
+        . '<script>' . '(function(){function hideBar(){try{var f=document.getElementById("myframe");if(!f)return;var sels=[".content-header",".breadcrumb","#breadcrumb",".page-header",".module-title"];var bar=null;for(var i=0;i<sels.length&&!bar;i++){var els=document.querySelectorAll(sels[i]);for(var j=0;j<els.length;j++){var el=els[j];if(el.contains(f))continue;var r=el.getBoundingClientRect();if(r.height>0&&r.height<=90){bar=el;break;}}}if(!bar)return;var w=bar.parentElement;if(w&&!w.contains(f)&&w.children.length<=2){var wr=w.getBoundingClientRect();if(wr.height>0&&wr.height<=110){bar=w;}}bar.style.display="none";}catch(e){}}function fit(){try{var f=document.getElementById("myframe");if(!f)return;var r=f.getBoundingClientRect();if(r.top<0)return;var h=window.innerHeight-r.top-10;if(h>320)f.style.height=h+"px";}catch(e){}}function all(){hideBar();fit();}all();window.addEventListener("load",all);window.addEventListener("resize",fit);setTimeout(all,400);setTimeout(fit,1500);})();'${extra_js} . '</script>';
 }
 EOF
     chown asterisk:asterisk "$MODULES_DIR/$dir/index.php"
@@ -141,14 +154,15 @@ create_module cc_crm_products crm-products
 adopt_module() {
     local dir=$1
     local hash=$2
+    local full=$3
     if [ -d "$MODULES_DIR/$dir" ]; then
         if [ -f "$MODULES_DIR/$dir/index.php" ] && ! grep -q "issabel_sso" "$MODULES_DIR/$dir/index.php"; then
             cp -n "$MODULES_DIR/$dir/index.php" "$MODULES_DIR/$dir/index.php.pre-sso.bak" 2>/dev/null || true
         fi
-        create_module "$dir" "$hash"
+        create_module "$dir" "$hash" "$full"
     fi
 }
-adopt_module crm_customers crm-customers
+adopt_module crm_customers crm-customers full
 adopt_module crm_tickets crm-tickets
 adopt_module crm_sales crm-sales
 adopt_module crm_reports crm-reports
