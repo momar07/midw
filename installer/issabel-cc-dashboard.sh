@@ -66,25 +66,34 @@ create_module() {
 */
 
 /**
- * The dashboard of the supervisor is an iframe of the middleware. The token
- * is read from the .env of the middleware, so it is never in the web root.
+ * The dashboard is an iframe of the middleware. The shell mints a
+ * short-lived single-use identity token for the Issabel user of this
+ * session (HMAC with ISSABEL_SSO_SECRET from the .env of the
+ * middleware) — the shared admin token never enters the browser.
  */
 function _moduleContent(&\$smarty, \$module_name)
 {
     \$env = '/opt/middleware/.env';
-    \$token = '';
+    \$secret = '';
+    \$user = '';
+    foreach (array('issabel_user', 'user', 'username', 'login_user') as \$k) {
+        if (!empty(\$_SESSION[\$k]) && is_string(\$_SESSION[\$k])) { \$user = \$_SESSION[\$k]; break; }
+    }
     if (file_exists(\$env) && is_readable(\$env)) {
         foreach (file(\$env) as \$line) {
-            if (preg_match('/^ADMIN_TOKEN=(.*)\$/', trim(\$line), \$m)) {
-                \$token = trim(\$m[1], " \\"'\\r\\n");
+            if (preg_match('/^ISSABEL_SSO_SECRET=(.*)$/', trim(\$line), \$m)) {
+                \$secret = trim(\$m[1], " \"'\r\n");
                 break;
             }
         }
     }
-    if (\$token === '') {
-        return '<div class="alert alert-danger">The dashboard has no token, '
-            . 'the ADMIN_TOKEN of /opt/middleware/.env is missing.</div>';
+    if (\$secret === '' || \$user === '') {
+        return '<div class="alert alert-danger">The dashboard identity is not configured: '
+            . 'ISSABEL_SSO_SECRET is missing in /opt/middleware/.env, or there is no Issabel session user.</div>';
     }
+    \$claims = array('issabel_user' => \$user, 'exp' => time() + 600, 'jti' => bin2hex(random_bytes(8)));
+    \$payload = rtrim(strtr(base64_encode(json_encode(\$claims)), '+/', '-_'), '=');
+    \$sso = \$payload . '.' . rtrim(strtr(base64_encode(hash_hmac('sha256', \$payload, \$secret, true)), '+/', '-_'), '=');
     # The dashboard is proxied by the web server of Issabel (/cc/), so the iframe
     # is on the same origin: a https page can not show a http iframe.
     \$https = (!empty(\$_SERVER['HTTPS']) && strtolower(\$_SERVER['HTTPS']) !== 'off');
@@ -98,7 +107,7 @@ function _moduleContent(&\$smarty, \$module_name)
     # bar (the same trick as the WhatsApp shells) and stretches the
     # iframe to the bottom of the window, so the dashboard gets the
     # space the bar used to take.
-    return '<iframe id="myframe" src="' . \$scheme . '://' . \$host . '/cc/?token=' . urlencode(\$token) . '#${hash}"'
+    return '<iframe id="myframe" src="' . \$scheme . '://' . \$host . '/cc/?issabel_sso=' . urlencode(\$sso) . '#${hash}"'
         . ' style="width:100%;height:calc(100vh - 170px);border:0" scrolling="no"></iframe>'
         . '<script>' . '(function(){function hideBar(){try{var f=document.getElementById("myframe");if(!f)return;var sels=[".content-header",".breadcrumb","#breadcrumb",".page-header",".module-title"];var bar=null;for(var i=0;i<sels.length&&!bar;i++){var els=document.querySelectorAll(sels[i]);for(var j=0;j<els.length;j++){var el=els[j];if(el.contains(f))continue;var r=el.getBoundingClientRect();if(r.height>0&&r.height<=90){bar=el;break;}}}if(!bar)return;var w=bar.parentElement;if(w&&!w.contains(f)&&w.children.length<=2){var wr=w.getBoundingClientRect();if(wr.height>0&&wr.height<=110){bar=w;}}bar.style.display="none";}catch(e){}}function fit(){try{var f=document.getElementById("myframe");if(!f)return;var r=f.getBoundingClientRect();if(r.top<0)return;var h=window.innerHeight-r.top-10;if(h>320)f.style.height=h+"px";}catch(e){}}function all(){hideBar();fit();}all();window.addEventListener("load",all);window.addEventListener("resize",fit);setTimeout(all,400);setTimeout(fit,1500);})();' . '</script>';
 }

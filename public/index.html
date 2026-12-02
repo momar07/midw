@@ -2792,18 +2792,41 @@ async function fetchCrmSession() {
     const headers = {};
     if (!issabelSso && token()) headers['Authorization'] = 'Bearer ' + token();
     const r = await fetch(apiUrl('api/crm/session' + q), { headers });
-    if (!r.ok) return null;
     const d = await r.json().catch(()=>null);
+    if (!r.ok) {
+      if (d && d.error === 'not_linked') { crmShowUnlinked(d.issabel_user || ''); return { role: 'unlinked' }; }
+      if (d && /already used/.test(d.error || '')) { setStatus('session link already used — reopen the page from Issabel', 'text-danger'); }
+      return null;
+    }
     if (!d || !d.ok) return null;
     issabelUser = d.issabel_user || issabelUser || '';
+    window.crmVia = d.via || '';
     window.crmIsSupervisor = !!d.is_supervisor;
     window.crmPerms = d.permissions || {};
     window.crmAgentId = d.agent_id || null;
     authMode = d.role === 'agent' ? 'agent' : 'admin';
     currentAgent = d.role === 'agent' ? { id: d.agent_id, username: d.agent_name, extension: d.agent_ext } : null;
+    if (d.session_token) {
+      // The exchange: the introductory Issabel token dies here. The
+      // session token lives in this tab only (sessionStorage), and
+      // the address bar is scrubbed so a refresh reuses the session
+      // instead of replaying the dead token.
+      authToken = d.session_token;
+      try { sessionStorage.setItem('crm_sso_session', d.session_token); } catch (e) {}
+      issabelSso = '';
+      try { history.replaceState(null, '', location.pathname + location.hash); } catch (e) {}
+    }
     applyAuthMode();
     return d;
   } catch(e) { return null; }
+}
+function crmShowUnlinked(user) {
+  if (document.getElementById('crm-unlinked-banner')) return;
+  const div = document.createElement('div');
+  div.id = 'crm-unlinked-banner';
+  div.className = 'alert alert-danger m-2';
+  div.textContent = 'Your Issabel user "' + (user || '') + '" is not linked to a call-center agent, so the CRM is locked for this session. Ask the administrator to link it in Manage Agents.';
+  if (document.body) document.body.prepend(div);
 }
 function refresh() {
     if (!token() && !issabelSso) return;
@@ -2825,10 +2848,10 @@ function refresh() {
 function updateIdentityBadge() {
   const b = el('identity-badge'); if (!b) return;
   if (authMode === 'agent' && currentAgent) {
-    b.textContent = 'Agent: ' + (currentAgent.username || 'agent') + ' (' + (currentAgent.extension || '') + ')';
+    b.textContent = 'Agent: ' + (currentAgent.username || 'agent') + ' (' + (currentAgent.extension || '') + ')' + (window.crmVia === 'issabel_sso' ? ' · via Issabel' : '');
     b.className = 'badge text-bg-info';
   } else if (authMode === 'admin') {
-    b.textContent = issabelUser ? ('Supervisor (' + issabelUser + ')') : 'Supervisor (admin)';
+    b.textContent = issabelUser ? ('Supervisor (' + issabelUser + ')' + (window.crmVia === 'issabel_sso' ? ' · via Issabel' : '')) : 'Supervisor (admin)';
     b.className = 'badge text-bg-secondary';
   } else {
     b.textContent = 'Not signed in';
@@ -2891,6 +2914,10 @@ window.addEventListener('load', function () {
       try { currentAgent = JSON.parse(localStorage.getItem(AGENT_INFO_KEY) || 'null'); } catch(e) { currentAgent = null; }
     }
     if (issabelSso) { authToken = ''; localStorage.removeItem(AGENT_TOKEN_KEY); localStorage.removeItem(TOKEN_KEY); }
+    if (!issabelSso && !authToken) {
+      // an exchanged Issabel session lives in this tab only
+      try { const st = sessionStorage.getItem('crm_sso_session'); if (st) authToken = st; } catch (e) {}
+    }
     applyAuthMode();
 
     if (!token() && !issabelSso) setStatus('unauthorized', 'text-danger'); else setStatus('connecting...', 'text-warning');

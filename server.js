@@ -64,10 +64,54 @@ function verifyToken(token) {
     return payload;
 }
 
+// Issabel identity tokens (the sidebar shells and the CRM deep
+// links) are signed with their OWN secret — separate from the
+// session tokenSecret and from the admin token, so one leak does
+// not cascade. Same wire format as signToken.
+function signIssabelSso(payload) {
+    if (!config.issabelSsoSecret) return null;
+    const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    const mac = crypto.createHmac('sha256', config.issabelSsoSecret).update(body).digest('base64url');
+    return body + '.' + mac;
+}
+
 function verifyIssabelSso(token) {
-    const payload = verifyToken(token);
+    if (!config.issabelSsoSecret || !token || token.indexOf('.') < 1) return null;
+    const parts = token.split('.');
+    const expected = crypto.createHmac('sha256', config.issabelSsoSecret).update(parts[0]).digest('base64url');
+    if (!parts[1] || parts[1].length !== expected.length || !crypto.timingSafeEqual(Buffer.from(parts[1]), Buffer.from(expected))) return null;
+    let payload;
+    try { payload = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')); } catch (e) { return null; }
     if (!payload || !payload.issabel_user) return null;
-    return { issabel_user: String(payload.issabel_user), exp: payload.exp || 0 };
+    if (payload.exp && payload.exp < now()) return null;
+    return { issabel_user: String(payload.issabel_user), exp: payload.exp || 0, jti: payload.jti ? String(payload.jti) : null };
+}
+
+// Single use: an identity token is an introductory letter, exchanged
+// once at /api/crm/session for a session token. Used jtis are
+// remembered until they expire (in-memory; a restart forgets them,
+// but the tokens themselves live at most 10 minutes).
+const usedSsoJtis = new Map();
+function ssoJtiBurn(jti, exp) {
+    const t = now();
+    for (const [k, v] of usedSsoJtis) { if (v < t) usedSsoJtis.delete(k); }
+    if (!jti) return false;
+    if (usedSsoJtis.has(jti)) return true;
+    usedSsoJtis.set(jti, exp || t + 600);
+    return false;
+}
+
+// Resolve an Issabel username to a CRM identity — FAIL CLOSED. The
+// platform superuser 'admin' maps to admin BY NAME (the same trust
+// as Issabel itself); any other unlinked user is 'unlinked', never
+// admin; a lookup error throws so the caller answers 503.
+async function resolveIssabelIdentity(username) {
+    if (username === 'admin') return { role: 'admin', issabel_user: username, via: 'issabel_sso' };
+    const agent = await db.findAgentByIssabelUsername(username);
+    if (agent) {
+        return { role: 'agent', agent_id: agent.id, agent_ext: String(agent.sip_extension || ''), agent_name: agent.agent_name || agent.username, username: agent.username, is_supervisor: !!agent.is_supervisor, issabel_user: username, via: 'issabel_sso' };
+    }
+    return { role: 'unlinked', issabel_user: username, via: 'issabel_sso' };
 }
 
 async function resolveCrmIdentity(req) {
@@ -78,13 +122,8 @@ async function resolveCrmIdentity(req) {
     if (sso) {
         const p = verifyIssabelSso(sso);
         if (p && p.issabel_user) {
-            try {
-                const agent = await db.findAgentByIssabelUsername(p.issabel_user);
-                if (agent) {
-                    return { role: 'agent', agent_id: agent.id, agent_ext: String(agent.sip_extension || ''), agent_name: agent.agent_name || agent.username, issabel_user: p.issabel_user, via: 'issabel_sso' };
-                }
-            } catch (_) {}
-            return { role: 'admin', issabel_user: p.issabel_user, via: 'issabel_sso' };
+            try { return await resolveIssabelIdentity(p.issabel_user); }
+            catch (_) { return { role: 'error', issabel_user: p.issabel_user, via: 'issabel_sso' }; }
         }
     }
     // also accept crm token via query ?token= (agent/admin) handled in getCrmAuth
@@ -731,15 +770,30 @@ app.use('/api/admin', async (req, res, next) => {
         const p = verifyIssabelSso(sso);
         if (p && p.issabel_user) {
             try {
-                const agent = await db.findAgentByIssabelUsername(String(p.issabel_user));
-                if (!agent) {
+                const ident = await resolveIssabelIdentity(String(p.issabel_user));
+                if (ident.role === 'admin' || (ident.role === 'agent' && ident.is_supervisor)) {
                     req.issabelSupervisor = { issabel_user: String(p.issabel_user) };
                     return next();
                 }
-            } catch (_) {
-                req.issabelSupervisor = { issabel_user: String(p.issabel_user) };
-                return next();
-            }
+            } catch (_) { /* fail closed below */ }
+        }
+    }
+    if (header) {
+        // an exchanged session token also opens the supervisor APIs —
+        // for the platform admin, or for an agent who is a supervisor
+        const payload = verifyToken(header);
+        if (payload && payload.admin === true) {
+            req.issabelSupervisor = { issabel_user: String(payload.issabel_user || '') };
+            return next();
+        }
+        if (payload && (payload.agent_id || payload.agentId)) {
+            try {
+                const row = await db.findAgentById(payload.agent_id || payload.agentId);
+                if (row && (row.is_supervisor || (row.issabel_user_id && await crmWaSupervisorCached(row.issabel_user_id)))) {
+                    req.issabelSupervisor = { issabel_user: row.issabel_username || '' };
+                    return next();
+                }
+            } catch (_) { /* fail closed below */ }
         }
     }
     return res.status(401).json({ error: 'unauthorized' });
@@ -755,9 +809,14 @@ function getCrmAuth(req) {
             return { role: 'admin', token: tokenStr };
         }
         const payload = verifyToken(tokenStr);
-        if (payload && payload.issabel_user) {
-            // resolved async elsewhere for mapping; mark for middleware
-            return { role: 'issabel_sso_pending', issabel_user: String(payload.issabel_user), token: tokenStr, payload };
+        if (payload && payload.admin === true) {
+            // an exchanged admin session token (see /api/crm/session)
+            return { role: 'admin', issabel_user: String(payload.issabel_user || ''), via: 'session', token: tokenStr };
+        }
+        const ssoPayload = verifyIssabelSso(tokenStr);
+        if (ssoPayload && ssoPayload.issabel_user) {
+            // the identity token may also arrive as the Bearer itself
+            return { role: 'issabel_sso_pending', issabel_user: ssoPayload.issabel_user, token: tokenStr, payload: ssoPayload };
         }
         if (payload && (payload.agent_id || payload.agentId)) {
             return {
@@ -782,12 +841,14 @@ app.use('/api/crm', async (req, res, next) => {
     let auth = getCrmAuth(req);
     if (!auth) return res.status(401).json({ error: 'unauthorized' });
     if (auth.role === 'issabel_sso_pending') {
+        req.ssoPayload = auth.payload || null;
         try {
-            const agent = await db.findAgentByIssabelUsername(auth.issabel_user);
-            if (agent) auth = { role: 'agent', agent_id: agent.id, agent_ext: String(agent.sip_extension || ''), agent_name: agent.agent_name || agent.username, is_supervisor: !!agent.is_supervisor, issabel_user: auth.issabel_user, via: 'issabel_sso' };
-            else auth = { role: 'admin', issabel_user: auth.issabel_user, via: 'issabel_sso' };
+            auth = await resolveIssabelIdentity(auth.issabel_user);
         } catch (_) {
-            auth = { role: 'admin', issabel_user: auth.issabel_user, via: 'issabel_sso' };
+            return res.status(503).json({ error: 'identity lookup failed — try again' });
+        }
+        if (auth.role === 'unlinked') {
+            return res.status(403).json({ error: 'not_linked', issabel_user: auth.issabel_user });
         }
     }
     if (auth.role === 'agent' && auth.agent_id && !auth.is_supervisor) {
@@ -865,6 +926,25 @@ async function crmCanAssign(req, capability, currentOwnerId, newOwnerId) {
 }
 
 app.get('/api/crm/session', async (req, res) => {
+    // The exchange: a request carrying a FRESH identity token (jti
+    // not yet burned) trades it once for a session token, and the
+    // introductory token dies. A replayed token is refused.
+    let sessionToken = null;
+    if (req.ssoPayload && req.ssoPayload.jti) {
+        if (ssoJtiBurn(req.ssoPayload.jti, req.ssoPayload.exp)) {
+            return res.status(401).json({ error: 'sso token already used — reopen the page from Issabel' });
+        }
+        if (req.crmAuth.role === 'agent') {
+            sessionToken = signToken({
+                agent_id: req.crmAuth.agent_id,
+                username: req.crmAuth.username || req.crmAuth.agent_name || '',
+                extension: req.crmAuth.agent_ext || '',
+                exp: now() + config.tokenTtlSeconds,
+            });
+        } else if (req.crmAuth.role === 'admin') {
+            sessionToken = signToken({ admin: true, issabel_user: req.crmAuth.issabel_user || '', exp: now() + config.tokenTtlSeconds });
+        }
+    }
     const perms = await crmdb.permissions();
     const audience = req.crmAuth.role !== 'agent' ? null : (req.crmAuth.is_supervisor ? 'supervisor' : 'agent');
     const effective = {};
@@ -879,7 +959,9 @@ app.get('/api/crm/session', async (req, res) => {
         agent_ext: req.crmAuth.agent_ext || '',
         agent_name: req.crmAuth.agent_name || '',
         issabel_user: req.crmAuth.issabel_user || '',
+        via: req.crmAuth.via || '',
         permissions: effective,
+        session_token: sessionToken,
     });
 });
 
@@ -2580,7 +2662,8 @@ app.post('/internal/crm/customer-link', async (req, res) => {
         if (!username) return res.status(400).json({ error: 'issabel_username is required' });
         const [rows] = await crmdb.pool.execute('SELECT id FROM crm_customers WHERE id = ? LIMIT 1', [customerId]);
         if (!rows.length) return res.status(404).json({ error: 'customer not found' });
-        const token = signToken({ issabel_user: username, exp: now() + 600 });
+        const token = signIssabelSso({ issabel_user: username, exp: now() + 600, jti: crypto.randomBytes(8).toString('hex') });
+        if (!token) return res.status(503).json({ error: 'sso_not_configured' });
         res.json({ ok: true, url: '/cc/?issabel_sso=' + token + '#crm&customer=' + customerId });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });

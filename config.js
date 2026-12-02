@@ -53,6 +53,7 @@ module.exports = {
 
     // the token of the sessions and of the admin hook
     tokenSecret: str('TOKEN_SECRET', 'change-me-please'),
+    issabelSsoSecret: str('ISSABEL_SSO_SECRET', ''),
     adminToken: str('ADMIN_TOKEN', ''),
 
     // the WhatsApp service's internal API (phonebar Phase 2): the login

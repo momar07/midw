@@ -112,6 +112,26 @@ function api(method, p, body) {
     });
 }
 
+// Same as api() but with NO credentials — the Issabel SSO checks
+// must present the identity token alone, like a fresh browser.
+function apiAnon(method, p) {
+    return new Promise((resolve, reject) => {
+        const req = http.request(BASE + p, { method, timeout: 30000 }, res => {
+            const chunks = [];
+            res.on('data', c => chunks.push(c));
+            res.on('end', () => {
+                const text = Buffer.concat(chunks).toString('utf8');
+                let json = null;
+                try { json = JSON.parse(text); } catch (e) { /* leave null */ }
+                resolve({ status: res.statusCode, json, text });
+            });
+        });
+        req.on('error', reject);
+        req.on('timeout', () => req.destroy(new Error('request timeout: ' + method + ' ' + p)));
+        req.end();
+    });
+}
+
 // ---------------------------------------------------------------- database
 let pool = null;
 async function dbInit() {
@@ -567,6 +587,35 @@ async function testSources() {
     await api('PUT', '/api/crm/permissions', { matrix: { 'tickets.bulk': { agent: origBulk } } });
     const claim = await api('POST', '/api/crm/customers/' + ec + '/claim', {});
     check('claim refuses a session without an agent identity', claim.status === 400, 'HTTP ' + claim.status);
+    // Issabel SSO identity: forged refused, real resolves + exchanges
+    // exactly once, replay refused, unlinked user locked OUT (never
+    // admin — the fail-closed rule).
+    const ssoSecret = ENV.ISSABEL_SSO_SECRET || '';
+    if (ssoSecret) {
+        const crypto = require('crypto');
+        const mint = (user, secret) => {
+            const body = Buffer.from(JSON.stringify({ issabel_user: user, exp: Math.floor(Date.now() / 1000) + 600, jti: crypto.randomBytes(8).toString('hex') })).toString('base64url');
+            return body + '.' + crypto.createHmac('sha256', secret).update(body).digest('base64url');
+        };
+        const forged = await apiAnon('GET', '/api/crm/session?issabel_sso=' + encodeURIComponent(mint('whoever', 'the-wrong-secret')));
+        check('a forged Issabel token is refused', forged.status === 401, 'HTTP ' + forged.status);
+        const ghost = await apiAnon('GET', '/api/crm/session?issabel_sso=' + encodeURIComponent(mint(TAG + '-ghost', ssoSecret)));
+        check('an unlinked Issabel user is locked out, not made admin', ghost.status === 403 && !!ghost.json && ghost.json.error === 'not_linked', 'HTTP ' + ghost.status + ' ' + ghost.text.slice(0, 80));
+        let linked = await q1('SELECT id, issabel_username FROM asterisk.cc_agents WHERE id = ? AND issabel_username IS NOT NULL AND issabel_username <> \'\'', [A1.id]);
+        if (!linked && A2) linked = await q1('SELECT id, issabel_username FROM asterisk.cc_agents WHERE id = ? AND issabel_username IS NOT NULL AND issabel_username <> \'\'', [A2.id]);
+        if (linked) {
+            const good = mint(linked.issabel_username, ssoSecret);
+            const sess = await apiAnon('GET', '/api/crm/session?issabel_sso=' + encodeURIComponent(good));
+            check('a real Issabel token resolves its agent', sess.status === 200 && !!sess.json && sess.json.role === 'agent' && Number(sess.json.agent_id) === Number(linked.id), 'HTTP ' + sess.status);
+            check('the exchange returns a session token', !!(sess.json && sess.json.session_token), '');
+            const replay = await apiAnon('GET', '/api/crm/session?issabel_sso=' + encodeURIComponent(good));
+            check('the same identity token cannot be replayed', replay.status === 401, 'HTTP ' + replay.status);
+        } else {
+            console.log('  (note: no agent with an issabel_username — positive SSO resolution checks skipped)');
+        }
+    } else {
+        console.log('  (note: ISSABEL_SSO_SECRET not set in .env — SSO identity checks skipped)');
+    }
 }
 
 async function testAuto() {
