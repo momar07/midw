@@ -142,6 +142,12 @@
   .crm-right-col { height: 100%; min-height: 0; gap: 12px !important; }
   .crm-profile-card { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
   #crm-profile-pane { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+  #crm-360-wrap:not(:empty) { display: flex; flex-direction: column; height: 100%; margin-bottom: 0 !important; }
+  .crm360-mainrow { flex: 1 1 auto; min-height: 0; }
+  .crm360-tl-card .card-body { display: flex; flex-direction: column; height: 100%; }
+  #crm360-events { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+  .crm360-side { display: flex; flex-direction: column; }
+  .crm360-side > * { flex: 1 1 auto; min-height: 0; }
   .crm-list { flex: 1 1 0; min-height: 0; overflow:auto; }
   .crm-item { cursor:pointer; border-left: 3px solid transparent; }
   .crm-item.active { background:#eff6ff; border-left:3px solid #2563eb; }
@@ -3987,12 +3993,12 @@ async function renderCrm360(id) {
     + stat('Open tasks', st.open_tasks, 'task') + stat('Open deals', st.open_deals, 'deal')
     + '<div class="col"><div class="border rounded p-2 text-center h-100"><div class="fw-semibold" style="font-size:15px;padding-top:4px">' + crm360Fmt(st.last_interaction) + '</div><div class="small text-muted">Last interaction</div></div></div>'
     + '</div>'
-    + '<div class="row g-2"><div class="col-md-7"><div class="card h-100"><div class="card-body py-2">'
+    + '<div class="row g-2 crm360-mainrow"><div class="col-md-7"><div class="card h-100 crm360-tl-card"><div class="card-body py-2">'
     + '<div class="fw-semibold mb-1">Activity timeline</div><div>' + chips + '</div>'
     + '<div id="crm360-events"><div class="text-muted small">Loading…</div></div>'
     + '<div class="d-flex justify-content-between align-items-center mt-1" id="crm360-pager"><button type="button" class="btn btn-sm btn-outline-secondary" id="crm360-prev-btn" onclick="crm360TlNav(-1)">← Previous</button><span class="small text-muted" id="crm360-page-label"></span><button type="button" class="btn btn-sm btn-outline-secondary" id="crm360-next-btn" onclick="crm360TlNav(1)">Next →</button></div>'
     + '</div></div></div>'
-    + '<div class="col-md-5">' + sideHtml + '</div></div>';
+    + '<div class="col-md-5 crm360-side">' + sideHtml + '</div></div>';
   // Phones & tags are editing tools now: they render into the edit extras,
   // visible only while Edit profile is open.
   const phonesSlot = el('crm-edit-phones');
