@@ -1235,11 +1235,10 @@ app.get('/api/crm/customers', async (req, res) => {
         const cClamp = await crmOwnClamp(req, 'customers.edit');
         if (cClamp) {
             const callIds = await crmCallCustomerIds(req);
-            if (callIds.length) {
-                where.push('(c.assigned_agent_id = ? OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0 OR c.id IN (' + callIds.join(',') + '))'); vals.push(cClamp);
-            } else {
-                where.push('(c.assigned_agent_id = ? OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0)'); vals.push(cClamp);
-            }
+            const callOr = callIds.length ? ' OR c.id IN (' + callIds.join(',') + ')' : '';
+            if (owner === 'mine') { where.push('(c.assigned_agent_id = ?' + callOr + ')'); vals.push(cClamp); }
+            else if (owner === 'unassigned') { where.push('(c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0)'); }
+            else { where.push('(c.assigned_agent_id = ? OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0' + callOr + ')'); vals.push(cClamp); }
         } else if (owner === 'mine' && req.crmAuth && req.crmAuth.role === 'agent' && req.crmAuth.agent_id) {
             where.push('c.assigned_agent_id = ?'); vals.push(req.crmAuth.agent_id);
         } else if (owner === 'unassigned') {
@@ -2041,7 +2040,13 @@ app.get('/api/crm/tickets', async (req, res) => {
         const vals = [];
         if (Number.isFinite(customerId) && customerId > 0) { where.push('t.customer_id = ?'); vals.push(customerId); }
         const tClamp = await crmOwnClamp(req, 'tickets.edit');
-        if (tClamp) { where.push('(t.assigned_agent_id = ? OR t.assigned_agent_id IS NULL OR t.assigned_agent_id = 0 OR t.created_by_agent_id = ?)'); vals.push(tClamp, tClamp); }
+        if (tClamp) {
+            // The owner filter still applies — inside the agent's
+            // visible set (his own + the unassigned pool).
+            if (owner === 'mine') { where.push('t.assigned_agent_id = ?'); vals.push(tClamp); }
+            else if (owner === 'unassigned') { where.push('(t.assigned_agent_id IS NULL OR t.assigned_agent_id = 0)'); }
+            else { where.push('(t.assigned_agent_id = ? OR t.assigned_agent_id IS NULL OR t.assigned_agent_id = 0 OR t.created_by_agent_id = ?)'); vals.push(tClamp, tClamp); }
+        }
         else if (owner === 'mine' && req.crmAuth && req.crmAuth.role === 'agent' && req.crmAuth.agent_id) { where.push('t.assigned_agent_id = ?'); vals.push(req.crmAuth.agent_id); }
         else if (/^\d+$/.test(owner) && owner !== 'all' && owner !== '0') { where.push('t.assigned_agent_id = ?'); vals.push(parseInt(owner,10)); }
         else if (owner === 'unassigned') { where.push('(t.assigned_agent_id IS NULL OR t.assigned_agent_id = 0)'); }
@@ -5007,7 +5012,9 @@ app.get('/api/crm/tasks', async (req, res) => {
         if (Number.isFinite(ticketIdQ)) { where.push('tk.ticket_id = ?'); vals.push(ticketIdQ); }
         const tkClamp = await crmOwnClamp(req, 'tasks.edit');
         if (tkClamp) {
-            where.push('(tk.assigned_agent_id = ? OR tk.assigned_agent_id IS NULL OR tk.created_by_agent_id = ?)'); vals.push(tkClamp, tkClamp);
+            if (String(req.query.mine || '') === '1') { where.push('tk.assigned_agent_id = ?'); vals.push(tkClamp); }
+            else if (String(req.query.unassigned || '') === '1') { where.push('tk.assigned_agent_id IS NULL'); }
+            else { where.push('(tk.assigned_agent_id = ? OR tk.assigned_agent_id IS NULL OR tk.created_by_agent_id = ?)'); vals.push(tkClamp, tkClamp); }
         } else {
             if (String(req.query.mine || '') === '1' && req.crmAuth && req.crmAuth.agent_id) {
                 where.push('tk.assigned_agent_id = ?'); vals.push(req.crmAuth.agent_id);
@@ -5413,7 +5420,11 @@ app.get('/api/crm/deals/board', async (req, res) => {
         const where = []; const vals = [];
         const owner = String(req.query.owner || 'all');
         const dClamp = await crmOwnClamp(req, 'deals.edit');
-        if (dClamp) { where.push('(d.owner_agent_id = ? OR d.owner_agent_id IS NULL OR d.owner_agent_id = 0)'); vals.push(dClamp); }
+        if (dClamp) {
+            if (owner === 'mine') { where.push('d.owner_agent_id = ?'); vals.push(dClamp); }
+            else if (owner === 'unassigned') { where.push('(d.owner_agent_id IS NULL OR d.owner_agent_id = 0)'); }
+            else { where.push('(d.owner_agent_id = ? OR d.owner_agent_id IS NULL OR d.owner_agent_id = 0)'); vals.push(dClamp); }
+        }
         else if (owner === 'mine' && req.crmAuth && req.crmAuth.agent_id) { where.push('d.owner_agent_id = ?'); vals.push(req.crmAuth.agent_id); }
         else if (parseInt(owner, 10)) { where.push('d.owner_agent_id = ?'); vals.push(parseInt(owner, 10)); }
         if (String(req.query.include_lost || '') !== '1') where.push("d.stage <> 'Lost'");
