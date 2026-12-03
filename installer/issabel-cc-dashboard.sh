@@ -306,6 +306,16 @@ for THEME_CSS in /var/www/html/themes/tenant/css/purple.css /var/www/html/themes
 done
 
 #-----------------------------------------------------------------------------
+# the browser tab title: NELO, not Issabel (login + app shell + popups)
+#-----------------------------------------------------------------------------
+echo "== NELO tab title"
+for TITLE_TPL in /var/www/html/themes/tenant/_common/login.tpl /var/www/html/themes/tenant/_common/index.tpl /var/www/html/themes/tenant/_common/popup.tpl /var/www/html/themes/farsi_rtl/_common/login.tpl /var/www/html/themes/farsi_rtl/_common/index.tpl /var/www/html/themes/farsi_rtl/_common/popup.tpl; do
+    [ -f "$TITLE_TPL" ] || continue
+    sed -i 's|Issabel - {$PAGE_NAME}|NELO - {$PAGE_NAME}|g; s|<title>Issabel</title>|<title>NELO</title>|g' "$TITLE_TPL"
+    echo "== title set in $TITLE_TPL"
+done
+
+#-----------------------------------------------------------------------------
 # the menu
 #-----------------------------------------------------------------------------
 echo "== the menu"
