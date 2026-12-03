@@ -1464,7 +1464,7 @@ function applyCrmDeepLinkLayout() {
 function showView(name) {
     const raw = name;
     name = normalizeViewName(name);
-    if (authMode === 'agent' && ['monitor','reports','report-builder','agents','pauses','recordings'].indexOf(name) !== -1) name = 'crm';
+    if (authMode === 'agent' && !window.crmIsSupervisor && ['monitor','reports','report-builder','agents','pauses','recordings'].indexOf(name) !== -1) name = 'crm';
     const targetHash = '#' + (raw || name);
     // Rewrite the hash only when the VIEW differs — extra parameters
     // on the same view (e.g. #crm&customer=12 from a WhatsApp deep
@@ -1477,11 +1477,11 @@ function showView(name) {
       view.style.display = on ? ((view.id === 'view-report-builder' || view.id === 'view-crm') ? 'flex' : 'block') : 'none';
     }
     document.querySelectorAll('.crm-nav .nav-link').forEach(a => a.classList.toggle('active', a.getAttribute('data-view') === name || a.getAttribute('data-view') === raw));
-    if (name === 'agents' && authMode !== 'agent') { loadAgents(); try { loadProvPanel(); } catch (e) {} }
-    if (name === 'pauses' && authMode !== 'agent') loadReasons();
-    if (name === 'reports' && authMode !== 'agent') { initReportsUI(); loadReportFilters(); loadReports(true); }
-    if (name === 'report-builder' && authMode !== 'agent') { initReportBuilderView(); loadCustomReportsList(); }
-    if (name === 'recordings' && authMode !== 'agent') { initRecordingsView(); }
+    if (name === 'agents' && (authMode !== 'agent' || window.crmIsSupervisor)) { loadAgents(); try { loadProvPanel(); } catch (e) {} }
+    if (name === 'pauses' && (authMode !== 'agent' || window.crmIsSupervisor)) loadReasons();
+    if (name === 'reports' && (authMode !== 'agent' || window.crmIsSupervisor)) { initReportsUI(); loadReportFilters(); loadReports(true); }
+    if (name === 'report-builder' && (authMode !== 'agent' || window.crmIsSupervisor)) { initReportBuilderView(); loadCustomReportsList(); }
+    if (name === 'recordings' && (authMode !== 'agent' || window.crmIsSupervisor)) { initRecordingsView(); }
     if (name === 'crm') { initCrmView(); applyCrmDeepLinkLayout(); }
     if (name === 'crm-tickets') { initCrmTicketsQueueView(); applyCrmDeepLinkLayout(); }
     if (name === 'crm-ticket' && crmWsTicketId) { loadTicketWorkspace(); }
@@ -2984,12 +2984,12 @@ function openSocket() {
     try { socket = new WebSocket(wsUrl()); } catch(e) { wsConnected = false; crmLampDown(); scheduleReconnect(); return; }
     socket.onopen = function () {
         wsConnected = true; retry = 1000; setStatus('connected', 'text-success');
-        try { if (authMode !== 'agent') refresh(); } catch(e) {}
-        try { const v=(location.hash||'').replace(/^#/,'').split(/[?&]/)[0]||'monitor'; if (authMode !== 'agent' && v !== 'reports' && v !== 'report-builder') loadAgents(true); } catch(e) {}
+        try { if (authMode !== 'agent' || window.crmIsSupervisor) refresh(); } catch(e) {}
+        try { const v=(location.hash||'').replace(/^#/,'').split(/[?&]/)[0]||'monitor'; if ((authMode !== 'agent' || window.crmIsSupervisor) && v !== 'reports' && v !== 'report-builder') loadAgents(true); } catch(e) {}
     };
     socket.onmessage = function (event) {
       let msg={}; try{msg=JSON.parse(event.data);}catch(e){return;}
-      if (msg.event === 'supervisor_update') { if (authMode !== 'agent') applyState(msg.agents||[], msg.queues, msg.kpis); }
+      if (msg.event === 'supervisor_update') { if (authMode !== 'agent' || window.crmIsSupervisor) applyState(msg.agents||[], msg.queues, msg.kpis); }
       else if (msg.type === 'crm_ticket_assigned') handleCrmTicketAssigned(msg);
       else if (msg.type === 'crm_sla_breach') handleCrmSlaBreach(msg);
       else if (msg.type === 'crm_lead_breach') handleCrmLeadBreach(msg);
@@ -3071,7 +3071,7 @@ function crmShowUnlinked(user) {
 }
 function refresh() {
     if (!token() && !issabelSso) return;
-    if (authMode === 'agent') return;
+    if (authMode === 'agent' && !window.crmIsSupervisor) return;
     const request = new XMLHttpRequest();
     request.open('GET', adminUrl('api/admin/live_state'), true);
     request.setRequestHeader('Authorization','Bearer '+adminAuthToken());
@@ -3192,6 +3192,14 @@ window.addEventListener('load', function () {
       if (issabelSso) { await fetchCrmSession(); }
       else if (token()) { /* legacy token */ }
       applyAuthMode();
+      // A supervisor who is also an agent lands where the shell
+      // pointed (Live Monitor, Manage Agents, ...): the pre-exchange
+      // guess above could not know he is a supervisor and may have
+      // bounced the view to the CRM.
+      if (window.crmIsSupervisor) {
+        const hv = (location.hash || '').replace(/^#/, '').split(/[?&]/)[0];
+        if (hv) initialView = hv;
+      }
       try { tryConnect(); } catch(e) { console.error('tryConnect', e); }
       try { showView(initialView); } catch(e) { console.error('showView', e); }
     };
@@ -3214,7 +3222,7 @@ window.addEventListener('load', function () {
     if (el('q-search')) el('q-search').addEventListener('input', function(){ qPage=1; renderMonitorQueues(); });
     if (el('q-entries')) el('q-entries').addEventListener('change', function(){ qPage=1; renderMonitorQueues(); });
     try { updateWaitingPopover(); } catch(e) {}
-    setInterval(function(){ try{ if (authMode !== 'agent') renderMonitor(); }catch(e){ console.error('tick',e); } }, 1000);
+    setInterval(function(){ try{ if (authMode !== 'agent' || window.crmIsSupervisor) renderMonitor(); }catch(e){ console.error('tick',e); } }, 1000);
   } catch (err) {
     console.error('init failed', err);
     try { setStatus('init error: ' + (err && (err.message||String(err)) || 'unknown'), 'text-danger'); } catch(e) {}

@@ -21,7 +21,7 @@ const pool = mysql.createPool({
 // as it is in the table.
 async function findAgent(username, password) {
     const [rows] = await pool.execute(
-        'SELECT id, username, agent_name, sip_extension, issabel_username FROM cc_agents '
+        'SELECT id, username, agent_name, sip_extension, issabel_username, is_supervisor FROM cc_agents '
         + 'WHERE username = ? AND password = ? AND is_active = 1 LIMIT 1',
         [username, password]);
     return rows.length ? rows[0] : null;
@@ -42,7 +42,7 @@ async function setAgentSupervisor(id) {
 async function findAgentByIssabelUsername(issabelUsername) {
     if (!issabelUsername) return null;
     const [rows] = await pool.execute(
-        'SELECT id, username, agent_name, sip_extension, issabel_username FROM cc_agents WHERE issabel_username = ? AND is_active = 1 LIMIT 1',
+        'SELECT id, username, agent_name, sip_extension, issabel_username, is_supervisor FROM cc_agents WHERE issabel_username = ? AND is_active = 1 LIMIT 1',
         [String(issabelUsername)]
     );
     return rows.length ? rows[0] : null;
@@ -63,7 +63,7 @@ async function findAgentByIssabelUsername(issabelUsername) {
 async function findAgentByIssabelIdentity(identity) {
     if (!identity) return null;
     const [rows] = await pool.execute(
-        'SELECT id, username, agent_name, sip_extension, issabel_username FROM cc_agents '
+        'SELECT id, username, agent_name, sip_extension, issabel_username, is_supervisor FROM cc_agents '
         + 'WHERE is_active = 1 AND (issabel_username = ? OR username = ?) LIMIT 1',
         [String(identity), String(identity)]);
     return rows.length ? rows[0] : null;
