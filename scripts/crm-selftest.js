@@ -767,8 +767,8 @@ async function testAgentReadScoping() {
     group('Agent read scoping · own + pool only');
     const ssoSecret = ENV.ISSABEL_SSO_SECRET || '';
     if (!ssoSecret || !A1 || !A2) { console.log('  (note: needs ISSABEL_SSO_SECRET and two agents — skipped)'); return; }
-    const a1 = await q1('SELECT id, issabel_username, is_supervisor FROM asterisk.cc_agents WHERE id = ?', [A1.id]);
-    const a2 = await q1('SELECT id, issabel_username, is_supervisor FROM asterisk.cc_agents WHERE id = ?', [A2.id]);
+    const a1 = await q1('SELECT id, issabel_username, is_supervisor, sip_extension FROM asterisk.cc_agents WHERE id = ?', [A1.id]);
+    const a2 = await q1('SELECT id, issabel_username, is_supervisor, sip_extension FROM asterisk.cc_agents WHERE id = ?', [A2.id]);
     if (!a1 || !a2 || !a1.issabel_username || !a2.issabel_username) { console.log('  (note: both agents need an issabel_username — skipped)'); return; }
     // viewer = a plain (non-supervisor) agent; other = the record owner
     const viewer = !a1.is_supervisor ? a1 : (!a2.is_supervisor ? a2 : null);
@@ -817,6 +817,22 @@ async function testAgentReadScoping() {
     const search = await apiAs(tok, 'GET', '/api/crm/search?q=' + encodeURIComponent(TAG + ' Customer 950'));
     const searchIds = ((search.json && search.json.customers) || []).map(r => Number(r.id));
     check('global search hides other agents\' customers', search.status === 200 && !searchIds.includes(Number(cOther)), 'HTTP ' + search.status);
+
+    // The call exception: a call interaction with the foreign
+    // customer opens his record for the wrap-up window, and only then.
+    const viewerRow = viewer.id === a1.id ? a1 : a2;
+    if (viewerRow.sip_extension) {
+        const [ins] = await q("INSERT INTO crm_interactions (customer_id, agent_ext, agent_name, cdr_uniqueid, direction, channel, disposition_code, notes) VALUES (?, ?, 'selftest', ?, 'inbound', 'call', NULL, NULL)",
+            [cOther, String(viewerRow.sip_extension), TAG + '-uid']);
+        const profCall = await apiAs(tok, 'GET', '/api/crm/customers/' + cOther);
+        check('a call with a foreign customer opens his profile (call exception)', profCall.status === 200, 'HTTP ' + profCall.status);
+        const custList2 = await apiAs(tok, 'GET', '/api/crm/customers?owner=all&limit=100');
+        const custIds2 = ((custList2.json && custList2.json.rows) || []).map(r => Number(r.id));
+        check('the called customer appears in his directory during the window', custIds2.includes(Number(cOther)), '');
+        await q('DELETE FROM crm_interactions WHERE id = ?', [ins.insertId]);
+        const profAfter = await apiAs(tok, 'GET', '/api/crm/customers/' + cOther);
+        check('the profile locks again once the call interaction is gone', profAfter.status === 403, 'HTTP ' + profAfter.status);
+    }
 }
 
 // ---------------------------------------------------------------- campaigns

@@ -905,6 +905,29 @@ async function crmOwnClamp(req, capability) {
     return (await crmScope(req, capability)) === 'own' ? req.crmAuth.agent_id : null;
 }
 
+// The call exception to read scoping: an agent working a call with a
+// customer may open that customer's record even when a colleague
+// owns it — the screen pop must never land on a locked page. Covers
+// the live call (his session's talking caller) and a 30-minute grace
+// after a call interaction lands (wrap-up). Returns customer ids.
+async function crmCallCustomerIds(req) {
+    if (!req.crmAuth || req.crmAuth.role !== 'agent' || !req.crmAuth.agent_id || !req.crmAuth.agent_ext) return [];
+    const ext = String(req.crmAuth.agent_ext);
+    const ids = new Set();
+    try {
+        const entry = sessions.get(ext);
+        const s = entry && entry.session;
+        if (s && s.talkingCaller && (s.callState === 'ringing' || s.callState === 'in-call')) {
+            const cust = await crmdb.findCustomerByPhone(s.talkingCaller);
+            if (cust) ids.add(Number(cust.id));
+        }
+        const [rows] = await crmdb.pool.execute(
+            "SELECT DISTINCT customer_id FROM crm_interactions WHERE agent_ext = ? AND channel = 'call' AND created_at > (NOW() - INTERVAL 30 MINUTE)", [ext]);
+        rows.forEach(r => ids.add(Number(r.customer_id)));
+    } catch (e) { /* the exception must never break the caller */ }
+    return [...ids].filter(Boolean);
+}
+
 async function crmScope(req, capability) {
     if (!req.crmAuth || req.crmAuth.role !== 'agent') return 'any';
     const perms = await crmdb.permissions();
@@ -1211,7 +1234,12 @@ app.get('/api/crm/customers', async (req, res) => {
         }
         const cClamp = await crmOwnClamp(req, 'customers.edit');
         if (cClamp) {
-            where.push('(c.assigned_agent_id = ? OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0)'); vals.push(cClamp);
+            const callIds = await crmCallCustomerIds(req);
+            if (callIds.length) {
+                where.push('(c.assigned_agent_id = ? OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0 OR c.id IN (' + callIds.join(',') + '))'); vals.push(cClamp);
+            } else {
+                where.push('(c.assigned_agent_id = ? OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0)'); vals.push(cClamp);
+            }
         } else if (owner === 'mine' && req.crmAuth && req.crmAuth.role === 'agent' && req.crmAuth.agent_id) {
             where.push('c.assigned_agent_id = ?'); vals.push(req.crmAuth.agent_id);
         } else if (owner === 'unassigned') {
@@ -1246,7 +1274,7 @@ app.get('/api/crm/customers/:id', async (req, res) => {
             + 'FROM crm_customers c LEFT JOIN asterisk.cc_agents a ON a.id = c.assigned_agent_id WHERE c.id = ? LIMIT 1', [id]
         );
         if (!cRows.length) return res.status(404).json({ error: 'not found' });
-        if (!(await crmCan(req, 'customers.edit', cRows[0].assigned_agent_id))) return res.status(403).json({ error: 'not your customer' });
+        if (!(await crmCan(req, 'customers.edit', cRows[0].assigned_agent_id)) && !(await crmCallCustomerIds(req)).includes(Number(id))) return res.status(403).json({ error: 'not your customer' });
         const [iRows] = await crmdb.pool.execute(
             'SELECT id, customer_id, agent_ext, agent_name, cdr_uniqueid, direction, channel, disposition_code, notes, follow_up_at, created_at '
             + 'FROM crm_interactions WHERE customer_id = ? ORDER BY created_at DESC, id DESC', [id]
@@ -4908,7 +4936,7 @@ app.get('/api/crm/customers/:id/timeline', async (req, res) => {
         if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
         const [ownRows] = await crmdb.pool.execute('SELECT assigned_agent_id FROM crm_customers WHERE id = ? LIMIT 1', [id]);
         if (!ownRows.length) return res.status(404).json({ error: 'not found' });
-        if (!(await crmCan(req, 'customers.edit', ownRows[0].assigned_agent_id))) return res.status(403).json({ error: 'not your customer' });
+        if (!(await crmCan(req, 'customers.edit', ownRows[0].assigned_agent_id)) && !(await crmCallCustomerIds(req)).includes(Number(id))) return res.status(403).json({ error: 'not your customer' });
         const kind = String(req.query.kind || '').trim();
         const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 40));
         const beforeId = parseInt(req.query.before_id, 10);
@@ -5278,8 +5306,12 @@ app.get('/api/crm/search', async (req, res) => {
             custVals.push(phoneLike, phoneLike);
         }
         const sClampC = await crmOwnClamp(req, 'customers.edit');
-        const custScopeSql = sClampC ? ' AND (c.assigned_agent_id = ? OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0)' : '';
-        if (sClampC) custVals.push(sClampC);
+        let custScopeSql = '';
+        if (sClampC) {
+            const callIds = await crmCallCustomerIds(req);
+            custScopeSql = ' AND (c.assigned_agent_id = ? OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0' + (callIds.length ? ' OR c.id IN (' + callIds.join(',') + ')' : '') + ')';
+            custVals.push(sClampC);
+        }
         const [customers] = await crmdb.pool.execute(
             'SELECT c.id, c.full_name, c.primary_phone, c.category_code, co.name AS company_name, c.company '
             + 'FROM crm_customers c LEFT JOIN crm_companies co ON co.id = c.company_id WHERE (' + custWhere.join(' OR ') + ')' + custScopeSql + ' ORDER BY c.full_name LIMIT 10', custVals);
