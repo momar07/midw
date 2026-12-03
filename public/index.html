@@ -3591,6 +3591,20 @@ function crmCategoryLabel(code) {
 }
 
 async function initCrmView() {
+  // Screen pop: start resolving the caller's number (and prefetching
+  // his profile) NOW, in parallel with the scaffolding loads below —
+  // the 360 then renders the moment the scaffolding lands instead of
+  // queueing two more round trips behind it.
+  let popIdPromise = null;
+  if (window.__crmPopPhone && !window.__crmPopPhoneDone) {
+    window.__crmPopPhoneDone = true;
+    popIdPromise = apiJson('api/crm/customers/by-phone?phone=' + encodeURIComponent(window.__crmPopPhone)).catch(function () { return null; });
+    popIdPromise.then(function (d) {
+      if (d && d.customer && d.customer.id) {
+        window.__crmPrefetch = { id: d.customer.id, promise: apiJson('api/crm/customers/' + d.customer.id).catch(function () { return null; }) };
+      }
+    });
+  }
   try { await Promise.all([loadCrmLogDispositions(), loadCrmCategories(), loadCrmAgentsForSelects(), loadCrmCompaniesPicker(), loadCrmFieldDefs(), loadCrmSegments()]); } catch(e) {}
   crmWireGlobalSearch();
   crmMountEditDrawer();
@@ -3603,12 +3617,10 @@ async function initCrmView() {
     window.__crmDeepCustomerDone = true;
     selectCrmCustomer(parseInt(m[1], 10));
   }
-  // Screen pop: resolve the caller's number and open his 360.
-  if (window.__crmPopPhone && !window.__crmPopPhoneDone) {
-    window.__crmPopPhoneDone = true;
-    apiJson('api/crm/customers/by-phone?phone=' + encodeURIComponent(window.__crmPopPhone)).then(function (d) {
-      if (d && d.customer && d.customer.id) selectCrmCustomer(d.customer.id);
-    }).catch(function () {});
+  // Screen pop: open the caller's 360 (data prefetched above).
+  if (popIdPromise) {
+    const popData = await popIdPromise;
+    if (popData && popData.customer && popData.customer.id) selectCrmCustomer(popData.customer.id);
   }
 }
 
@@ -4224,7 +4236,12 @@ function setCrmLogContext(agentExt, uniqueid) {
 async function selectCrmCustomer(id) {
   if (!id) return;
   crmSelectedId = id;
-  const data = await apiJson('api/crm/customers/' + id).catch(()=>null);
+  let data = null;
+  if (window.__crmPrefetch && window.__crmPrefetch.id === id) {
+    data = await window.__crmPrefetch.promise;
+    window.__crmPrefetch = null;
+  }
+  if (!data) data = await apiJson('api/crm/customers/' + id).catch(()=>null);
   if (!data || !data.customer) { showCrmToast('Customer', 'Could not open this customer — it may belong to another agent'); return; }
   fillCrmProfile(data.customer);
   crmToggleEditForm(false);
