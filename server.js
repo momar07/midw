@@ -896,6 +896,15 @@ function crmSupervisorDenied(req) {
 // (admins) always scope 'any'. The dashboard reads the same matrix
 // through /api/crm/session to gate its buttons — the guards here
 // are the enforcement, the buttons are courtesy.
+// List/read scoping (the quotations rule, generalized): when the
+// caller's scope for a surface is 'own', reads are clamped to his own
+// records plus the unassigned pool — a client-side owner filter is
+// never trusted. Returns the agent id to clamp to, or null.
+async function crmOwnClamp(req, capability) {
+    if (!req.crmAuth || req.crmAuth.role !== 'agent' || !req.crmAuth.agent_id) return null;
+    return (await crmScope(req, capability)) === 'own' ? req.crmAuth.agent_id : null;
+}
+
 async function crmScope(req, capability) {
     if (!req.crmAuth || req.crmAuth.role !== 'agent') return 'any';
     const perms = await crmdb.permissions();
@@ -1200,7 +1209,10 @@ app.get('/api/crm/customers', async (req, res) => {
             vals.push(like, like, like, like);
             if (qNorm) vals.push('%' + qNorm + '%');
         }
-        if (owner === 'mine' && req.crmAuth && req.crmAuth.role === 'agent' && req.crmAuth.agent_id) {
+        const cClamp = await crmOwnClamp(req, 'customers.edit');
+        if (cClamp) {
+            where.push('(c.assigned_agent_id = ? OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0)'); vals.push(cClamp);
+        } else if (owner === 'mine' && req.crmAuth && req.crmAuth.role === 'agent' && req.crmAuth.agent_id) {
             where.push('c.assigned_agent_id = ?'); vals.push(req.crmAuth.agent_id);
         } else if (owner === 'unassigned') {
             where.push('(c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0)');
@@ -1234,6 +1246,7 @@ app.get('/api/crm/customers/:id', async (req, res) => {
             + 'FROM crm_customers c LEFT JOIN asterisk.cc_agents a ON a.id = c.assigned_agent_id WHERE c.id = ? LIMIT 1', [id]
         );
         if (!cRows.length) return res.status(404).json({ error: 'not found' });
+        if (!(await crmCan(req, 'customers.edit', cRows[0].assigned_agent_id))) return res.status(403).json({ error: 'not your customer' });
         const [iRows] = await crmdb.pool.execute(
             'SELECT id, customer_id, agent_ext, agent_name, cdr_uniqueid, direction, channel, disposition_code, notes, follow_up_at, created_at '
             + 'FROM crm_interactions WHERE customer_id = ? ORDER BY created_at DESC, id DESC', [id]
@@ -1999,7 +2012,9 @@ app.get('/api/crm/tickets', async (req, res) => {
         const where = [];
         const vals = [];
         if (Number.isFinite(customerId) && customerId > 0) { where.push('t.customer_id = ?'); vals.push(customerId); }
-        if (owner === 'mine' && req.crmAuth && req.crmAuth.role === 'agent' && req.crmAuth.agent_id) { where.push('t.assigned_agent_id = ?'); vals.push(req.crmAuth.agent_id); }
+        const tClamp = await crmOwnClamp(req, 'tickets.edit');
+        if (tClamp) { where.push('(t.assigned_agent_id = ? OR t.assigned_agent_id IS NULL OR t.assigned_agent_id = 0 OR t.created_by_agent_id = ?)'); vals.push(tClamp, tClamp); }
+        else if (owner === 'mine' && req.crmAuth && req.crmAuth.role === 'agent' && req.crmAuth.agent_id) { where.push('t.assigned_agent_id = ?'); vals.push(req.crmAuth.agent_id); }
         else if (/^\d+$/.test(owner) && owner !== 'all' && owner !== '0') { where.push('t.assigned_agent_id = ?'); vals.push(parseInt(owner,10)); }
         else if (owner === 'unassigned') { where.push('(t.assigned_agent_id IS NULL OR t.assigned_agent_id = 0)'); }
         if (status && status !== 'all') { where.push('t.status = ?'); vals.push(status); }
@@ -4565,6 +4580,7 @@ app.get('/api/crm/tickets/:id/workspace', async (req, res) => {
             'SELECT t.*, c.full_name AS customer_name, c.primary_phone AS customer_phone, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext, ca.username AS created_by_agent_name '
             + 'FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id LEFT JOIN asterisk.cc_agents a ON a.id=t.assigned_agent_id LEFT JOIN asterisk.cc_agents ca ON ca.id=t.created_by_agent_id WHERE t.id=? LIMIT 1', [id]);
         if (!tRows.length) return res.status(404).json({ error: 'not found' });
+        if (!(await crmCan(req, 'tickets.edit', tRows[0].assigned_agent_id, tRows[0].created_by_agent_id))) return res.status(403).json({ error: 'not your ticket' });
         const ticket = tRows[0];
         const policies = await crmdb.slaPolicies();
         ticket.sla = crmdb.slaStateFor(ticket, policies);
@@ -4708,6 +4724,7 @@ app.get('/api/crm/tickets/:id', async (req, res) => {
             + 'FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id LEFT JOIN asterisk.cc_agents a ON a.id=t.assigned_agent_id LEFT JOIN asterisk.cc_agents ca ON ca.id=t.created_by_agent_id WHERE t.id=? LIMIT 1', [id]
         );
         if (!rows.length) return res.status(404).json({ error: 'not found' });
+        if (!(await crmCan(req, 'tickets.edit', rows[0].assigned_agent_id, rows[0].created_by_agent_id))) return res.status(403).json({ error: 'not your ticket' });
         const [logs] = await crmdb.pool.execute(
             'SELECT l.*, fa.username AS from_agent_name, ta.username AS to_agent_name '
             + 'FROM crm_ticket_logs l LEFT JOIN asterisk.cc_agents fa ON fa.id=l.from_agent_id LEFT JOIN asterisk.cc_agents ta ON ta.id=l.to_agent_id WHERE l.ticket_id=? ORDER BY l.created_at ASC, l.id ASC', [id]
@@ -4889,6 +4906,9 @@ app.get('/api/crm/customers/:id/timeline', async (req, res) => {
     try {
         const id = parseInt(req.params.id, 10);
         if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
+        const [ownRows] = await crmdb.pool.execute('SELECT assigned_agent_id FROM crm_customers WHERE id = ? LIMIT 1', [id]);
+        if (!ownRows.length) return res.status(404).json({ error: 'not found' });
+        if (!(await crmCan(req, 'customers.edit', ownRows[0].assigned_agent_id))) return res.status(403).json({ error: 'not your customer' });
         const kind = String(req.query.kind || '').trim();
         const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 40));
         const beforeId = parseInt(req.query.before_id, 10);
@@ -4957,12 +4977,17 @@ app.get('/api/crm/tasks', async (req, res) => {
         if (Number.isFinite(customerId)) { where.push('tk.customer_id = ?'); vals.push(customerId); }
         const ticketIdQ = parseInt(req.query.ticket_id, 10);
         if (Number.isFinite(ticketIdQ)) { where.push('tk.ticket_id = ?'); vals.push(ticketIdQ); }
-        if (String(req.query.mine || '') === '1' && req.crmAuth && req.crmAuth.agent_id) {
-            where.push('tk.assigned_agent_id = ?'); vals.push(req.crmAuth.agent_id);
+        const tkClamp = await crmOwnClamp(req, 'tasks.edit');
+        if (tkClamp) {
+            where.push('(tk.assigned_agent_id = ? OR tk.assigned_agent_id IS NULL OR tk.created_by_agent_id = ?)'); vals.push(tkClamp, tkClamp);
+        } else {
+            if (String(req.query.mine || '') === '1' && req.crmAuth && req.crmAuth.agent_id) {
+                where.push('tk.assigned_agent_id = ?'); vals.push(req.crmAuth.agent_id);
+            }
+            const assigneeQ = parseInt(req.query.assigned_agent_id, 10);
+            if (Number.isFinite(assigneeQ)) { where.push('tk.assigned_agent_id = ?'); vals.push(assigneeQ); }
+            if (String(req.query.unassigned || '') === '1') { where.push('tk.assigned_agent_id IS NULL'); }
         }
-        const assigneeQ = parseInt(req.query.assigned_agent_id, 10);
-        if (Number.isFinite(assigneeQ)) { where.push('tk.assigned_agent_id = ?'); vals.push(assigneeQ); }
-        if (String(req.query.unassigned || '') === '1') { where.push('tk.assigned_agent_id IS NULL'); }
         if (['Low', 'Medium', 'High'].indexOf(String(req.query.priority || '')) !== -1) {
             where.push('tk.priority = ?'); vals.push(String(req.query.priority));
         }
@@ -5252,13 +5277,19 @@ app.get('/api/crm/search', async (req, res) => {
             custWhere.push('(c.phone_normalized LIKE ? OR EXISTS (SELECT 1 FROM crm_customer_phones p WHERE p.customer_id = c.id AND p.phone_normalized LIKE ?))');
             custVals.push(phoneLike, phoneLike);
         }
+        const sClampC = await crmOwnClamp(req, 'customers.edit');
+        const custScopeSql = sClampC ? ' AND (c.assigned_agent_id = ? OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0)' : '';
+        if (sClampC) custVals.push(sClampC);
         const [customers] = await crmdb.pool.execute(
             'SELECT c.id, c.full_name, c.primary_phone, c.category_code, co.name AS company_name, c.company '
-            + 'FROM crm_customers c LEFT JOIN crm_companies co ON co.id = c.company_id WHERE ' + custWhere.join(' OR ') + ' ORDER BY c.full_name LIMIT 10', custVals);
+            + 'FROM crm_customers c LEFT JOIN crm_companies co ON co.id = c.company_id WHERE (' + custWhere.join(' OR ') + ')' + custScopeSql + ' ORDER BY c.full_name LIMIT 10', custVals);
+        const sClampT = await crmOwnClamp(req, 'tickets.edit');
+        const tickScopeSql = sClampT ? ' AND (t.assigned_agent_id = ? OR t.assigned_agent_id IS NULL OR t.assigned_agent_id = 0 OR t.created_by_agent_id = ?)' : '';
+        const tickVals = sClampT ? [like, like, sClampT, sClampT] : [like, like];
         const [tickets] = await crmdb.pool.execute(
             'SELECT t.id, t.ticket_number, t.subject, t.status, t.priority, t.customer_id, c.full_name AS customer_name '
             + 'FROM crm_tickets t LEFT JOIN crm_customers c ON c.id = t.customer_id '
-            + 'WHERE t.ticket_number LIKE ? OR t.subject LIKE ? ORDER BY t.id DESC LIMIT 10', [like, like]);
+            + 'WHERE (t.ticket_number LIKE ? OR t.subject LIKE ?)' + tickScopeSql + ' ORDER BY t.id DESC LIMIT 10', tickVals);
         const [companies] = await crmdb.pool.execute(
             'SELECT id, name, city FROM crm_companies WHERE name LIKE ? ORDER BY name LIMIT 10', [like]);
         res.json({ ok: true, customers, tickets, companies });
@@ -5320,6 +5351,8 @@ app.get('/api/crm/segments/:id/customers', async (req, res) => {
         let filters = {};
         try { filters = sRows[0].filters ? JSON.parse(sRows[0].filters) : {}; } catch (_) { filters = {}; }
         const { where, vals } = crmSegmentWhere(filters);
+        const gClamp = await crmOwnClamp(req, 'customers.edit');
+        if (gClamp) { where.push('(c.assigned_agent_id = ? OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0)'); vals.push(gClamp); }
         const [rows] = await crmdb.pool.execute(
             'SELECT c.id, c.full_name, c.primary_phone, c.company, co.name AS company_name, c.category_code, '
             + 'a.username AS assigned_agent_name FROM crm_customers c '
@@ -5347,7 +5380,9 @@ app.get('/api/crm/deals/board', async (req, res) => {
     try {
         const where = []; const vals = [];
         const owner = String(req.query.owner || 'all');
-        if (owner === 'mine' && req.crmAuth && req.crmAuth.agent_id) { where.push('d.owner_agent_id = ?'); vals.push(req.crmAuth.agent_id); }
+        const dClamp = await crmOwnClamp(req, 'deals.edit');
+        if (dClamp) { where.push('(d.owner_agent_id = ? OR d.owner_agent_id IS NULL OR d.owner_agent_id = 0)'); vals.push(dClamp); }
+        else if (owner === 'mine' && req.crmAuth && req.crmAuth.agent_id) { where.push('d.owner_agent_id = ?'); vals.push(req.crmAuth.agent_id); }
         else if (parseInt(owner, 10)) { where.push('d.owner_agent_id = ?'); vals.push(parseInt(owner, 10)); }
         if (String(req.query.include_lost || '') !== '1') where.push("d.stage <> 'Lost'");
         const [rows] = await crmdb.pool.execute(

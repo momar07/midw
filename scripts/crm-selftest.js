@@ -729,6 +729,96 @@ async function testSources() {
     }
 }
 
+// ------------------------------------------------------- agent read scoping
+// A plain agent must never READ another agent's records: every list
+// is clamped server-side to his own + the unassigned pool, and a
+// foreign customer's profile is refused. (Regression guard for the
+// owner-filter trust bug: the lists used to honor owner=all and even
+// owner=<another agent's id> from any agent session.)
+function apiAs(token, method, p, body) {
+    return new Promise((resolve, reject) => {
+        const data = body === undefined ? null : JSON.stringify(body);
+        const req = http.request(BASE + p, {
+            method,
+            headers: {
+                'Authorization': 'Bearer ' + token,
+                'Content-Type': 'application/json',
+                ...(data ? { 'Content-Length': Buffer.byteLength(data) } : {}),
+            },
+            timeout: 30000,
+        }, res => {
+            const chunks = [];
+            res.on('data', c => chunks.push(c));
+            res.on('end', () => {
+                const text = Buffer.concat(chunks).toString('utf8');
+                let json = null;
+                try { json = JSON.parse(text); } catch (e) { /* leave null */ }
+                resolve({ status: res.statusCode, json, text });
+            });
+        });
+        req.on('error', reject);
+        req.on('timeout', () => req.destroy(new Error('request timeout: ' + method + ' ' + p)));
+        if (data) req.write(data);
+        req.end();
+    });
+}
+
+async function testAgentReadScoping() {
+    group('Agent read scoping · own + pool only');
+    const ssoSecret = ENV.ISSABEL_SSO_SECRET || '';
+    if (!ssoSecret || !A1 || !A2) { console.log('  (note: needs ISSABEL_SSO_SECRET and two agents — skipped)'); return; }
+    const a1 = await q1('SELECT id, issabel_username, is_supervisor FROM asterisk.cc_agents WHERE id = ?', [A1.id]);
+    const a2 = await q1('SELECT id, issabel_username, is_supervisor FROM asterisk.cc_agents WHERE id = ?', [A2.id]);
+    if (!a1 || !a2 || !a1.issabel_username || !a2.issabel_username) { console.log('  (note: both agents need an issabel_username — skipped)'); return; }
+    // viewer = a plain (non-supervisor) agent; other = the record owner
+    const viewer = !a1.is_supervisor ? a1 : (!a2.is_supervisor ? a2 : null);
+    if (!viewer) { console.log('  (note: both fixture agents are supervisors — skipped)'); return; }
+    const other = viewer.id === a1.id ? a2 : a1;
+    const crypto = require('crypto');
+    const mint = (user) => {
+        const body = Buffer.from(JSON.stringify({ issabel_user: user, exp: Math.floor(Date.now() / 1000) + 600, jti: crypto.randomBytes(8).toString('hex') })).toString('base64url');
+        return body + '.' + crypto.createHmac('sha256', ssoSecret).update(body).digest('base64url');
+    };
+    const sess = await apiAnon('GET', '/api/crm/session?issabel_sso=' + encodeURIComponent(mint(viewer.issabel_username)));
+    const tok = sess.json && sess.json.session_token;
+    check('viewer session exchanged', sess.status === 200 && !!tok, 'HTTP ' + sess.status);
+    if (!tok) return;
+
+    const cOther = await makeCustomer(950);
+    await q('UPDATE crm_customers SET assigned_agent_id = ? WHERE id = ?', [other.id, cOther]);
+    const cMine = await makeCustomer(951);
+    await q('UPDATE crm_customers SET assigned_agent_id = ? WHERE id = ?', [viewer.id, cMine]);
+    const cPool = await makeCustomer(952);
+    const tOther = await makeTicket(cOther);
+    await q('UPDATE crm_tickets SET assigned_agent_id = ? WHERE id = ?', [other.id, tOther]);
+    const tkOther = await makeTask(cOther);
+    await q('UPDATE crm_tasks SET assigned_agent_id = ? WHERE id = ?', [other.id, tkOther]);
+    const dOther = await makeDeal(cOther);
+    await q('UPDATE crm_deals SET owner_agent_id = ? WHERE id = ?', [other.id, dOther]);
+
+    const custList = await apiAs(tok, 'GET', '/api/crm/customers?owner=all&limit=100');
+    const custIds = ((custList.json && custList.json.rows) || []).map(r => Number(r.id));
+    check('customers list hides other agents\' customers', custList.status === 200 && !custIds.includes(Number(cOther)), 'HTTP ' + custList.status);
+    check('customers list still shows own + pool', custIds.includes(Number(cMine)) && custIds.includes(Number(cPool)), '');
+    const prof = await apiAs(tok, 'GET', '/api/crm/customers/' + cOther);
+    check('a foreign customer profile is refused (403)', prof.status === 403, 'HTTP ' + prof.status);
+    const profMine = await apiAs(tok, 'GET', '/api/crm/customers/' + cMine);
+    check('his own customer profile opens', profMine.status === 200, 'HTTP ' + profMine.status);
+    const tickList = await apiAs(tok, 'GET', '/api/crm/tickets?owner=all&limit=100');
+    const tickIds = ((tickList.json && tickList.json.rows) || []).map(r => Number(r.id));
+    check('tickets queue hides other agents\' tickets', tickList.status === 200 && !tickIds.includes(Number(tOther)), 'HTTP ' + tickList.status);
+    const taskList = await apiAs(tok, 'GET', '/api/crm/tasks');
+    const taskIds = ((taskList.json && taskList.json.tasks) || []).map(r => Number(r.id));
+    check('tasks list hides other agents\' tasks', taskList.status === 200 && !taskIds.includes(Number(tkOther)), 'HTTP ' + taskList.status);
+    const board = await apiAs(tok, 'GET', '/api/crm/deals/board?owner=all');
+    const dealIds = [];
+    (((board.json && board.json.stages) || [])).forEach(s => (s.deals || []).forEach(d => dealIds.push(Number(d.id))));
+    check('deals board hides other agents\' deals', board.status === 200 && !dealIds.includes(Number(dOther)), 'HTTP ' + board.status);
+    const search = await apiAs(tok, 'GET', '/api/crm/search?q=' + encodeURIComponent(TAG + ' Customer 950'));
+    const searchIds = ((search.json && search.json.customers) || []).map(r => Number(r.id));
+    check('global search hides other agents\' customers', search.status === 200 && !searchIds.includes(Number(cOther)), 'HTTP ' + search.status);
+}
+
 // ---------------------------------------------------------------- campaigns
 async function testCampaigns() {
     group('Campaigns · providers, audience, distribution, runner');
@@ -1054,7 +1144,7 @@ async function cleanup() {
     console.log('Options: keep=' + KEEP + ' · only=' + (ONLY || 'all') + ' · verbose=' + VERBOSE);
     await snapshotSettings();
     try {
-        if (!ONLY || ONLY === 'api') { await testApi(); await testSources(); await testCampaigns(); }
+        if (!ONLY || ONLY === 'api') { await testApi(); await testSources(); await testCampaigns(); await testAgentReadScoping(); }
         if (!ONLY || ONLY === 'flows') await testFlows();
         if (!ONLY || ONLY === 'auto') { await testWrapup(); await testAuto(); }
     } finally {
