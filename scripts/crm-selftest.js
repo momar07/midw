@@ -818,6 +818,9 @@ async function testAgentReadScoping() {
     const searchIds = ((search.json && search.json.customers) || []).map(r => Number(r.id));
     check('global search hides other agents\' customers', search.status === 200 && !searchIds.includes(Number(cOther)), 'HTTP ' + search.status);
 
+    const byPhoneLocked = await apiAs(tok, 'GET', '/api/crm/customers/by-phone?phone=' + encodeURIComponent(phone(950)));
+    check('the screen-pop resolver refuses a foreign customer', byPhoneLocked.status === 403, 'HTTP ' + byPhoneLocked.status);
+
     // The call exception: a call interaction with the foreign
     // customer opens his record for the wrap-up window, and only then.
     const viewerRow = viewer.id === a1.id ? a1 : a2;
@@ -826,6 +829,8 @@ async function testAgentReadScoping() {
             [cOther, String(viewerRow.sip_extension), TAG + '-uid']);
         const profCall = await apiAs(tok, 'GET', '/api/crm/customers/' + cOther);
         check('a call with a foreign customer opens his profile (call exception)', profCall.status === 200, 'HTTP ' + profCall.status);
+        const byPhoneOpen = await apiAs(tok, 'GET', '/api/crm/customers/by-phone?phone=' + encodeURIComponent(phone(950)));
+        check('the screen-pop resolver opens the called customer', byPhoneOpen.status === 200 && !!byPhoneOpen.json && !!byPhoneOpen.json.customer && Number(byPhoneOpen.json.customer.id) === Number(cOther), 'HTTP ' + byPhoneOpen.status);
         const custList2 = await apiAs(tok, 'GET', '/api/crm/customers?owner=all&limit=100');
         const custIds2 = ((custList2.json && custList2.json.rows) || []).map(r => Number(r.id));
         check('the called customer appears in his directory during the window', custIds2.includes(Number(cOther)), '');

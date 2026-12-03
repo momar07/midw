@@ -3120,7 +3120,7 @@ function applyAuthMode() {
     if (nav) nav.style.display = 'none';
   }
   updateIdentityBadge();
-  if (agent) {
+  if (agent && !window.crmIsSupervisor) {
     if (el('crm-q-owner')) el('crm-q-owner').value = 'mine';
     // Agents land on "My Customers" by default (same as the tickets
     // queue) — but the pills must SAY so. This used to flip the filter
@@ -3144,6 +3144,9 @@ window.addEventListener('load', function () {
   try {
     const params = new URLSearchParams(location.search);
     issabelSso = params.get('issabel_sso') || params.get('sso') || '';
+    // The phonebar's screen pop lands here with ?phone=<caller>:
+    // captured now, because the session exchange scrubs the URL.
+    window.__crmPopPhone = params.get('phone') || '';
     // Full-chrome mode (pilot): the Issabel shell hid its own top bar
     // and this dashboard's bar takes its place — only then does the
     // Logout button show; it asks the shell to run the real Issabel
@@ -3599,6 +3602,13 @@ async function initCrmView() {
   if (m && !window.__crmDeepCustomerDone) {
     window.__crmDeepCustomerDone = true;
     selectCrmCustomer(parseInt(m[1], 10));
+  }
+  // Screen pop: resolve the caller's number and open his 360.
+  if (window.__crmPopPhone && !window.__crmPopPhoneDone) {
+    window.__crmPopPhoneDone = true;
+    apiJson('api/crm/customers/by-phone?phone=' + encodeURIComponent(window.__crmPopPhone)).then(function (d) {
+      if (d && d.customer && d.customer.id) selectCrmCustomer(d.customer.id);
+    }).catch(function () {});
   }
 }
 
@@ -4215,7 +4225,7 @@ async function selectCrmCustomer(id) {
   if (!id) return;
   crmSelectedId = id;
   const data = await apiJson('api/crm/customers/' + id).catch(()=>null);
-  if (!data || !data.customer) return;
+  if (!data || !data.customer) { showCrmToast('Customer', 'Could not open this customer — it may belong to another agent'); return; }
   fillCrmProfile(data.customer);
   crmToggleEditForm(false);
   renderCrmTimeline(data.interactions || []);

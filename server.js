@@ -1264,6 +1264,23 @@ app.get('/api/crm/customers', async (req, res) => {
     }
 });
 
+// The screen-pop resolver: the phonebar opens the dashboard with
+// ?phone=<caller>; the SPA trades the number for the customer id
+// here, under the same rule as the profile itself (his customer, or
+// the call exception) — never a directory-wide leak.
+app.get('/api/crm/customers/by-phone', async (req, res) => {
+    try {
+        const phone = String(req.query.phone || '').trim();
+        if (!phone) return res.status(400).json({ error: 'phone required' });
+        const cust = await crmdb.findCustomerByPhone(phone);
+        if (!cust) return res.status(404).json({ error: 'not found' });
+        if (!(await crmCan(req, 'customers.edit', cust.assigned_agent_id)) && !(await crmCallCustomerIds(req)).includes(Number(cust.id))) {
+            return res.status(403).json({ error: 'not your customer' });
+        }
+        res.json({ ok: true, customer: { id: cust.id, full_name: cust.full_name, primary_phone: cust.primary_phone } });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.get('/api/crm/customers/:id', async (req, res) => {
     try {
         const id = parseInt(req.params.id, 10);
