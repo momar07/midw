@@ -1764,10 +1764,10 @@ function statusBadge(a) {
     const t = agentTime(a);
     if (st === 'READY') return '<span class="badge badge-ready">READY</span>';
     if (st === 'UNAVAILABLE') return '<span class="badge badge-unavailable">UNAVAILABLE</span>';
-    if (st === 'TASK') return '<span class="badge badge-task">TASK ' + t + '</span>';
+    if (st === 'TASK') return '<span class="badge badge-task">TASK</span>';
     if (st === 'PAUSE') {
         const reason = (a.reason && String(a.reason).trim()) ? String(a.reason).trim() : 'Pause';
-        return '<span class="badge badge-pause">' + escapeHtml(reason) + ' (' + t + ')</span>';
+        return '<span class="badge badge-pause">' + escapeHtml(reason) + '</span>';
     }
     if (st === 'RINGING') {
         const caller = a.caller_id || a.talking_caller || a.call || '';
@@ -1775,8 +1775,7 @@ function statusBadge(a) {
     }
     if (st === 'TALKING') {
         const caller = a.caller_id || a.talking_caller || a.call || '';
-        const inner = caller ? (escapeHtml(caller) + ' · ' + t) : t;
-        return '<span class="badge badge-talking">TALKING (' + inner + ')</span>';
+        return '<span class="badge badge-talking">TALKING' + (caller ? ' (' + escapeHtml(caller) + ')' : '') + '</span>';
     }
     return '<span class="badge text-bg-secondary">OFFLINE</span>';
 }
