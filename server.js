@@ -1277,7 +1277,19 @@ app.get('/api/crm/customers/by-phone', async (req, res) => {
         if (!(await crmCan(req, 'customers.edit', cust.assigned_agent_id)) && !(await crmCallCustomerIds(req)).includes(Number(cust.id))) {
             return res.status(403).json({ error: 'not your customer' });
         }
-        res.json({ ok: true, customer: { id: cust.id, full_name: cust.full_name, primary_phone: cust.primary_phone } });
+        // The full profile payload (same shape as GET /customers/:id):
+        // the pop renders the 360 from this single response instead of
+        // resolving the id and then fetching the profile separately.
+        const [cRows] = await crmdb.pool.execute(
+            'SELECT c.*, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext '
+            + 'FROM crm_customers c LEFT JOIN asterisk.cc_agents a ON a.id = c.assigned_agent_id WHERE c.id = ? LIMIT 1', [cust.id]);
+        const [iRows] = await crmdb.pool.execute(
+            'SELECT id, customer_id, agent_ext, agent_name, cdr_uniqueid, direction, channel, disposition_code, notes, follow_up_at, created_at '
+            + 'FROM crm_interactions WHERE customer_id = ? ORDER BY created_at DESC, id DESC', [cust.id]);
+        const [tRows] = await crmdb.pool.execute(
+            'SELECT t.*, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext '
+            + 'FROM crm_tickets t LEFT JOIN asterisk.cc_agents a ON a.id = t.assigned_agent_id WHERE t.customer_id = ? ORDER BY t.updated_at DESC, t.id DESC LIMIT 50', [cust.id]);
+        res.json({ ok: true, customer: cRows[0], interactions: iRows, tickets: tRows });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 

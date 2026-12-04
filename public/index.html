@@ -3120,19 +3120,21 @@ function applyAuthMode() {
     if (nav) nav.style.display = 'none';
   }
   updateIdentityBadge();
-  if (agent && !window.crmIsSupervisor) {
-    if (el('crm-q-owner')) el('crm-q-owner').value = 'mine';
-    // Agents land on "My Customers" by default (same as the tickets
-    // queue) — but the pills must SAY so. This used to flip the filter
-    // variable only, leaving "All Customers" looking active while the
-    // list showed just the agent's own customers.
-    if (!window.__crmOwnerDefaultApplied) {
-      window.__crmOwnerDefaultApplied = true;
-      if (crmOwnerFilter !== 'mine') {
-        crmOwnerFilter = 'mine';
-        if (el('crm-owner-all')) el('crm-owner-all').classList.toggle('active', false);
-        if (el('crm-owner-mine')) el('crm-owner-mine').classList.toggle('active', true);
-      }
+  if (agent) {
+    // Plain agents land on "My Customers" / "My tickets"; supervisors
+    // land on "All". The supervisor flag can arrive AFTER the first
+    // applyAuthMode (the session fetch resolves later), so the
+    // default is keyed to the mode: when the flag lands, the default
+    // is re-applied the other way. A manual filter choice made after
+    // that is left alone.
+    const wantMine = !window.crmIsSupervisor;
+    if (window.__crmOwnerDefaultMode !== (wantMine ? 'mine' : 'all')) {
+      window.__crmOwnerDefaultMode = wantMine ? 'mine' : 'all';
+      if (el('crm-q-owner')) el('crm-q-owner').value = wantMine ? 'mine' : 'all';
+      crmOwnerFilter = wantMine ? 'mine' : 'all';
+      if (el('crm-owner-all')) el('crm-owner-all').classList.toggle('active', !wantMine);
+      if (el('crm-owner-mine')) el('crm-owner-mine').classList.toggle('active', wantMine);
+      if (el('crm-owner-pool')) el('crm-owner-pool').classList.toggle('active', false);
     }
   }
   applyCrmDeepLinkLayout();
@@ -3193,7 +3195,7 @@ window.addEventListener('load', function () {
 
     const startSession = async function() {
       if (issabelSso) { await fetchCrmSession(); }
-      else if (token()) { /* legacy token */ }
+      else if (token()) { await fetchCrmSession(); }
       applyAuthMode();
       // A supervisor who is also an agent lands where the shell
       // pointed (Live Monitor, Manage Agents, ...): the pre-exchange
@@ -3601,7 +3603,7 @@ async function initCrmView() {
     popIdPromise = apiJson('api/crm/customers/by-phone?phone=' + encodeURIComponent(window.__crmPopPhone)).catch(function () { return null; });
     popIdPromise.then(function (d) {
       if (d && d.customer && d.customer.id) {
-        window.__crmPrefetch = { id: d.customer.id, promise: apiJson('api/crm/customers/' + d.customer.id).catch(function () { return null; }) };
+        window.__crmPrefetch = { id: d.customer.id, promise: popIdPromise };
       }
     });
   }
