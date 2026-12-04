@@ -8547,6 +8547,11 @@ async function crmSlaSweep() {
     }
 }
 setInterval(() => { crmSlaSweep().catch(() => {}); crmLeadSweep().catch(() => {}); crmTaskOverdueSweep().catch(() => {}); crmAutoLogCalls().catch(() => {}); crmQuotationSweep().catch(() => {}); crmNotifRetentionSweep().catch(() => {}); }, 60000);
+// Once per boot, the call auto-log re-scans a week of CDR: the hot
+// 12-minute window alone would lose every call that ended while the
+// service was down (or before a logging fix like the short-number
+// one). cdr_uniqueid dedupe makes the wide pass idempotent.
+setTimeout(() => { crmAutoLogCalls(7 * 24 * 60).catch(() => {}); }, 30000);
 
 // Notification retention (D3): read rows older than 90 days are
 // deleted once a day; unread rows are never auto-deleted.
@@ -8612,11 +8617,12 @@ function broadcastCrmCallLogged(agentId, payload) {
     }
 }
 
-async function crmAutoLogCalls() {
+async function crmAutoLogCalls(windowMinutes) {
     try {
+        const winMin = Math.min(10080, Math.max(1, parseInt(windowMinutes, 10) || 12));
         const [rows] = await db.pool.execute(
             'SELECT calldate, src, cnum, dst, channel, dstchannel, dcontext, billsec, duration, uniqueid, linkedid, recordingfile '
-            + 'FROM asteriskcdrdb.cdr WHERE calldate >= NOW() - INTERVAL 12 MINUTE AND billsec > 0 ORDER BY calldate ASC');
+            + 'FROM asteriskcdrdb.cdr WHERE calldate >= NOW() - INTERVAL ' + winMin + ' MINUTE AND billsec > 0 ORDER BY calldate ASC');
         if (!rows.length) return;
         const [agents] = await crmdb.pool.execute(
             'SELECT id, username, agent_name, sip_extension FROM ' + crmdb.AGENTS + ' WHERE sip_extension IS NOT NULL AND sip_extension <> \'\'');
@@ -8651,7 +8657,11 @@ async function crmAutoLogCalls() {
             const direction = isQueue ? 'inbound' : (agentIsCaller ? 'outbound' : 'inbound');
             const other = direction === 'outbound' ? String(best.dst || '') : String(best.cnum || best.src || '');
             const otherDigits = other.replace(/\D+/g, '');
-            if (otherDigits.length < 5) continue;
+            // No minimum-length rule here: a short caller id (a test
+            // line, a trunk's short CLI) is a real customer when the
+            // gates below say so — not an agent extension, not a
+            // queue number, and matched to an existing customer.
+            if (!otherDigits) continue;
             if (agentByExt.has(other) || agentByExt.has(otherDigits)) continue;
             if (queueNums.has(other)) continue;
             const uid = String(best.uniqueid || '');
