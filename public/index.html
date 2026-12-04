@@ -1748,7 +1748,7 @@ function eventBadge(type) {
 }
 function agentTime(a) {
     if (!a || !a.since) return '--:--:--';
-    const s = Math.floor(Date.now()/1000) - Math.max(0, a.since);
+    const s = Math.floor((Date.now() + (window.__serverSkewMs || 0))/1000) - Math.max(0, a.since);
     if (isNaN(s)) return '--:--:--';
     return fmtHMS(s);
 }
@@ -2992,7 +2992,7 @@ function openSocket() {
     };
     socket.onmessage = function (event) {
       let msg={}; try{msg=JSON.parse(event.data);}catch(e){return;}
-      if (msg.event === 'supervisor_update') { if (authMode !== 'agent' || window.crmIsSupervisor) applyState(msg.agents||[], msg.queues, msg.kpis); }
+      if (msg.event === 'supervisor_update') { if (msg.time) window.__serverSkewMs = (msg.time * 1000) - Date.now(); if (authMode !== 'agent' || window.crmIsSupervisor) applyState(msg.agents||[], msg.queues, msg.kpis); }
       else if (msg.type === 'crm_ticket_assigned') handleCrmTicketAssigned(msg);
       else if (msg.type === 'crm_sla_breach') handleCrmSlaBreach(msg);
       else if (msg.type === 'crm_lead_breach') handleCrmLeadBreach(msg);
