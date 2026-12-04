@@ -6455,21 +6455,51 @@ function recordingPathFor(calldate, file) {
     const base = path.resolve(config.recordingsDir);
     const name = path.basename(String(file || ''));
     if (!name) return null;
-    const d = new Date(calldate);
     const candidates = [];
-    if (String(file).includes('/')) candidates.push(path.join(base, String(file)));
-    if (!isNaN(d.getTime())) {
-        const y = String(d.getFullYear());
-        const m = String(d.getMonth() + 1).padStart(2, '0');
-        const da = String(d.getDate()).padStart(2, '0');
-        candidates.push(path.join(base, y, m, da, name));
-    }
-    candidates.push(path.join(base, name));
-    for (const c of candidates) {
+    const seen = new Set();
+    const pushCand = (c) => {
         const resolved = path.resolve(c);
-        if (!resolved.startsWith(base + path.sep)) continue;
-        try { if (fs.statSync(resolved).isFile()) return resolved; } catch (_) { /* next */ }
+        if (!resolved.startsWith(base + path.sep) || seen.has(resolved)) return;
+        seen.add(resolved);
+        candidates.push(resolved);
+    };
+    if (String(file).includes('/')) pushCand(path.join(base, String(file)));
+    const d = new Date(calldate);
+    if (!isNaN(d.getTime())) {
+        const folders = [
+            [String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')],
+            [String(d.getUTCFullYear()), String(d.getUTCMonth() + 1).padStart(2, '0'), String(d.getUTCDate()).padStart(2, '0')],
+        ];
+        for (const f of folders) pushCand(path.join(base, f[0], f[1], f[2], name));
     }
+    // FreePBX names embed the record date: exten-...-20261204-035324-<uid>.wav
+    const emb = name.match(/(\d{4})(\d{2})(\d{2})-\d{6}/);
+    if (emb) pushCand(path.join(base, emb[1], emb[2], emb[3], name));
+    pushCand(path.join(base, name));
+    for (const c of candidates) {
+        try { if (fs.statSync(c).isFile()) return c; } catch (_) { /* next */ }
+    }
+    // Last resort: search the dated tree by name. A clock or timezone
+    // change between the recording and the lookup can put the CDR date
+    // and the folder date a day apart; the name itself is unique.
+    try {
+        for (const y of fs.readdirSync(base)) {
+            if (!/^\d{4}$/.test(y)) continue;
+            const yd = path.join(base, y);
+            let months;
+            try { months = fs.readdirSync(yd); } catch (_) { continue; }
+            for (const mo of months) {
+                const md = path.join(yd, mo);
+                let days;
+                try { days = fs.readdirSync(md); } catch (_) { continue; }
+                for (const da of days) {
+                    const cand = path.join(md, da, name);
+                    try { if (fs.statSync(cand).isFile()) return cand; } catch (_) { /* next */ }
+                }
+            }
+        }
+    } catch (_) { /* spool unreadable */ }
+    console.warn('[recordings] file not found under ' + base + ': ' + name + ' (calldate ' + calldate + ')');
     return null;
 }
 
