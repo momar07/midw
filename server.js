@@ -1278,6 +1278,27 @@ app.get('/api/crm/customers', async (req, res) => {
 // ?phone=<caller>; the SPA trades the number for the customer id
 // here, under the same rule as the profile itself (his customer, or
 // the call exception) — never a directory-wide leak.
+// Mark profile interactions that have a call recording on the PBX, so
+// the 360 can offer playback (streamed by /api/crm/interactions/:id/
+// recording). Best-effort: a CDR hiccup must never break the profile.
+async function crmMarkRecordings(iRows) {
+    try {
+        const uids = [...new Set((iRows || [])
+            .filter(r => r.channel === 'call' && r.cdr_uniqueid)
+            .map(r => String(r.cdr_uniqueid)))];
+        if (!uids.length) return;
+        const ph = uids.map(() => '?').join(',');
+        const [cdr] = await db.pool.execute(
+            'SELECT uniqueid, linkedid FROM asteriskcdrdb.cdr WHERE (uniqueid IN (' + ph + ') OR linkedid IN (' + ph + ")) AND recordingfile IS NOT NULL AND recordingfile <> ''",
+            [...uids, ...uids]);
+        const found = new Set();
+        for (const r of cdr) { found.add(String(r.uniqueid)); found.add(String(r.linkedid)); }
+        for (const r of iRows) {
+            if (r.channel === 'call') r.has_recording = !!(r.cdr_uniqueid && found.has(String(r.cdr_uniqueid)));
+        }
+    } catch (e) { /* CDR unavailable — profiles render without flags */ }
+}
+
 app.get('/api/crm/customers/by-phone', async (req, res) => {
     try {
         const phone = String(req.query.phone || '').trim();
@@ -1299,6 +1320,7 @@ app.get('/api/crm/customers/by-phone', async (req, res) => {
         const [tRows] = await crmdb.pool.execute(
             'SELECT t.*, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext '
             + 'FROM crm_tickets t LEFT JOIN asterisk.cc_agents a ON a.id = t.assigned_agent_id WHERE t.customer_id = ? ORDER BY t.updated_at DESC, t.id DESC LIMIT 50', [cust.id]);
+        await crmMarkRecordings(iRows);
         res.json({ ok: true, customer: cRows[0], interactions: iRows, tickets: tRows });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -1321,6 +1343,7 @@ app.get('/api/crm/customers/:id', async (req, res) => {
             'SELECT t.*, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext '
             + 'FROM crm_tickets t LEFT JOIN asterisk.cc_agents a ON a.id = t.assigned_agent_id WHERE t.customer_id = ? ORDER BY t.updated_at DESC, t.id DESC LIMIT 50', [id]
         );
+        await crmMarkRecordings(iRows);
         res.json({ customer: cRows[0], interactions: iRows, tickets: tRows });
     } catch (e) {
         res.status(500).json({ error: e.message });

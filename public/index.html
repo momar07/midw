@@ -4301,6 +4301,38 @@ function crmApplyEditLock(c) {
   if (asg) asg.disabled = !canEdit || crmPerm('customers.assign') !== 'any';
 }
 
+let crmRecAudio = null;
+let crmRecPlayingId = null;
+async function crmPlayInteractionRecording(btn, interactionId) {
+  if (crmRecAudio && crmRecPlayingId === interactionId) {
+    if (crmRecAudio.paused) { crmRecAudio.play().catch(() => {}); btn.textContent = '❚❚ Recording'; }
+    else { crmRecAudio.pause(); btn.textContent = '▶ Recording'; }
+    return;
+  }
+  try {
+    btn.textContent = '… Recording';
+    let url = apiUrl('api/crm/interactions/' + interactionId + '/recording');
+    const headers = {};
+    if (issabelSso) url += '?issabel_sso=' + encodeURIComponent(issabelSso);
+    else if (token()) headers['Authorization'] = 'Bearer ' + token();
+    const r = await fetch(url, { headers });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const obj = URL.createObjectURL(await r.blob());
+    if (!crmRecAudio) {
+      crmRecAudio = new Audio();
+      crmRecAudio.addEventListener('ended', () => { crmRecPlayingId = null; });
+    }
+    if (typeof crmWrapupAudio !== 'undefined' && crmWrapupAudio && !crmWrapupAudio.paused) crmWrapupAudio.pause();
+    crmRecAudio.src = obj;
+    crmRecPlayingId = interactionId;
+    await crmRecAudio.play();
+    btn.textContent = '❚❚ Recording';
+  } catch (e) {
+    btn.textContent = '▶ Recording';
+    showCrmToast('Recording unavailable: ' + ((e && e.message) || ''), 'danger');
+  }
+}
+
 function renderCrmTimeline(items) {
   const wrap = el('crm-timeline');
   if (!wrap) return;
@@ -4318,7 +4350,9 @@ function renderCrmTimeline(items) {
       + '<span class="small text-muted">'+escapeHtml(it.agent_ext||'')+' '+escapeHtml(it.agent_name||'')+'</span></div>'
       + '<span class="small text-muted mono">'+escapeHtml(crmFmtDate(it.created_at))+'</span></div>'
       + '<div class="small">'+escapeHtml(it.notes||'')+'</div>'
-      + '<div class="small text-muted mt-1">UID: <span class="mono">'+escapeHtml(it.cdr_uniqueid||'—')+'</span>' + (it.follow_up_at ? ' · Follow-up: <span class="mono">'+escapeHtml(crmFmtDate(it.follow_up_at))+'</span>' : '') + '</div>'
+      + '<div class="small text-muted mt-1">UID: <span class="mono">'+escapeHtml(it.cdr_uniqueid||'—')+'</span>' + (it.follow_up_at ? ' · Follow-up: <span class="mono">'+escapeHtml(crmFmtDate(it.follow_up_at))+'</span>' : '')
+      + (it.channel === 'call' && it.has_recording && it.id ? ' <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2 ms-1" onclick="crmPlayInteractionRecording(this,' + Number(it.id) + ')">' + (crmRecPlayingId === Number(it.id) ? '❚❚' : '▶') + ' Recording</button>' : '')
+      + '</div>'
       + '</div>';
   }).join('');
 }
