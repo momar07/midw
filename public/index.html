@@ -7513,6 +7513,11 @@ async function crmWrapupSave() {
   if (notes) body.notes = notes;
   const fu = crmWrapupFollowDate();
   if (fu) body.follow_up_at = fu;
+  if (!body.disposition_code && !body.notes && !body.follow_up_at) {
+    const m = el('crm-wrapup-msg');
+    if (m) { m.textContent = 'Nothing to save yet — pick an outcome, add a note, or set a follow-up. To dismiss this call without recording anything, use Skip.'; m.className = 'small mt-1 text-danger'; }
+    return;
+  }
   try {
     await apiJson('/api/crm/interactions', { method: 'POST', body: JSON.stringify(body) });
     showCrmToast('Wrap-up saved', 'success');
