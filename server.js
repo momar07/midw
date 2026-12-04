@@ -608,10 +608,15 @@ function liveAgents() {
         const callState = entry.session.callState || memberCall || null;
         const display = agentDisplayStatus(entry.session, callState, m.status != null ? String(m.status) : '');
         const talkingCaller = (display === 'TALKING' || display === 'RINGING') ? (entry.session.talkingCaller || m.caller || '') : '';
+        const callKey = (display === 'RINGING' || display === 'TALKING') ? (display + '|' + talkingCaller + '|' + (entry.session.activeQueue || '')) : '';
+        if (callKey) {
+            if (entry.session.shownCallKey !== callKey) { entry.session.shownCallKey = callKey; entry.session.shownCallSince = now(); }
+        } else if (entry.session.shownCallKey) { entry.session.shownCallKey = ''; entry.session.shownCallSince = 0; }
         // The READY timer counts from the queue login, not from the
         // last status change (the owner's ask). Ringing and talking
         // keep the call's own clock; PAUSE keeps the pause start.
         const since = display === 'PAUSE' ? (entry.session.pauseSince || entry.session.statusSince)
+            : (display === 'RINGING' || display === 'TALKING') ? (entry.session.shownCallSince || entry.session.callSince || entry.session.statusSince)
             : (callState && entry.session.callSince) ? entry.session.callSince
             : (display === 'READY' ? (entry.session.queueLoginAt || entry.session.statusSince)
             : entry.session.statusSince);
@@ -7602,6 +7607,8 @@ wss.on('connection', (ws, req, payload) => {
           callStateAt: 0,
           callStateSource: null,
           callSince: 0,
+          shownCallSince: 0,
+          shownCallKey: '',
           activeQueue: '',
           activeCallUid: '',
           chatPaused: false,
