@@ -576,6 +576,9 @@ function liveAgents() {
         const m = queueSnapshot.membersByExt[entry.session.extension] || {};
         // 'ready-device' is the member being free, not a call.
         const memberCall = (m.call && m.call !== 'ready-device') ? m.call : null;
+        if (entry.session.callState === 'ringing' && entry.session.callSince && (now() - entry.session.callSince) > 75) {
+            setSessionCallState(entry.session, null, '', 'snapshot');
+        }
         // Reconcile the session call state with the member snapshot —
         // carefully: the snapshot can be a poll old, while the
         // event-set state (AgentCalled / AgentConnect / the phone's
@@ -7824,6 +7827,13 @@ function onAmiEvent(name, fields) {
             evKpi.abandoned = (evKpi.abandoned || 0) + 1;
             scheduleKpiSave();
         }
+        if (caller) {
+            for (const entry of sessions.values()) {
+                if (entry.session.callState === 'ringing' && String(entry.session.talkingCaller || '') === caller) {
+                    clearAgentCallState(entry.session, true);
+                }
+            }
+        }
         applyEventKpis();
         broadcastSupervisor();
         return;
@@ -7834,6 +7844,9 @@ function onAmiEvent(name, fields) {
             const caller = String(fields.CallerIDNum || fields.ConnectedLineNum || fields.CallerID || fields.CallerIDName || '').trim();
             const uid = String(fields.Uniqueid || fields.Linkedid || '');
             setSessionCallState(entry.session, 'ringing', caller);
+            entry.session.callSince = now();
+            const ringCh = String(fields.DestChannel || '');
+            if (ringCh) entry.session.activeChannel = ringCh;
             entry.session.activeQueue = String(fields.Queue || callQueueByUid.get(uid) || '');
             entry.session.activeCallUid = uid;
             entry.session.statusSince = now();
@@ -7912,6 +7925,9 @@ function onAmiEvent(name, fields) {
             const uid = String(fields.Uniqueid || fields.Linkedid || '');
             const q = String(fields.Queue || callQueueByUid.get(uid) || '');
             setSessionCallState(entry.session, 'in-call', caller || entry.session.talkingCaller);
+            entry.session.callSince = now();
+            const connCh = String(fields.DestChannel || fields.Channel || '');
+            if (connCh) entry.session.activeChannel = connCh;
             entry.session.activeQueue = q || entry.session.activeQueue || '';
             entry.session.activeCallUid = uid || entry.session.activeCallUid || '';
             entry.session.statusSince = now();
