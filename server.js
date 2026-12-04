@@ -608,7 +608,8 @@ function liveAgents() {
         // The READY timer counts from the queue login, not from the
         // last status change (the owner's ask). Ringing and talking
         // keep the call's own clock; PAUSE keeps the pause start.
-        const since = (callState && entry.session.callSince) ? entry.session.callSince
+        const since = display === 'PAUSE' ? (entry.session.pauseSince || entry.session.statusSince)
+            : (callState && entry.session.callSince) ? entry.session.callSince
             : (display === 'READY' ? (entry.session.queueLoginAt || entry.session.statusSince)
             : entry.session.statusSince);
         const abuse = abuseStatsByExt.get(entry.session.extension) || { abuse_timeout: 0, abuse_declined: 0, abuse_total: 0, abuse_recent: [] };
@@ -6205,6 +6206,8 @@ async function setAllAgents(status, reason) {
         if (status === 'pause' && entry.session.status !== 'pause') {
             entry.session.pauseCount = (entry.session.pauseCount || 0) + 1;
         }
+        if (status === 'pause' && entry.session.status !== 'pause') entry.session.pauseSince = now();
+        if (status !== 'pause') entry.session.pauseSince = 0;
         entry.session.status = status;
         entry.session.reason = reason || '';
         entry.session.statusSince = now();
@@ -6851,6 +6854,8 @@ app.post('/simulate/state', async (req, res) => {
             todayAgentStatsByKey.set(entry.session.extension, ast);
             scheduleAgentSave(entry.session.extension);
         }
+        if (status === 'pause' && entry.session.status !== 'pause') entry.session.pauseSince = now();
+        if (status !== 'pause') entry.session.pauseSince = 0;
         entry.session.status = status;
         entry.session.reason = reason;
         entry.session.statusSince = now();
@@ -7582,6 +7587,7 @@ wss.on('connection', (ws, req, payload) => {
         status: 'available',
         reason: '',
         statusSince: now(),
+        pauseSince: 0,
         queueLoginAt: now(),
         missed: 0,
         dropped: false,
@@ -7706,6 +7712,8 @@ wss.on('connection', (ws, req, payload) => {
             todayAgentStatsByKey.set(session.extension, ast);
             scheduleAgentSave(session.extension);
         }
+        if (status === 'pause' && session.status !== 'pause') session.pauseSince = now();
+        if (status !== 'pause') session.pauseSince = 0;
         session.status = status;
         session.reason = reason;
         session.statusSince = now();
@@ -8065,6 +8073,8 @@ function onAmiEvent(name, fields) {
         }
         let changed = false;
         if (entry.session.status !== status || entry.session.reason !== reason) {
+            if (status === 'pause' && entry.session.status !== 'pause') entry.session.pauseSince = now();
+            if (status !== 'pause') entry.session.pauseSince = 0;
             entry.session.status = status;
             entry.session.reason = reason;
             entry.session.statusSince = now();
@@ -8109,6 +8119,8 @@ function onAmiEvent(name, fields) {
     if (entry.session.status === status && entry.session.reason === reason) {
         return;
     }
+    if (status === 'pause' && entry.session.status !== 'pause') entry.session.pauseSince = now();
+    if (status !== 'pause') entry.session.pauseSince = 0;
     entry.session.status = status;
     entry.session.reason = reason;
     entry.session.statusSince = now();

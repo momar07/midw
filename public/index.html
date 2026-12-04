@@ -1773,7 +1773,8 @@ function statusBadge(a) {
         const caller = a.caller_id || a.talking_caller || a.call || '';
         const cls = st === 'RINGING' ? 'badge-task' : 'badge-talking';
         const label = st === 'RINGING' ? 'RINGING' : 'TALKING';
-        return '<span class="badge ' + cls + '">' + label + (caller ? ' (' + escapeHtml(caller) + ')' : '') + '</span>';
+        const inner = caller ? (escapeHtml(caller) + ' · ' + t) : t;
+        return '<span class="badge ' + cls + '">' + label + ' (' + inner + ')</span>';
     }
     return '<span class="badge text-bg-secondary">OFFLINE</span>';
 }
