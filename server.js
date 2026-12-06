@@ -968,9 +968,11 @@ async function permActor(req) {
 // List/read scoping (the quotations rule, generalized): reads are
 // clamped server-side to the caller's visible set — a client-side
 // owner filter is never trusted. Returns null for no clamp ('any'),
-// otherwise the cc_agents ids whose records the caller may read:
-// his own plus, under a group scope, the granted groups' members.
-// A 'none' scope clamps to the unassigned pool alone.
+// otherwise { ids, pool } from perm.ownerAgentIds: the cc_agents ids
+// whose records the caller may read (his own plus, under a group
+// scope, the granted groups' members) and whether the unassigned
+// pool is included ('own' only — the pool belongs to no group, and
+// a 'none' scope sees nothing at all).
 async function crmScopeOwners(req, capability) {
     if (!req.crmAuth || req.crmAuth.role !== 'agent' || !req.crmAuth.agent_id) return null;
     const scope = await crmScopeFull(req, capability);
@@ -1456,9 +1458,10 @@ app.get('/api/crm/customers', async (req, res) => {
         if (cClamp) {
             const callIds = await crmCallCustomerIds(req);
             const callOr = callIds.length ? ' OR c.id IN (' + callIds.join(',') + ')' : '';
+            const poolOr = cClamp.pool ? ' OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0' : '';
             if (owner === 'mine') { where.push('(c.assigned_agent_id = ?' + callOr + ')'); vals.push(req.crmAuth.agent_id); }
-            else if (owner === 'unassigned') { where.push('(c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0)'); }
-            else { where.push('(c.assigned_agent_id IN (' + (cClamp.join(',') || '0') + ') OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0' + callOr + ')'); }
+            else if (owner === 'unassigned') { where.push(cClamp.pool ? '(c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0)' : '(1=0)'); }
+            else { where.push('(c.assigned_agent_id IN (' + (cClamp.ids.join(',') || '0') + ')' + poolOr + callOr + ')'); }
         } else if (owner === 'mine' && req.crmAuth && req.crmAuth.role === 'agent' && req.crmAuth.agent_id) {
             where.push('c.assigned_agent_id = ?'); vals.push(req.crmAuth.agent_id);
         } else if (owner === 'unassigned') {
@@ -2316,8 +2319,8 @@ app.get('/api/crm/tickets', async (req, res) => {
             // The owner filter still applies — inside the agent's
             // visible set (his own + the unassigned pool).
             if (owner === 'mine') { where.push('t.assigned_agent_id = ?'); vals.push(req.crmAuth.agent_id); }
-            else if (owner === 'unassigned') { where.push('(t.assigned_agent_id IS NULL OR t.assigned_agent_id = 0)'); }
-            else { where.push('(t.assigned_agent_id IN (' + (tClamp.join(',') || '0') + ') OR t.assigned_agent_id IS NULL OR t.assigned_agent_id = 0 OR t.created_by_agent_id = ?)'); vals.push(req.crmAuth.agent_id); }
+            else if (owner === 'unassigned') { where.push(tClamp.pool ? '(t.assigned_agent_id IS NULL OR t.assigned_agent_id = 0)' : '(1=0)'); }
+            else { where.push('(t.assigned_agent_id IN (' + (tClamp.ids.join(',') || '0') + ')' + (tClamp.pool ? ' OR t.assigned_agent_id IS NULL OR t.assigned_agent_id = 0' : '') + ' OR t.created_by_agent_id = ?)'); vals.push(req.crmAuth.agent_id); }
         }
         else if (owner === 'mine' && req.crmAuth && req.crmAuth.role === 'agent' && req.crmAuth.agent_id) { where.push('t.assigned_agent_id = ?'); vals.push(req.crmAuth.agent_id); }
         else if (/^\d+$/.test(owner) && owner !== 'all' && owner !== '0') { where.push('t.assigned_agent_id = ?'); vals.push(parseInt(owner,10)); }
@@ -5285,8 +5288,8 @@ app.get('/api/crm/tasks', async (req, res) => {
         const tkClamp = await crmScopeOwners(req, 'tasks.edit');
         if (tkClamp) {
             if (String(req.query.mine || '') === '1') { where.push('tk.assigned_agent_id = ?'); vals.push(req.crmAuth.agent_id); }
-            else if (String(req.query.unassigned || '') === '1') { where.push('tk.assigned_agent_id IS NULL'); }
-            else { where.push('(tk.assigned_agent_id IN (' + (tkClamp.join(',') || '0') + ') OR tk.assigned_agent_id IS NULL OR tk.created_by_agent_id = ?)'); vals.push(req.crmAuth.agent_id); }
+            else if (String(req.query.unassigned || '') === '1') { where.push(tkClamp.pool ? 'tk.assigned_agent_id IS NULL' : '(1=0)'); }
+            else { where.push('(tk.assigned_agent_id IN (' + (tkClamp.ids.join(',') || '0') + ')' + (tkClamp.pool ? ' OR tk.assigned_agent_id IS NULL' : '') + ' OR tk.created_by_agent_id = ?)'); vals.push(req.crmAuth.agent_id); }
         } else {
             if (String(req.query.mine || '') === '1' && req.crmAuth && req.crmAuth.agent_id) {
                 where.push('tk.assigned_agent_id = ?'); vals.push(req.crmAuth.agent_id);
@@ -5588,13 +5591,13 @@ app.get('/api/crm/search', async (req, res) => {
         let custScopeSql = '';
         if (sClampC) {
             const callIds = await crmCallCustomerIds(req);
-            custScopeSql = ' AND (c.assigned_agent_id IN (' + (sClampC.join(',') || '0') + ') OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0' + (callIds.length ? ' OR c.id IN (' + callIds.join(',') + ')' : '') + ')';
+            custScopeSql = ' AND (c.assigned_agent_id IN (' + (sClampC.ids.join(',') || '0') + ')' + (sClampC.pool ? ' OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0' : '') + (callIds.length ? ' OR c.id IN (' + callIds.join(',') + ')' : '') + ')';
         }
         const [customers] = await crmdb.pool.execute(
             'SELECT c.id, c.full_name, c.primary_phone, c.category_code, co.name AS company_name, c.company '
             + 'FROM crm_customers c LEFT JOIN crm_companies co ON co.id = c.company_id WHERE (' + custWhere.join(' OR ') + ')' + custScopeSql + ' ORDER BY c.full_name LIMIT 10', custVals);
         const sClampT = await crmScopeOwners(req, 'tickets.edit');
-        const tickScopeSql = sClampT ? ' AND (t.assigned_agent_id IN (' + (sClampT.join(',') || '0') + ') OR t.assigned_agent_id IS NULL OR t.assigned_agent_id = 0 OR t.created_by_agent_id = ?)' : '';
+        const tickScopeSql = sClampT ? ' AND (t.assigned_agent_id IN (' + (sClampT.ids.join(',') || '0') + ')' + (sClampT.pool ? ' OR t.assigned_agent_id IS NULL OR t.assigned_agent_id = 0' : '') + ' OR t.created_by_agent_id = ?)' : '';
         const tickVals = sClampT ? [like, like, req.crmAuth.agent_id] : [like, like];
         const [tickets] = await crmdb.pool.execute(
             'SELECT t.id, t.ticket_number, t.subject, t.status, t.priority, t.customer_id, c.full_name AS customer_name '
@@ -5662,7 +5665,7 @@ app.get('/api/crm/segments/:id/customers', async (req, res) => {
         try { filters = sRows[0].filters ? JSON.parse(sRows[0].filters) : {}; } catch (_) { filters = {}; }
         const { where, vals } = crmSegmentWhere(filters);
         const gClamp = await crmScopeOwners(req, 'customers.edit');
-        if (gClamp) { where.push('(c.assigned_agent_id IN (' + (gClamp.join(',') || '0') + ') OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0)'); }
+        if (gClamp) { where.push('(c.assigned_agent_id IN (' + (gClamp.ids.join(',') || '0') + ')' + (gClamp.pool ? ' OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0' : '') + ')'); }
         const [rows] = await crmdb.pool.execute(
             'SELECT c.id, c.full_name, c.primary_phone, c.company, co.name AS company_name, c.category_code, '
             + 'a.username AS assigned_agent_name FROM crm_customers c '
@@ -5693,8 +5696,8 @@ app.get('/api/crm/deals/board', async (req, res) => {
         const dClamp = await crmScopeOwners(req, 'deals.edit');
         if (dClamp) {
             if (owner === 'mine') { where.push('d.owner_agent_id = ?'); vals.push(req.crmAuth.agent_id); }
-            else if (owner === 'unassigned') { where.push('(d.owner_agent_id IS NULL OR d.owner_agent_id = 0)'); }
-            else { where.push('(d.owner_agent_id IN (' + (dClamp.join(',') || '0') + ') OR d.owner_agent_id IS NULL OR d.owner_agent_id = 0)'); }
+            else if (owner === 'unassigned') { where.push(dClamp.pool ? '(d.owner_agent_id IS NULL OR d.owner_agent_id = 0)' : '(1=0)'); }
+            else { where.push('(d.owner_agent_id IN (' + (dClamp.ids.join(',') || '0') + ')' + (dClamp.pool ? ' OR d.owner_agent_id IS NULL OR d.owner_agent_id = 0' : '') + ')'); }
         }
         else if (owner === 'mine' && req.crmAuth && req.crmAuth.agent_id) { where.push('d.owner_agent_id = ?'); vals.push(req.crmAuth.agent_id); }
         else if (parseInt(owner, 10)) { where.push('d.owner_agent_id = ?'); vals.push(parseInt(owner, 10)); }

@@ -87,12 +87,20 @@ const FG2 = 990002;
         // ------------------------------------------------ owner sets
         console.log('· owner sets');
         check("scope 'any' needs no clamp", (await perm.ownerAgentIds('any', 42)) === null);
-        check("scope 'none' clamps to the pool alone", JSON.stringify(await perm.ownerAgentIds('none', 42)) === '[]');
-        check("scope 'own' is exactly the viewer", JSON.stringify(await perm.ownerAgentIds('own', 42)) === '[42]');
-        check('the pool is inside every non-any scope', (await perm.ownerInScope('none', 42, null, null)) === true);
+        const noneSet = await perm.ownerAgentIds('none', 42);
+        check("scope 'none' clamps to nothing at all", !!noneSet && noneSet.ids.length === 0 && noneSet.pool === false, JSON.stringify(noneSet));
+        const ownSet = await perm.ownerAgentIds('own', 42);
+        check("scope 'own' is the viewer plus the pool", !!ownSet && JSON.stringify(ownSet.ids) === '[42]' && ownSet.pool === true, JSON.stringify(ownSet));
+        const grpSet = await perm.ownerAgentIds('groups:' + FG2, 42);
+        check('a group scope includes the viewer but never the pool', !!grpSet && grpSet.ids.includes(42) && grpSet.pool === false, JSON.stringify(grpSet));
+        check('the pool is inside an own scope', (await perm.ownerInScope('own', 42, null, null)) === true);
+        check('the pool is outside a group scope', (await perm.ownerInScope('groups:' + FG2, 42, null, null)) === false);
+        check('the pool is outside a none scope', (await perm.ownerInScope('none', 42, null, null)) === false);
         check("scope 'none' hides others' records", (await perm.ownerInScope('none', 42, 7, null)) === false);
         check("scope 'own' covers my records", (await perm.ownerInScope('own', 42, 42, null)) === true);
         check("scope 'own' hides a colleague's records", (await perm.ownerInScope('own', 42, 7, null)) === false);
+        check('a group scope covers my own records', (await perm.ownerInScope('groups:' + FG2, 42, 42, null)) === true);
+        check("a group scope hides a non-member's records", (await perm.ownerInScope('groups:' + FG2, 42, 7, null)) === false);
 
         // ------------------------------------------------ resolver state
         console.log('· resolver');

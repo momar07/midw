@@ -465,15 +465,19 @@ async function resolveEffective(issabelUserId) {
     return result;
 }
 
-// The agent ids whose records a data scope makes visible to a viewer.
-// Returns null for 'any' (no clamp). Group scope includes the viewer
-// himself: gaining a group grant never hides your own records.
+// The visible set a data scope gives a viewer, for list clamping:
+// null for 'any' (no clamp), otherwise { ids, pool } — the cc_agents
+// ids whose records are visible, and whether the unassigned pool is
+// included. The pool belongs to 'own' only: it is inside no group
+// scope (it belongs to no group) and 'none' means nothing at all.
+// A group scope includes the viewer himself: gaining a group grant
+// never hides your own records.
 async function ownerAgentIds(scopeValue, viewerAgentId) {
     const p = parseScope(scopeValue);
     if (p.mode === 'any') return null;
     const me = Number(viewerAgentId) || null;
-    if (p.mode === 'none') return [];
-    if (p.mode === 'own') return me ? [me] : [];
+    if (p.mode === 'none') return { ids: [], pool: false };
+    if (p.mode === 'own') return { ids: me ? [me] : [], pool: true };
     const snap = await snapshot();
     const ids = new Set();
     if (me) ids.add(me);
@@ -485,7 +489,7 @@ async function ownerAgentIds(scopeValue, viewerAgentId) {
             if (aid) ids.add(aid);
         }
     }
-    return [...ids];
+    return { ids: [...ids], pool: false };
 }
 
 // Is a record (owner/creator are cc_agents ids) inside a data scope?
@@ -496,13 +500,17 @@ async function ownerInScope(scopeValue, viewerAgentId, ownerAgentId, creatorAgen
     const me = Number(viewerAgentId) || null;
     const owner = ownerAgentId == null ? null : Number(ownerAgentId);
     const creator = creatorAgentId == null ? null : Number(creatorAgentId);
-    if (owner == null || owner === 0) return true; // the unassigned pool
-    if (me && (owner === me || (creator != null && creator === me))) return true;
-    if (p.mode === 'groups') {
-        const ids = await ownerAgentIds(scopeValue, viewerAgentId);
-        if (ids && ids.includes(owner)) return true;
-        if (ids && creator != null && ids.includes(creator)) return true;
+    if (owner == null || owner === 0) {
+        // the unassigned pool: inside 'own' only — under a group
+        // scope just for a record the viewer created himself
+        if (p.mode === 'own') return true;
+        return !!(me && creator != null && creator === me);
     }
+    if (me && owner === me) return true;
+    if (p.mode === 'own') return !!(me && creator != null && creator === me);
+    const set = await ownerAgentIds(scopeValue, viewerAgentId);
+    if (set && set.ids.includes(owner)) return true;
+    if (set && creator != null && set.ids.includes(creator)) return true;
     return false;
 }
 
