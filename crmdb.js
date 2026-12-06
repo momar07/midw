@@ -811,7 +811,16 @@ async function permissions() {
     const out = {};
     for (const cap of Object.keys(PERMISSION_DEFAULTS)) out[cap] = Object.assign({}, PERMISSION_DEFAULTS[cap]);
     try {
-        const [rows] = await pool.execute('SELECT capability, audience, scope FROM crm_permissions');
+        let rows;
+        try {
+            [rows] = await pool.execute('SELECT capability, audience, scope FROM crm_permissions');
+        } catch (e) {
+            // The Permissions Module seed renames the table on
+            // migration; the legacy matrix still answers from the
+            // renamed copy so a rollback (or the fallback path)
+            // keeps the owner's customized values, not the defaults.
+            [rows] = await pool.execute('SELECT capability, audience, scope FROM crm_permissions_legacy');
+        }
         for (const r of rows) {
             if (out[r.capability] && (r.audience === 'agent' || r.audience === 'supervisor')
                 && ['none', 'own', 'any'].indexOf(r.scope) !== -1) {

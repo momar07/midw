@@ -24,6 +24,7 @@ const { WebSocketServer } = require('ws');
 const config = require('./config');
 const db = require('./db');
 const crmdb = require('./crmdb');
+const perm = require('./perm');
 const { Ami } = require('./ami');
 const acl = require('./acl');
 const pbxapi = require('./pbxapi');
@@ -110,7 +111,7 @@ async function resolveIssabelIdentity(username) {
     if (username === 'admin') return { role: 'admin', issabel_user: username, via: 'issabel_sso' };
     const agent = await db.findAgentByIssabelUsername(username);
     if (agent) {
-        return { role: 'agent', agent_id: agent.id, agent_ext: String(agent.sip_extension || ''), agent_name: agent.agent_name || agent.username, username: agent.username, is_supervisor: !!agent.is_supervisor, issabel_user: username, via: 'issabel_sso' };
+        return { role: 'agent', agent_id: agent.id, agent_ext: String(agent.sip_extension || ''), agent_name: agent.agent_name || agent.username, username: agent.username, is_supervisor: !!agent.is_supervisor, issabel_user: username, issabel_user_id: agent.issabel_user_id ? Number(agent.issabel_user_id) : null, via: 'issabel_sso' };
     }
     return { role: 'unlinked', issabel_user: username, via: 'issabel_sso' };
 }
@@ -901,15 +902,82 @@ function crmSupervisorDenied(req) {
     return !!(req.crmAuth && req.crmAuth.role === 'agent' && !req.crmAuth.is_supervisor);
 }
 
-// Record-level authorization over the dynamic matrix (crmdb
-// crm_permissions; edited in CRM Settings). Non-agent sessions
-// (admins) always scope 'any'. The dashboard reads the same matrix
-// through /api/crm/session to gate its buttons — the guards here
-// are the enforcement, the buttons are courtesy.
-// List/read scoping (the quotations rule, generalized): when the
-// caller's scope for a surface is 'own', reads are clamped to his own
-// records plus the unassigned pool — a client-side owner filter is
-// never trusted. Returns the agent id to clamp to, or null.
+// Record-level authorization. Two generations live side by side:
+// the legacy role matrix (crmdb crm_permissions — agent/supervisor
+// audiences) and the Permissions Module (perm.js — per-Issabel-group,
+// three layers). Until the module's one-time seed is confirmed, and
+// for any identity it cannot resolve, every guard below falls back
+// to the legacy matrix, so behaviour is unchanged. Non-agent
+// sessions (admins) always scope 'any'. The dashboard reads the same
+// values through /api/crm/session to gate its buttons — the guards
+// here are the enforcement, the buttons are courtesy.
+
+// The numeric Issabel user behind this request, however the session
+// was established: the SSO identity carries it, agent tokens resolve
+// it through the cc_agents link, the Issabel name is the last resort.
+const issabelIdByName = new Map();
+async function reqIssabelUserId(req) {
+    const a = (req && req.crmAuth) || {};
+    if (a.issabel_user_id) return Number(a.issabel_user_id);
+    if (a.agent_id) {
+        try {
+            const snap = await perm.snapshot();
+            const id = snap.issabelByAgent.get(Number(a.agent_id));
+            if (id) return id;
+        } catch (e) { /* fall through to the name lookup */ }
+    }
+    if (a.issabel_user) {
+        if (issabelIdByName.has(a.issabel_user)) return issabelIdByName.get(a.issabel_user);
+        try {
+            const u = await acl.findUserByName(a.issabel_user);
+            const id = u ? Number(u.id) : null;
+            issabelIdByName.set(a.issabel_user, id);
+            return id;
+        } catch (e) { return null; }
+    }
+    return null;
+}
+
+// The caller's effective group permissions, or null when the module
+// is not live for this caller (seed not confirmed, or no resolvable
+// Issabel user) — the guards then use the legacy role matrix.
+async function reqPerms(req) {
+    if (req._perms !== undefined) return req._perms;
+    let out = null;
+    try {
+        if (req.crmAuth && req.crmAuth.role === 'agent') {
+            const uid = await reqIssabelUserId(req);
+            if (uid) out = await perm.resolveEffective(uid);
+            // A resolvable user in NO group has no matrix column at
+            // all — almost always a linkage gap, not an admin's
+            // intent (denials are expressed per group). Keep him on
+            // the legacy matrix; the tab's preview shows the gap.
+            if (out && !out.bypass && out.groups.length === 0) out = null;
+        }
+    } catch (e) { out = null; }
+    req._perms = out;
+    return out;
+}
+
+async function permActor(req) {
+    const uid = await reqIssabelUserId(req).catch(() => null);
+    const a = req.crmAuth || {};
+    return { id: uid || 0, name: a.issabel_user || a.agent_name || a.username || '' };
+}
+
+// List/read scoping (the quotations rule, generalized): reads are
+// clamped server-side to the caller's visible set — a client-side
+// owner filter is never trusted. Returns null for no clamp ('any'),
+// otherwise the cc_agents ids whose records the caller may read:
+// his own plus, under a group scope, the granted groups' members.
+// A 'none' scope clamps to the unassigned pool alone.
+async function crmScopeOwners(req, capability) {
+    if (!req.crmAuth || req.crmAuth.role !== 'agent' || !req.crmAuth.agent_id) return null;
+    const scope = await crmScopeFull(req, capability);
+    if (scope === 'any') return null;
+    return perm.ownerAgentIds(scope, req.crmAuth.agent_id);
+}
+
 async function crmOwnClamp(req, capability) {
     if (!req.crmAuth || req.crmAuth.role !== 'agent' || !req.crmAuth.agent_id) return null;
     return (await crmScope(req, capability)) === 'own' ? req.crmAuth.agent_id : null;
@@ -938,33 +1006,54 @@ async function crmCallCustomerIds(req) {
     return [...ids].filter(Boolean);
 }
 
-async function crmScope(req, capability) {
+// The full scope value for a data capability: 'none' | 'own' |
+// 'any' | 'groups:<ids>' — from the group matrix when it is live for
+// this caller, else from the legacy audience matrix.
+async function crmScopeFull(req, capability) {
     if (!req.crmAuth || req.crmAuth.role !== 'agent') return 'any';
+    const p = await reqPerms(req);
+    if (p) return p.caps[capability] || 'none';
     const perms = await crmdb.permissions();
     const audience = req.crmAuth.is_supervisor ? 'supervisor' : 'agent';
     const row = perms[capability] || {};
     return row[audience] || (audience === 'supervisor' ? 'any' : 'none');
 }
 
+// Legacy-shaped scope for the call sites that only know the three
+// classic values (claim gates, bulk gates): a group scope counts as
+// 'own' there — the restrictive middle — never as 'any'.
+async function crmScope(req, capability) {
+    const v = await crmScopeFull(req, capability);
+    return v.startsWith('groups:') ? 'own' : v;
+}
+
 async function crmCan(req, capability, ownerId, creatorId) {
-    const scope = await crmScope(req, capability);
+    const scope = await crmScopeFull(req, capability);
     if (scope === 'any') return true;
     if (scope === 'none') return false;
     const me = req.crmAuth && req.crmAuth.agent_id;
     if (!me) return false;
-    return ownerId == null || Number(ownerId) === 0 || Number(ownerId) === Number(me)
-        || (creatorId != null && Number(creatorId) === Number(me));
+    if (scope === 'own') {
+        return ownerId == null || Number(ownerId) === 0 || Number(ownerId) === Number(me)
+            || (creatorId != null && Number(creatorId) === Number(me));
+    }
+    // group scope: the pool, my own records, and records owned by
+    // members of the granted groups
+    return perm.ownerInScope(scope, me, ownerId, creatorId);
 }
 
 // Changing a record's owner: 'any', or 'own' when taking an
-// unowned (or already his) record for himself.
+// unowned (or already his) record for himself. A group scope adds:
+// a record owned by a member of a granted group may be taken over.
 async function crmCanAssign(req, capability, currentOwnerId, newOwnerId) {
-    const scope = await crmScope(req, capability);
+    const scope = await crmScopeFull(req, capability);
     if (scope === 'any') return true;
-    if (scope !== 'own') return false;
+    if (scope === 'none') return false;
     const me = req.crmAuth && req.crmAuth.agent_id;
     if (!me || Number(newOwnerId) !== Number(me)) return false;
-    return currentOwnerId == null || Number(currentOwnerId) === 0 || Number(currentOwnerId) === Number(me);
+    if (currentOwnerId == null || Number(currentOwnerId) === 0 || Number(currentOwnerId) === Number(me)) return true;
+    if (scope.startsWith('groups:')) return perm.ownerInScope(scope, me, currentOwnerId, null);
+    return false;
 }
 
 app.get('/api/crm/session', async (req, res) => {
@@ -993,6 +1082,28 @@ app.get('/api/crm/session', async (req, res) => {
     for (const cap of Object.keys(crmdb.PERMISSION_DEFAULTS)) {
         effective[cap] = !audience ? 'any' : ((perms[cap] || {})[audience] || 'none');
     }
+    // Permissions Module v2: the per-Issabel-group effective set.
+    // Inactive until the seed is confirmed; the legacy field above
+    // keeps answering either way (and follows the group matrix once
+    // it is live, with a group scope reported as 'own' — the legacy
+    // shape has no fourth value).
+    let permsV2 = { active: false };
+    try {
+        if (req.crmAuth.role === 'agent') {
+            const eff = await reqPerms(req);
+            if (eff) {
+                permsV2 = { active: true, bypass: eff.bypass, groups: eff.groups, caps: eff.caps };
+                for (const cap of Object.keys(crmdb.PERMISSION_DEFAULTS)) {
+                    const v = eff.caps[cap];
+                    effective[cap] = v && v.startsWith('groups:') ? 'own' : (v || 'none');
+                }
+            }
+        } else if (req.crmAuth.role === 'admin') {
+            const caps = {};
+            for (const c of perm.CATALOG) caps[c.key] = c.layer === 'data' ? 'any' : true;
+            permsV2 = { active: await perm.isSeeded(), bypass: true, groups: [perm.BYPASS_GROUP], caps };
+        }
+    } catch (e) { /* v2 is additive; the legacy field already answered */ }
     res.json({
         ok: true,
         role: req.crmAuth.role,
@@ -1003,13 +1114,35 @@ app.get('/api/crm/session', async (req, res) => {
         issabel_user: req.crmAuth.issabel_user || '',
         via: req.crmAuth.via || '',
         permissions: effective,
+        perms_v2: permsV2,
         session_token: sessionToken,
     });
 });
 
+// The legacy role-matrix view over whichever store is live: before
+// the Permissions Module seed, crm_permissions itself; afterwards,
+// the two seed groups of the group matrix (a group scope reads as
+// 'own' in this shape). Kept so the self-test and any older caller
+// keep working; the Settings UI moved to the group tab below.
+async function legacyMatrixView() {
+    if (!(await perm.isSeeded())) return crmdb.permissions();
+    const seed = await perm.seedState();
+    const matrix = await perm.loadMatrix();
+    const out = {};
+    for (const cap of Object.keys(crmdb.PERMISSION_DEFAULTS)) {
+        const read = (gid) => {
+            const v = gid ? (matrix[gid] || {})[cap] : null;
+            if (!v) return 'none';
+            return v.startsWith('groups:') ? 'own' : v;
+        };
+        out[cap] = { agent: read(seed.agent_group), supervisor: read(seed.supervisor_group) };
+    }
+    return out;
+}
+
 app.get('/api/crm/permissions', async (req, res) => {
     try {
-        res.json({ ok: true, matrix: await crmdb.permissions(), capabilities: Object.keys(crmdb.PERMISSION_DEFAULTS) });
+        res.json({ ok: true, matrix: await legacyMatrixView(), capabilities: Object.keys(crmdb.PERMISSION_DEFAULTS) });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -1017,16 +1150,93 @@ app.put('/api/crm/permissions', async (req, res) => {
     if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
     try {
         const matrix = (req.body || {}).matrix || {};
-        for (const cap of Object.keys(matrix)) {
-            if (!crmdb.PERMISSION_DEFAULTS[cap]) continue;
-            for (const aud of ['agent', 'supervisor']) {
-                const scope = matrix[cap][aud];
-                if (['none', 'own', 'any'].indexOf(scope) !== -1) {
-                    await crmdb.setPermission(cap, aud, scope);
+        if (await perm.isSeeded()) {
+            // write through to the seed groups of the group matrix
+            const seed = await perm.seedState();
+            const changes = [];
+            for (const cap of Object.keys(matrix)) {
+                if (!crmdb.PERMISSION_DEFAULTS[cap]) continue;
+                for (const aud of ['agent', 'supervisor']) {
+                    const scope = matrix[cap][aud];
+                    const gid = aud === 'agent' ? seed.agent_group : seed.supervisor_group;
+                    if (gid && ['none', 'own', 'any'].indexOf(scope) !== -1) {
+                        changes.push({ group: gid, capability: cap, value: scope });
+                    }
+                }
+            }
+            if (changes.length) await perm.saveChanges(await permActor(req), changes);
+        } else {
+            for (const cap of Object.keys(matrix)) {
+                if (!crmdb.PERMISSION_DEFAULTS[cap]) continue;
+                for (const aud of ['agent', 'supervisor']) {
+                    const scope = matrix[cap][aud];
+                    if (['none', 'own', 'any'].indexOf(scope) !== -1) {
+                        await crmdb.setPermission(cap, aud, scope);
+                    }
                 }
             }
         }
-        res.json({ ok: true, matrix: await crmdb.permissions() });
+        res.json({ ok: true, matrix: await legacyMatrixView() });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+//-----------------------------------------------------------------------------
+// Permissions Module — the group tab APIs (CRM Settings ▸ Permissions)
+//-----------------------------------------------------------------------------
+app.get('/api/crm/permissions/groups', async (req, res) => {
+    if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
+    try {
+        const [groups, users, seed, matrix, audit, warnings, snap] = await Promise.all([
+            acl.listGroups(),
+            acl.listUsers().catch(() => []),
+            perm.seedState(),
+            perm.loadMatrix(),
+            perm.listAudit(50),
+            perm.reachabilityWarnings().catch(() => []),
+            perm.snapshot(),
+        ]);
+        const members = {};
+        for (const g of groups) members[g.id] = snap.groupMembers.has(g.id) ? snap.groupMembers.get(g.id).size : 0;
+        res.json({
+            ok: true, active: seed.confirmed, bypass_group: perm.BYPASS_GROUP,
+            groups, users, members, catalog: perm.CATALOG, matrix, seed, audit, warnings,
+        });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.put('/api/crm/permissions/groups', async (req, res) => {
+    if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
+    try {
+        const changes = ((req.body || {}).changes || []);
+        if (!Array.isArray(changes) || !changes.length) return res.status(400).json({ error: 'no changes' });
+        if (changes.length > 500) return res.status(400).json({ error: 'too many changes in one save' });
+        const diff = await perm.saveChanges(await permActor(req), changes);
+        res.json({ ok: true, changed: diff.length, diff, matrix: await perm.loadMatrix(), audit: await perm.listAudit(50) });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/crm/permissions/seed', async (req, res) => {
+    if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
+    try {
+        const b = req.body || {};
+        const seed = await perm.confirmSeed(await permActor(req), b.supervisor_group, b.agent_group);
+        res.json({ ok: true, seed });
+    } catch (e) { res.status(400).json({ error: e.message }); }
+});
+
+app.get('/api/crm/permissions/effective', async (req, res) => {
+    if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
+    try {
+        const uid = Number(req.query.user_id);
+        if (!Number.isFinite(uid) || uid <= 0) return res.status(400).json({ error: 'user_id is required' });
+        if (!(await perm.isSeeded())) return res.json({ ok: true, active: false });
+        // a preview must not serve a stale resolution: refresh the
+        // membership snapshot and drop this user's cached resolution
+        await perm.refreshMemberships();
+        perm.invalidateResolve(uid);
+        const eff = await perm.resolveEffective(uid);
+        if (!eff) return res.json({ ok: true, active: false });
+        res.json({ ok: true, active: true, user_id: uid, groups: eff.groups, bypass: eff.bypass, caps: eff.caps });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -1242,13 +1452,13 @@ app.get('/api/crm/customers', async (req, res) => {
             vals.push(like, like, like, like);
             if (qNorm) vals.push('%' + qNorm + '%');
         }
-        const cClamp = await crmOwnClamp(req, 'customers.edit');
+        const cClamp = await crmScopeOwners(req, 'customers.edit');
         if (cClamp) {
             const callIds = await crmCallCustomerIds(req);
             const callOr = callIds.length ? ' OR c.id IN (' + callIds.join(',') + ')' : '';
-            if (owner === 'mine') { where.push('(c.assigned_agent_id = ?' + callOr + ')'); vals.push(cClamp); }
+            if (owner === 'mine') { where.push('(c.assigned_agent_id = ?' + callOr + ')'); vals.push(req.crmAuth.agent_id); }
             else if (owner === 'unassigned') { where.push('(c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0)'); }
-            else { where.push('(c.assigned_agent_id = ? OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0' + callOr + ')'); vals.push(cClamp); }
+            else { where.push('(c.assigned_agent_id IN (' + (cClamp.join(',') || '0') + ') OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0' + callOr + ')'); }
         } else if (owner === 'mine' && req.crmAuth && req.crmAuth.role === 'agent' && req.crmAuth.agent_id) {
             where.push('c.assigned_agent_id = ?'); vals.push(req.crmAuth.agent_id);
         } else if (owner === 'unassigned') {
@@ -2101,13 +2311,13 @@ app.get('/api/crm/tickets', async (req, res) => {
         const where = [];
         const vals = [];
         if (Number.isFinite(customerId) && customerId > 0) { where.push('t.customer_id = ?'); vals.push(customerId); }
-        const tClamp = await crmOwnClamp(req, 'tickets.edit');
+        const tClamp = await crmScopeOwners(req, 'tickets.edit');
         if (tClamp) {
             // The owner filter still applies — inside the agent's
             // visible set (his own + the unassigned pool).
-            if (owner === 'mine') { where.push('t.assigned_agent_id = ?'); vals.push(tClamp); }
+            if (owner === 'mine') { where.push('t.assigned_agent_id = ?'); vals.push(req.crmAuth.agent_id); }
             else if (owner === 'unassigned') { where.push('(t.assigned_agent_id IS NULL OR t.assigned_agent_id = 0)'); }
-            else { where.push('(t.assigned_agent_id = ? OR t.assigned_agent_id IS NULL OR t.assigned_agent_id = 0 OR t.created_by_agent_id = ?)'); vals.push(tClamp, tClamp); }
+            else { where.push('(t.assigned_agent_id IN (' + (tClamp.join(',') || '0') + ') OR t.assigned_agent_id IS NULL OR t.assigned_agent_id = 0 OR t.created_by_agent_id = ?)'); vals.push(req.crmAuth.agent_id); }
         }
         else if (owner === 'mine' && req.crmAuth && req.crmAuth.role === 'agent' && req.crmAuth.agent_id) { where.push('t.assigned_agent_id = ?'); vals.push(req.crmAuth.agent_id); }
         else if (/^\d+$/.test(owner) && owner !== 'all' && owner !== '0') { where.push('t.assigned_agent_id = ?'); vals.push(parseInt(owner,10)); }
@@ -5072,11 +5282,11 @@ app.get('/api/crm/tasks', async (req, res) => {
         if (Number.isFinite(customerId)) { where.push('tk.customer_id = ?'); vals.push(customerId); }
         const ticketIdQ = parseInt(req.query.ticket_id, 10);
         if (Number.isFinite(ticketIdQ)) { where.push('tk.ticket_id = ?'); vals.push(ticketIdQ); }
-        const tkClamp = await crmOwnClamp(req, 'tasks.edit');
+        const tkClamp = await crmScopeOwners(req, 'tasks.edit');
         if (tkClamp) {
-            if (String(req.query.mine || '') === '1') { where.push('tk.assigned_agent_id = ?'); vals.push(tkClamp); }
+            if (String(req.query.mine || '') === '1') { where.push('tk.assigned_agent_id = ?'); vals.push(req.crmAuth.agent_id); }
             else if (String(req.query.unassigned || '') === '1') { where.push('tk.assigned_agent_id IS NULL'); }
-            else { where.push('(tk.assigned_agent_id = ? OR tk.assigned_agent_id IS NULL OR tk.created_by_agent_id = ?)'); vals.push(tkClamp, tkClamp); }
+            else { where.push('(tk.assigned_agent_id IN (' + (tkClamp.join(',') || '0') + ') OR tk.assigned_agent_id IS NULL OR tk.created_by_agent_id = ?)'); vals.push(req.crmAuth.agent_id); }
         } else {
             if (String(req.query.mine || '') === '1' && req.crmAuth && req.crmAuth.agent_id) {
                 where.push('tk.assigned_agent_id = ?'); vals.push(req.crmAuth.agent_id);
@@ -5374,19 +5584,18 @@ app.get('/api/crm/search', async (req, res) => {
             custWhere.push('(c.phone_normalized LIKE ? OR EXISTS (SELECT 1 FROM crm_customer_phones p WHERE p.customer_id = c.id AND p.phone_normalized LIKE ?))');
             custVals.push(phoneLike, phoneLike);
         }
-        const sClampC = await crmOwnClamp(req, 'customers.edit');
+        const sClampC = await crmScopeOwners(req, 'customers.edit');
         let custScopeSql = '';
         if (sClampC) {
             const callIds = await crmCallCustomerIds(req);
-            custScopeSql = ' AND (c.assigned_agent_id = ? OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0' + (callIds.length ? ' OR c.id IN (' + callIds.join(',') + ')' : '') + ')';
-            custVals.push(sClampC);
+            custScopeSql = ' AND (c.assigned_agent_id IN (' + (sClampC.join(',') || '0') + ') OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0' + (callIds.length ? ' OR c.id IN (' + callIds.join(',') + ')' : '') + ')';
         }
         const [customers] = await crmdb.pool.execute(
             'SELECT c.id, c.full_name, c.primary_phone, c.category_code, co.name AS company_name, c.company '
             + 'FROM crm_customers c LEFT JOIN crm_companies co ON co.id = c.company_id WHERE (' + custWhere.join(' OR ') + ')' + custScopeSql + ' ORDER BY c.full_name LIMIT 10', custVals);
-        const sClampT = await crmOwnClamp(req, 'tickets.edit');
-        const tickScopeSql = sClampT ? ' AND (t.assigned_agent_id = ? OR t.assigned_agent_id IS NULL OR t.assigned_agent_id = 0 OR t.created_by_agent_id = ?)' : '';
-        const tickVals = sClampT ? [like, like, sClampT, sClampT] : [like, like];
+        const sClampT = await crmScopeOwners(req, 'tickets.edit');
+        const tickScopeSql = sClampT ? ' AND (t.assigned_agent_id IN (' + (sClampT.join(',') || '0') + ') OR t.assigned_agent_id IS NULL OR t.assigned_agent_id = 0 OR t.created_by_agent_id = ?)' : '';
+        const tickVals = sClampT ? [like, like, req.crmAuth.agent_id] : [like, like];
         const [tickets] = await crmdb.pool.execute(
             'SELECT t.id, t.ticket_number, t.subject, t.status, t.priority, t.customer_id, c.full_name AS customer_name '
             + 'FROM crm_tickets t LEFT JOIN crm_customers c ON c.id = t.customer_id '
@@ -5452,8 +5661,8 @@ app.get('/api/crm/segments/:id/customers', async (req, res) => {
         let filters = {};
         try { filters = sRows[0].filters ? JSON.parse(sRows[0].filters) : {}; } catch (_) { filters = {}; }
         const { where, vals } = crmSegmentWhere(filters);
-        const gClamp = await crmOwnClamp(req, 'customers.edit');
-        if (gClamp) { where.push('(c.assigned_agent_id = ? OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0)'); vals.push(gClamp); }
+        const gClamp = await crmScopeOwners(req, 'customers.edit');
+        if (gClamp) { where.push('(c.assigned_agent_id IN (' + (gClamp.join(',') || '0') + ') OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0)'); }
         const [rows] = await crmdb.pool.execute(
             'SELECT c.id, c.full_name, c.primary_phone, c.company, co.name AS company_name, c.category_code, '
             + 'a.username AS assigned_agent_name FROM crm_customers c '
@@ -5481,11 +5690,11 @@ app.get('/api/crm/deals/board', async (req, res) => {
     try {
         const where = []; const vals = [];
         const owner = String(req.query.owner || 'all');
-        const dClamp = await crmOwnClamp(req, 'deals.edit');
+        const dClamp = await crmScopeOwners(req, 'deals.edit');
         if (dClamp) {
-            if (owner === 'mine') { where.push('d.owner_agent_id = ?'); vals.push(dClamp); }
+            if (owner === 'mine') { where.push('d.owner_agent_id = ?'); vals.push(req.crmAuth.agent_id); }
             else if (owner === 'unassigned') { where.push('(d.owner_agent_id IS NULL OR d.owner_agent_id = 0)'); }
-            else { where.push('(d.owner_agent_id = ? OR d.owner_agent_id IS NULL OR d.owner_agent_id = 0)'); vals.push(dClamp); }
+            else { where.push('(d.owner_agent_id IN (' + (dClamp.join(',') || '0') + ') OR d.owner_agent_id IS NULL OR d.owner_agent_id = 0)'); }
         }
         else if (owner === 'mine' && req.crmAuth && req.crmAuth.agent_id) { where.push('d.owner_agent_id = ?'); vals.push(req.crmAuth.agent_id); }
         else if (parseInt(owner, 10)) { where.push('d.owner_agent_id = ?'); vals.push(parseInt(owner, 10)); }
@@ -8550,6 +8759,8 @@ if (db.ensureIssabelUserIdColumn) db.ensureIssabelUserIdColumn().catch((e) => co
 if (db.ensureAgentNameColumn) db.ensureAgentNameColumn().catch((e) => console.error('agent_name init failed: ' + e.message));
 if (db.ensureSupervisorColumn) db.ensureSupervisorColumn().catch((e) => console.error('is_supervisor init failed: ' + e.message));
 crmdb.ensureSchema().catch((e) => console.error('crm tables init failed: ' + e.message));
+perm.ensureSchema().then(() => perm.refreshMemberships()).catch((e) => console.warn('perm init: ' + e.message));
+setInterval(() => { perm.refreshMemberships().catch(() => {}); }, 15 * 60 * 1000);
 
 // Ticketing T2: the SLA sweep. Every minute it stamps newly breached
 // tickets (once — the flags are the memory), tells the supervisors and the

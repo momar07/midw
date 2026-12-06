@@ -169,6 +169,8 @@
 
   body.agent-mode .admin-only { display:none !important; }
   body.agent-mode.crm-supervisor .admin-only.supervisor-ok { display:block !important; }
+  #view-crm-settings [data-settab].settab-off { display:none !important; }
+  .permx-changed { background:#fff3cd !important; }
   .agent-only { display:none !important; }
   body.agent-mode .agent-only { display:inline-flex !important; }
   body.agent-mode li.agent-only, body.agent-mode div.agent-only { display:block !important; }
@@ -926,7 +928,12 @@
   </div>
 
   <div class="view" id="view-crm-settings">
-    <div class="card mb-2">
+    <ul class="nav nav-tabs mb-2" id="crm-settings-tabs">
+      <li class="nav-item"><button type="button" class="nav-link active" data-settab-btn="general" onclick="crmSettingsTab('general')">General</button></li>
+      <li class="nav-item"><button type="button" class="nav-link" data-settab-btn="sources" onclick="crmSettingsTab('sources')">Sources &amp; SMS</button></li>
+      <li class="nav-item admin-only supervisor-ok"><button type="button" class="nav-link" data-settab-btn="permissions" onclick="crmSettingsTab('permissions')">Permissions</button></li>
+    </ul>
+    <div class="card mb-2" data-settab="general">
       <div class="card-header"><strong>CRM Settings</strong></div>
       <div class="card-body">
         <div class="row g-3">
@@ -987,7 +994,7 @@
         </div>
       </div>
     </div>
-    <div class="card mb-2">
+    <div class="card mb-2" data-settab="general">
       <div class="card-header"><strong>Quotations — tax, validity, follow-up and the printed company block</strong></div>
       <div class="card-body">
         <div class="row g-3">
@@ -1037,7 +1044,7 @@
         </div>
       </div>
     </div>
-    <div class="card mb-2">
+    <div class="card mb-2" data-settab="general">
       <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
         <strong>Call dispositions — wrap-up outcomes</strong>
         <div class="form-check form-switch mb-0">
@@ -1066,7 +1073,7 @@
         </div>
       </div>
     </div>
-    <div class="card mb-2">
+    <div class="card mb-2" data-settab="sources">
       <div class="card-header"><strong>Customer sources</strong></div>
       <div class="card-body">
         <p class="small text-muted mb-2">Where a customer came from. The list is picked on every manual create; system entry points stamp their own (WhatsApp registration writes “WhatsApp”). Switching a source off keeps it on existing customers — it only leaves the picker.</p>
@@ -1081,7 +1088,7 @@
         </div>
       </div>
     </div>
-    <div class="card mb-2 admin-only supervisor-ok">
+    <div class="card mb-2 admin-only supervisor-ok" data-settab="sources">
       <div class="card-header"><strong>SMS providers — connect any API</strong></div>
       <div class="card-body">
         <p class="small text-muted mb-2">Campaigns send SMS through a provider you connect here. The request is built from the template: use <code>{phone}</code>, <code>{message}</code> and <code>{sender}</code> in the URL and parameters. The secret is stored on the server and never shown again. Delivery reports can post back to the webhook URL shown per provider.</p>
@@ -1109,15 +1116,69 @@
         </div>
       </div>
     </div>
-    <div class="card mb-2 admin-only supervisor-ok">
-      <div class="card-header"><strong>Permissions — who can touch whose records</strong></div>
+    <div class="card mb-2 admin-only supervisor-ok" data-settab="permissions">
+      <div class="card-header"><strong>Permissions — by Issabel group</strong></div>
       <div class="card-body">
-        <p class="small text-muted mb-2">Record-level rules inside the CRM — the Issabel groups still control which pages a user can open at all. <strong>Any</strong> = anyone's records · <strong>Own only</strong> = his own or unowned · <strong>Denied</strong> = never. The server enforces this matrix; the dashboard buttons follow it. Admins always have full access.</p>
-        <div id="crm-perm-list"><div class="text-muted small">Loading…</div></div>
-        <div class="mt-3 d-flex gap-2 align-items-center">
-          <button type="button" class="btn btn-primary" onclick="saveCrmPermissions()">Save permissions</button>
-          <span class="small text-muted" id="crm-perm-msg"></span>
+        <p class="small text-muted mb-2">One matrix for three layers — <strong>pages</strong>, <strong>actions</strong> and <strong>data scope</strong> — defined per Issabel group. Issabel groups are the reference: columns appear here automatically when a group is created in Issabel, starting empty (denied) until you grant. A user in several groups gets the union — the widest grant wins. The Issabel <strong>administrator</strong> group bypasses everything and is never edited here; every change, including the administrator's, is written to the audit log. The server enforces this matrix; the dashboard follows it. Changes apply within ~15 minutes, or at the user's next sign-in.</p>
+        <div id="crm-permx-seed"></div>
+        <div id="crm-permx-main" style="display:none">
+          <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+            <button type="button" class="btn btn-primary" onclick="crmPermxReview()">Review &amp; save changes</button>
+            <button type="button" class="btn btn-outline-secondary" onclick="loadCrmPermGroups()">Reload</button>
+            <span class="small text-muted" id="crm-permx-msg"></span>
+            <span class="ms-auto d-flex flex-wrap gap-2 align-items-center">
+              <span class="small text-muted">Copy column:</span>
+              <select class="form-select form-select-sm" style="width:auto" id="crm-permx-copy-from"></select>
+              <span class="small text-muted">→</span>
+              <select class="form-select form-select-sm" style="width:auto" id="crm-permx-copy-to"></select>
+              <button type="button" class="btn btn-sm btn-outline-primary" onclick="crmPermxCopy()">Copy</button>
+            </span>
+          </div>
+          <div id="crm-permx-warnings"></div>
+          <div id="crm-permx-list"><div class="text-muted small">Loading…</div></div>
+          <div class="row g-3 mt-1">
+            <div class="col-lg-6">
+              <div class="border rounded p-2 h-100">
+                <div class="fw-semibold mb-1">Effective permissions — preview</div>
+                <div class="d-flex gap-2 align-items-center mb-2">
+                  <select class="form-select form-select-sm" style="width:auto" id="crm-permx-user"></select>
+                  <button type="button" class="btn btn-sm btn-outline-primary" onclick="crmPermxPreview()">Preview</button>
+                </div>
+                <div id="crm-permx-preview" class="small text-muted">Pick a user to see the merged result of his groups.</div>
+              </div>
+            </div>
+            <div class="col-lg-6">
+              <div class="border rounded p-2 h-100">
+                <div class="fw-semibold mb-1">Recent changes — audit</div>
+                <div id="crm-permx-audit" class="small"><div class="text-muted">Loading…</div></div>
+              </div>
+            </div>
+          </div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="crm-permx-modal" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:1090">
+    <div class="card mx-auto mt-5" style="max-width:640px;max-height:84vh;display:flex;flex-direction:column">
+      <div class="card-header d-flex justify-content-between align-items-center"><strong>Review permission changes</strong><button type="button" class="btn-close" aria-label="Close" onclick="crmPermxModal(false)"></button></div>
+      <div class="card-body" id="crm-permx-diff" style="overflow-y:auto"></div>
+      <div class="card-footer d-flex justify-content-end gap-2">
+        <button type="button" class="btn btn-outline-secondary" onclick="crmPermxModal(false)">Back</button>
+        <button type="button" class="btn btn-primary" onclick="crmPermxSave()">Save changes</button>
+      </div>
+    </div>
+  </div>
+  <div id="crm-permx-groupedit" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:1090">
+    <div class="card mx-auto mt-5" style="max-width:520px">
+      <div class="card-header d-flex justify-content-between align-items-center"><strong id="crm-permx-ge-title">Group scope</strong><button type="button" class="btn-close" aria-label="Close" onclick="crmPermxGroupEdit(false)"></button></div>
+      <div class="card-body">
+        <p class="small text-muted">Records owned by members of the selected groups become visible (the viewer's own records and the unassigned pool are always included).</p>
+        <div id="crm-permx-ge-list"></div>
+      </div>
+      <div class="card-footer d-flex justify-content-end gap-2">
+        <button type="button" class="btn btn-outline-secondary" onclick="crmPermxGroupEdit(false)">Cancel</button>
+        <button type="button" class="btn btn-primary" onclick="crmPermxGroupEditApply()">Apply</button>
       </div>
     </div>
   </div>
@@ -1465,6 +1526,9 @@ function showView(name) {
     const raw = name;
     name = normalizeViewName(name);
     if (authMode === 'agent' && !window.crmIsSupervisor && ['monitor','reports','report-builder','agents','pauses','recordings'].indexOf(name) !== -1) name = 'crm';
+    if (!permPageAllowed(name)) {
+      name = ['crm', 'crm-my-tasks', 'crm-tickets'].find(v => permPageAllowed(v)) || name;
+    }
     const targetHash = '#' + (raw || name);
     // Rewrite the hash only when the VIEW differs — extra parameters
     // on the same view (e.g. #crm&customer=12 from a WhatsApp deep
@@ -3044,6 +3108,8 @@ async function fetchCrmSession() {
     window.crmVia = d.via || '';
     window.crmIsSupervisor = !!d.is_supervisor;
     window.crmPerms = d.permissions || {};
+    window.crmPermsV2 = d.perms_v2 || { active: false };
+    applyPermPageGating();
     window.crmAgentId = d.agent_id || null;
     authMode = d.role === 'agent' ? 'agent' : 'admin';
     currentAgent = d.role === 'agent' ? { id: d.agent_id, username: d.agent_name, extension: d.agent_ext } : null;
@@ -6577,6 +6643,33 @@ function crmPermTouch(cap, ownerId, creatorId) {
   if (!me) return false;
   return !ownerId || Number(ownerId) === Number(me) || (creatorId && Number(creatorId) === Number(me));
 }
+// Permissions Module — the page layer. The server enforces the data
+// behind every view regardless; this only keeps a denied view from
+// opening and hides its nav entry. Inactive until the seed runs.
+const VIEW_PAGE_CAPS = {
+  'monitor': 'pages.monitor', 'agents': 'pages.agents', 'pauses': 'pages.pauses',
+  'reports': 'pages.reports', 'report-builder': 'pages.report_builder', 'recordings': 'pages.recordings',
+  'crm': 'pages.crm_customers', 'crm-tickets': 'pages.crm_tickets', 'crm-ticket': 'pages.crm_tickets',
+  'crm-my-tasks': 'pages.crm_tasks', 'crm-companies': 'pages.crm_companies', 'crm-sales': 'pages.crm_pipeline',
+  'crm-quotations': 'pages.crm_quotations', 'crm-quotation-edit': 'pages.crm_quotations',
+  'crm-products': 'pages.crm_catalog', 'crm-campaigns': 'pages.crm_campaigns',
+  'crm-campaign': 'pages.crm_campaigns', 'crm-campaign-edit': 'pages.crm_campaigns',
+  'crm-reports': 'pages.crm_reports', 'crm-settings': 'pages.crm_settings',
+  'crm-scorecard': 'pages.crm_scorecard', 'crm-automation': 'pages.crm_automation'
+};
+function permPageAllowed(view) {
+  const v2 = window.crmPermsV2;
+  if (!v2 || !v2.active || v2.bypass) return true;
+  const cap = VIEW_PAGE_CAPS[view];
+  if (!cap) return true;
+  return !!(v2.caps && v2.caps[cap]);
+}
+function applyPermPageGating() {
+  document.querySelectorAll('.crm-nav .nav-link').forEach(a => {
+    const view = a.getAttribute('data-view');
+    if (view && VIEW_PAGE_CAPS[view]) a.style.display = permPageAllowed(view) ? '' : 'none';
+  });
+}
 const CRM_PERM_LABELS = {
   'customers.edit': 'Edit a customer',
   'customers.assign': 'Change a customer owner',
@@ -6593,37 +6686,248 @@ const CRM_PERM_LABELS = {
   'quotations.catalog': 'Manage the product catalog',
   'campaigns.edit': 'Create / run campaigns',
 };
-let crmPermMatrix = {};
-async function loadCrmPermissions() {
-  const data = await apiJson('/api/crm/permissions').catch(() => null);
-  crmPermMatrix = (data && data.matrix) || {};
-  renderCrmPermissions();
-}
-function crmPermSelect(cap, aud, val) {
-  const opts = [['none', 'Denied'], ['own', 'Own only'], ['any', 'Any']];
-  return '<select class="form-select form-select-sm" style="width:auto" data-perm-cap="' + cap + '" data-perm-aud="' + aud + '">'
-    + opts.map(o => '<option value="' + o[0] + '"' + (val === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select>';
-}
-function renderCrmPermissions() {
-  const wrap = el('crm-perm-list');
-  if (!wrap) return;
-  wrap.innerHTML = '<div class="table-responsive"><table class="table table-sm align-middle mb-0"><thead><tr><th>Action</th><th>Agents</th><th>Supervisors</th></tr></thead><tbody>'
-    + Object.keys(CRM_PERM_LABELS).map(cap => '<tr><td>' + CRM_PERM_LABELS[cap] + '</td><td>' + crmPermSelect(cap, 'agent', (crmPermMatrix[cap] || {}).agent || 'own') + '</td><td>' + crmPermSelect(cap, 'supervisor', (crmPermMatrix[cap] || {}).supervisor || 'any') + '</td></tr>').join('')
-    + '</tbody></table></div>';
-}
-async function saveCrmPermissions() {
-  const matrix = {};
-  document.querySelectorAll('[data-perm-cap]').forEach(sel => {
-    const cap = sel.getAttribute('data-perm-cap');
-    matrix[cap] = matrix[cap] || {};
-    matrix[cap][sel.getAttribute('data-perm-aud')] = sel.value;
+// ---- Permissions module: the per-Issabel-group matrix (Settings tab) ----
+// The server enforces; this UI only edits. `pending` holds unsaved
+// cell edits keyed "<groupId>|<capability>"; a cell's shown value is
+// the pending edit when present, else the stored matrix value.
+let crmPermx = { groups: [], users: [], members: {}, catalog: [], matrix: {}, pending: {}, active: false, seed: null, warnings: [], audit: [] };
+let crmPermxGe = null; // group-scope editor state { gid, cap, selected:Set }
+
+function crmSettingsTab(name) {
+  if (name === 'permissions' && authMode === 'agent' && !window.crmIsSupervisor) name = 'general';
+  document.querySelectorAll('#view-crm-settings [data-settab]').forEach(c => {
+    c.classList.toggle('settab-off', c.getAttribute('data-settab') !== name);
   });
-  const r = await apiJson('/api/crm/permissions', { method: 'PUT', body: JSON.stringify({ matrix }) }).catch(e => ({ __err: e.message }));
-  if (r && r.__err) { showCrmToast(r.__err, 'danger'); return; }
-  if (el('crm-perm-msg')) el('crm-perm-msg').textContent = 'Saved ' + new Date().toLocaleTimeString();
-  showCrmToast('Permissions saved', 'success');
+  document.querySelectorAll('#crm-settings-tabs [data-settab-btn]').forEach(b => b.classList.toggle('active', b.getAttribute('data-settab-btn') === name));
+  if (name === 'permissions') loadCrmPermGroups();
+}
+function crmPermxGroupName(gid) {
+  const g = crmPermx.groups.find(x => Number(x.id) === Number(gid));
+  return g ? g.name : ('group ' + gid);
+}
+function crmPermxCapLabel(cap) {
+  const c = crmPermx.catalog.find(x => x.key === cap);
+  return c ? c.label : cap;
+}
+function crmPermxValue(gid, cap) {
+  const k = gid + '|' + cap;
+  if (Object.prototype.hasOwnProperty.call(crmPermx.pending, k)) return crmPermx.pending[k];
+  return (crmPermx.matrix[gid] || {})[cap] || '';
+}
+function crmPermxSet(gid, cap, value) {
+  const k = gid + '|' + cap;
+  const stored = (crmPermx.matrix[gid] || {})[cap] || '';
+  if (value === stored) delete crmPermx.pending[k]; else crmPermx.pending[k] = value;
+  renderCrmPermx();
+}
+function crmPermxFmtVal(cap, v) {
+  const c = crmPermx.catalog.find(x => x.key === cap);
+  if (c && c.layer === 'data') {
+    if (!v || v === 'none') return 'None';
+    if (v === 'own') return 'Own';
+    if (v === 'any') return 'Any';
+    if (v.indexOf('groups:') === 0) return 'Groups: ' + v.slice(7).split(',').map(id => crmPermxGroupName(id)).join(', ');
+    return v;
+  }
+  return v === 'allow' ? 'Allowed' : 'Denied';
+}
+
+async function loadCrmPermGroups() {
+  const data = await apiJson('/api/crm/permissions/groups').catch(() => null);
+  if (!data || !data.ok) { if (el('crm-permx-seed')) el('crm-permx-seed').innerHTML = '<div class="text-danger small">Permissions could not be loaded.</div>'; return; }
+  crmPermx.groups = data.groups || [];
+  crmPermx.users = data.users || [];
+  crmPermx.members = data.members || {};
+  crmPermx.catalog = data.catalog || [];
+  crmPermx.matrix = data.matrix || {};
+  crmPermx.active = !!data.active;
+  crmPermx.seed = data.seed || null;
+  crmPermx.warnings = data.warnings || [];
+  crmPermx.audit = data.audit || [];
+  crmPermx.pending = {};
+  renderCrmPermxSeed();
+  if (crmPermx.active) {
+    if (el('crm-permx-main')) el('crm-permx-main').style.display = '';
+    const userSel = el('crm-permx-user');
+    if (userSel) userSel.innerHTML = crmPermx.users.map(u => '<option value="' + u.id + '">' + escapeHtml(u.name) + '</option>').join('');
+    const cf = el('crm-permx-copy-from'), ct = el('crm-permx-copy-to');
+    const opts = crmPermx.groups.filter(g => Number(g.id) !== 1).map(g => '<option value="' + g.id + '">' + escapeHtml(g.name) + '</option>').join('');
+    if (cf) cf.innerHTML = opts;
+    if (ct) ct.innerHTML = opts;
+    renderCrmPermx();
+    renderCrmPermxAudit();
+  }
+}
+
+function renderCrmPermxSeed() {
+  const wrap = el('crm-permx-seed');
+  if (!wrap) return;
+  if (crmPermx.active) {
+    const s = crmPermx.seed || {};
+    wrap.innerHTML = '<div class="alert alert-success py-2 small">The group matrix is live. It was seeded from the old role matrix — supervisors → <strong>' + escapeHtml(crmPermxGroupName(s.supervisor_group)) + '</strong>, agents → <strong>' + escapeHtml(crmPermxGroupName(s.agent_group)) + '</strong>. The old matrix table is kept (renamed) for rollback.</div>';
+    return;
+  }
+  const p = (crmPermx.seed && crmPermx.seed.proposal) || {};
+  const opts = crmPermx.groups.filter(g => Number(g.id) !== 1).map(g => '<option value="' + g.id + '">' + escapeHtml(g.name) + ' (' + (crmPermx.members[g.id] || 0) + ' members)</option>').join('');
+  wrap.innerHTML = '<div class="alert alert-warning py-2">'
+    + '<div class="fw-semibold mb-1">One-time setup — map the old roles to Issabel groups</div>'
+    + '<p class="small mb-2">The group matrix is not live yet: the old role matrix (agents / supervisors) is still running and nothing has changed. Pick which Issabel group takes the supervisors\' current permissions and which takes the agents\', confirm, and the matrix is copied across. The proposal below is computed from who is actually in each group. The administrator group always bypasses and is not mapped.</p>'
+    + '<div class="d-flex flex-wrap gap-2 align-items-center">'
+    + '<label class="small mb-0">Supervisors →</label><select class="form-select form-select-sm" style="width:auto" id="crm-permx-seed-sup">' + opts + '</select>'
+    + '<label class="small mb-0">Agents →</label><select class="form-select form-select-sm" style="width:auto" id="crm-permx-seed-agent">' + opts + '</select>'
+    + '<button type="button" class="btn btn-sm btn-primary" onclick="crmPermxConfirmSeed()">Confirm &amp; activate</button>'
+    + '<span class="small text-muted" id="crm-permx-seed-msg"></span></div></div>';
+  if (p.supervisor_group && el('crm-permx-seed-sup')) el('crm-permx-seed-sup').value = p.supervisor_group;
+  if (p.agent_group && el('crm-permx-seed-agent')) el('crm-permx-seed-agent').value = p.agent_group;
+}
+async function crmPermxConfirmSeed() {
+  const sup = el('crm-permx-seed-sup') && el('crm-permx-seed-sup').value;
+  const ag = el('crm-permx-seed-agent') && el('crm-permx-seed-agent').value;
+  const r = await apiJson('/api/crm/permissions/seed', { method: 'POST', body: JSON.stringify({ supervisor_group: Number(sup), agent_group: Number(ag) }) }).catch(e => ({ __err: e.message }));
+  if (r && r.__err) { if (el('crm-permx-seed-msg')) el('crm-permx-seed-msg').textContent = r.__err; return; }
+  showCrmToast('Group permissions are live — seeded from the old matrix', 'success');
   fetchCrmSession();
-  loadCrmPermissions();
+  loadCrmPermGroups();
+}
+
+function crmPermxCell(gid, cap, layer) {
+  const v = crmPermxValue(gid, cap);
+  const changed = Object.prototype.hasOwnProperty.call(crmPermx.pending, gid + '|' + cap);
+  const cls = changed ? ' class="permx-changed"' : '';
+  if (Number(gid) === 1) return '<td class="text-muted small">Bypass</td>';
+  if (layer === 'data') {
+    const mode = v.indexOf('groups:') === 0 ? 'groups' : (v || 'none');
+    let h = '<td' + cls + '><select class="form-select form-select-sm" style="width:auto" onchange="crmPermxScopeChange(' + gid + ',\'' + cap + '\',this.value)">'
+      + [['none', 'None'], ['own', 'Own'], ['groups', 'Groups…'], ['any', 'Any']].map(o => '<option value="' + o[0] + '"' + (mode === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select>';
+    if (mode === 'groups') h += '<button type="button" class="btn btn-sm btn-link p-0 ms-1" onclick="crmPermxGroupEditOpen(' + gid + ',\'' + cap + '\')">' + escapeHtml(v.slice(7).split(',').map(id => crmPermxGroupName(id)).join(', ') || 'pick groups') + '</button>';
+    return h + '</td>';
+  }
+  return '<td' + cls + '><input type="checkbox" class="form-check-input" ' + (v === 'allow' ? 'checked' : '') + ' onchange="crmPermxSet(' + gid + ',\'' + cap + '\',this.checked ? \'allow\' : \'\')"></td>';
+}
+function crmPermxScopeChange(gid, cap, mode) {
+  if (mode === 'groups') {
+    const cur = crmPermxValue(gid, cap);
+    if (cur.indexOf('groups:') === 0) { crmPermxGroupEditOpen(gid, cap); return; }
+    crmPermxSet(gid, cap, 'groups:');
+    crmPermxGroupEditOpen(gid, cap);
+    return;
+  }
+  crmPermxSet(gid, cap, mode);
+}
+function renderCrmPermx() {
+  const wrap = el('crm-permx-list');
+  if (!wrap) return;
+  const layers = [['page', 'PAGES — who can open the page'], ['action', 'ACTIONS — buttons & operations'], ['data', 'DATA SCOPE — whose records are visible']];
+  let h = '<div class="table-responsive"><table class="table table-sm align-middle mb-0"><thead><tr><th>Capability</th>'
+    + crmPermx.groups.map(g => '<th>' + escapeHtml(g.name) + '<div class="small text-muted fw-normal">' + (Number(g.id) === 1 ? 'bypass' : (crmPermx.members[g.id] || 0) + ' members') + '</div></th>').join('') + '</tr></thead><tbody>';
+  for (const [layer, title] of layers) {
+    h += '<tr><td colspan="' + (crmPermx.groups.length + 1) + '" class="table-light fw-semibold small">' + title + '</td></tr>';
+    for (const c of crmPermx.catalog.filter(x => x.layer === layer)) {
+      h += '<tr><td>' + escapeHtml(c.label) + '</td>' + crmPermx.groups.map(g => crmPermxCell(g.id, c.key, layer)).join('') + '</tr>';
+    }
+  }
+  wrap.innerHTML = h + '</tbody></table></div>';
+  const w = el('crm-permx-warnings');
+  if (w) {
+    w.innerHTML = crmPermx.warnings.length ? '<div class="alert alert-warning py-2 small">' + crmPermx.warnings.map(x =>
+      '⚠ <strong>' + escapeHtml(crmPermxGroupName(x.group)) + '</strong> · ' + escapeHtml(crmPermxCapLabel(x.capability)) + (x.kind === 'no-menu'
+        ? ' is allowed here, but Issabel gives this group no menu access to <code>' + escapeHtml(x.resource) + '</code> — the page stays unreachable until Issabel grants it.'
+        : ' — Issabel grants this group the <code>' + escapeHtml(x.resource) + '</code> menu, but no page capability here; the view will bounce.')
+    ).join('<br>') + '</div>' : '';
+  }
+  const n = Object.keys(crmPermx.pending).length;
+  if (el('crm-permx-msg')) el('crm-permx-msg').textContent = n ? (n + ' unsaved change' + (n === 1 ? '' : 's')) : '';
+}
+function crmPermxCopy() {
+  const from = Number(el('crm-permx-copy-from').value);
+  const to = Number(el('crm-permx-copy-to').value);
+  if (!from || !to || from === to) { showCrmToast('Pick two different groups', 'danger'); return; }
+  for (const c of crmPermx.catalog) {
+    const v = crmPermxValue(from, c.key);
+    const k = to + '|' + c.key;
+    const stored = (crmPermx.matrix[to] || {})[c.key] || '';
+    if (v === stored) delete crmPermx.pending[k]; else crmPermx.pending[k] = v;
+  }
+  renderCrmPermx();
+  showCrmToast('Column copied — review and save to apply', 'success');
+}
+function crmPermxChanges() {
+  return Object.keys(crmPermx.pending).map(k => {
+    const [gid, cap] = k.split('|');
+    return { group: Number(gid), capability: cap, value: crmPermx.pending[k], old: (crmPermx.matrix[gid] || {})[cap] || '' };
+  }).filter(ch => ch.value !== ch.old);
+}
+function crmPermxModal(open) { const m = el('crm-permx-modal'); if (m) m.style.display = open ? '' : 'none'; }
+function crmPermxReview() {
+  const changes = crmPermxChanges();
+  if (!changes.length) { showCrmToast('No changes to save', 'danger'); return; }
+  el('crm-permx-diff').innerHTML = '<table class="table table-sm align-middle mb-0"><thead><tr><th>Group</th><th>Capability</th><th>Change</th><th>Affects</th></tr></thead><tbody>'
+    + changes.map(ch => '<tr><td>' + escapeHtml(crmPermxGroupName(ch.group)) + '</td><td>' + escapeHtml(crmPermxCapLabel(ch.capability)) + '</td><td>' + escapeHtml(crmPermxFmtVal(ch.capability, ch.old)) + ' → <strong>' + escapeHtml(crmPermxFmtVal(ch.capability, ch.value)) + '</strong></td><td>' + (crmPermx.members[ch.group] || 0) + ' members</td></tr>').join('')
+    + '</tbody></table><p class="small text-muted mt-2 mb-0">Every row is written to the audit log with your name when you save.</p>';
+  crmPermxModal(true);
+}
+async function crmPermxSave() {
+  const changes = crmPermxChanges().map(ch => ({ group: ch.group, capability: ch.capability, value: ch.value }));
+  const r = await apiJson('/api/crm/permissions/groups', { method: 'PUT', body: JSON.stringify({ changes }) }).catch(e => ({ __err: e.message }));
+  if (r && r.__err) { showCrmToast(r.__err, 'danger'); return; }
+  crmPermxModal(false);
+  showCrmToast('Permissions saved — ' + (r.changed || 0) + ' change' + (r.changed === 1 ? '' : 's'), 'success');
+  fetchCrmSession();
+  loadCrmPermGroups();
+}
+function renderCrmPermxAudit() {
+  const wrap = el('crm-permx-audit');
+  if (!wrap) return;
+  if (!crmPermx.audit.length) { wrap.innerHTML = '<div class="text-muted">No changes recorded yet.</div>'; return; }
+  wrap.innerHTML = crmPermx.audit.slice(0, 15).map(a =>
+    '<div class="border-bottom py-1"><strong>' + escapeHtml(a.actor_name || ('user ' + a.actor_issabel_user_id)) + '</strong> set '
+    + escapeHtml(crmPermxGroupName(a.issabel_group_id)) + ' · ' + escapeHtml(crmPermxCapLabel(a.capability)) + ': '
+    + escapeHtml(crmPermxFmtVal(a.capability, a.old_value || '')) + ' → <strong>' + escapeHtml(crmPermxFmtVal(a.capability, a.new_value || '')) + '</strong>'
+    + '<div class="text-muted">' + escapeHtml(String(a.created_at || '').replace('T', ' ').slice(0, 16)) + '</div></div>').join('');
+}
+async function crmPermxPreview() {
+  const uid = el('crm-permx-user') && el('crm-permx-user').value;
+  const wrap = el('crm-permx-preview');
+  if (!uid || !wrap) return;
+  const d = await apiJson('/api/crm/permissions/effective?user_id=' + encodeURIComponent(uid)).catch(() => null);
+  if (!d || !d.active) { wrap.innerHTML = '<span class="text-muted">The group matrix is not live yet.</span>'; return; }
+  const uname = (crmPermx.users.find(u => Number(u.id) === Number(uid)) || {}).name || ('user ' + uid);
+  if (d.bypass) { wrap.innerHTML = '<strong>' + escapeHtml(uname) + '</strong> — member of the administrator group: <span class="badge bg-warning text-dark">Bypass — full access</span>'; return; }
+  const dataCaps = crmPermx.catalog.filter(c => c.layer === 'data');
+  const pageCaps = crmPermx.catalog.filter(c => c.layer === 'page');
+  const allowedPages = pageCaps.filter(c => d.caps[c.key]).length;
+  wrap.innerHTML = '<strong>' + escapeHtml(uname) + '</strong> — groups: '
+    + (d.groups.length ? d.groups.map(g => '<span class="badge bg-primary">' + escapeHtml(crmPermxGroupName(g)) + '</span>').join(' ') : '<span class="text-muted">none</span>')
+    + '<div class="mt-1">Pages allowed: <strong>' + allowedPages + ' / ' + pageCaps.length + '</strong></div>'
+    + '<div>' + dataCaps.map(c => escapeHtml(c.label.replace(/^.*?— /, '')) + ': <strong>' + escapeHtml(crmPermxFmtVal(c.key, d.caps[c.key] || 'none')) + '</strong>').join(' · ') + '</div>'
+    + '<div class="text-muted mt-1">A user in several groups gets the union — the widest grant wins.</div>';
+}
+function crmPermxGroupEditOpen(gid, cap) {
+  const cur = crmPermxValue(gid, cap);
+  const sel = new Set(cur.indexOf('groups:') === 0 ? cur.slice(7).split(',').map(Number).filter(Boolean) : []);
+  crmPermxGe = { gid, cap, selected: sel };
+  el('crm-permx-ge-title').textContent = 'Group scope — ' + crmPermxCapLabel(cap) + ' for ' + crmPermxGroupName(gid);
+  el('crm-permx-ge-list').innerHTML = crmPermx.groups.filter(g => Number(g.id) !== 1).map(g =>
+    '<label class="d-flex gap-2 align-items-center border rounded p-2 mb-1"><input type="checkbox" class="form-check-input" data-ge-group="' + g.id + '"' + (sel.has(Number(g.id)) ? ' checked' : '') + '> ' + escapeHtml(g.name) + ' <span class="text-muted small">(' + (crmPermx.members[g.id] || 0) + ' members)</span></label>').join('');
+  crmPermxGroupEdit(true);
+}
+function crmPermxGroupEdit(open) {
+  const m = el('crm-permx-groupedit');
+  if (m) m.style.display = open ? '' : 'none';
+  if (!open && crmPermxGe) {
+    // cancelled with an empty group pick: drop the placeholder value
+    const k = crmPermxGe.gid + '|' + crmPermxGe.cap;
+    if (crmPermx.pending[k] === 'groups:') { delete crmPermx.pending[k]; renderCrmPermx(); }
+    crmPermxGe = null;
+  }
+}
+function crmPermxGroupEditApply() {
+  if (!crmPermxGe) return;
+  const ids = [];
+  document.querySelectorAll('[data-ge-group]').forEach(cb => { if (cb.checked) ids.push(Number(cb.getAttribute('data-ge-group'))); });
+  ids.sort((a, b) => a - b);
+  crmPermxSet(crmPermxGe.gid, crmPermxGe.cap, ids.length ? 'groups:' + ids.join(',') : 'none');
+  crmPermxGroupEdit(false);
 }
 
 async function initCrmSettings() {
@@ -6655,7 +6959,7 @@ async function initCrmSettings() {
     loadCrmDispositions();
     loadCrmSources();
     loadSmsProviders();
-    loadCrmPermissions();
+    crmSettingsTab('general');
   } catch (e) { showCrmToast(e.message || 'Settings load failed', 'danger'); }
 }
 

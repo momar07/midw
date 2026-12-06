@@ -87,6 +87,67 @@ async function usersWithExtension() {
     });
 }
 
+// Every acl_user row (id + login name) — the Permissions tab's
+// effective-permissions preview picks from this list.
+async function listUsers() {
+    const out = await runSql('SELECT id, name FROM acl_user ORDER BY name;', { readonly: true, separator: '\t' });
+    return out.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
+        const tab = line.indexOf('\t');
+        return { id: Number(line.slice(0, tab)), name: line.slice(tab + 1).trim() };
+    }).filter((u) => Number.isFinite(u.id) && u.name);
+}
+
+// The groups one user belongs to (acl_membership). Read-only; the
+// permissions module never writes Issabel's ACL tables.
+async function groupsForUser(userId) {
+    const uid = Number(userId);
+    if (!Number.isFinite(uid) || uid <= 0) return [];
+    const out = await runSql(
+        'SELECT id_group FROM acl_membership WHERE id_user = ' + uid + ' ORDER BY id_group;',
+        { readonly: true, separator: '\t' });
+    return out.split('\n').map((line) => Number(line.trim())).filter((n) => Number.isFinite(n) && n > 0);
+}
+
+// The whole membership map in one read: [{ user_id, group_id }].
+// The permissions module caches this into perm_user_groups.
+async function allMemberships() {
+    const out = await runSql(
+        'SELECT id_user, id_group FROM acl_membership ORDER BY id_user, id_group;',
+        { readonly: true, separator: '\t' });
+    return out.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
+        const parts = line.split('\t');
+        return { user_id: Number(parts[0]), group_id: Number(parts[1]) };
+    }).filter((m) => Number.isFinite(m.user_id) && Number.isFinite(m.group_id));
+}
+
+// Which Issabel module resources each group may open (acl_resource
+// joined through acl_group_permission) — used READ-ONLY by the
+// Permissions tab's reachability warnings. Returns
+// { <groupId>: [resourceName, ...] }; resource names are the module
+// directory names (e.g. 'cc_crm_customers'). A schema surprise yields
+// an empty map and the warnings simply stay off.
+async function groupResourceGrants() {
+    try {
+        const out = await runSql(
+            'SELECT gp.id_group, r.name FROM acl_group_permission gp JOIN acl_resource r ON r.id = gp.id_resource WHERE gp.id_action = 1 ORDER BY gp.id_group, r.name;',
+            { readonly: true, separator: '\t' });
+        const map = {};
+        for (const line of out.split('\n')) {
+            const t = line.trim();
+            if (!t) continue;
+            const tab = t.indexOf('\t');
+            if (tab === -1) continue;
+            const gid = Number(t.slice(0, tab));
+            const name = t.slice(tab + 1).trim();
+            if (!Number.isFinite(gid) || !name) continue;
+            (map[gid] = map[gid] || []).push(name);
+        }
+        return map;
+    } catch (e) {
+        return {};
+    }
+}
+
 function md5Hex(plain) {
     return crypto.createHash('md5').update(String(plain), 'utf8').digest('hex');
 }
@@ -130,4 +191,4 @@ async function deleteUser(id) {
         'COMMIT;');
 }
 
-module.exports = { listGroups, findUserByName, usersWithExtension, createUser, deleteUser, md5Hex };
+module.exports = { listGroups, findUserByName, usersWithExtension, listUsers, groupsForUser, allMemberships, groupResourceGrants, createUser, deleteUser, md5Hex };

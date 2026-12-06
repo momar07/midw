@@ -42,7 +42,7 @@ async function setAgentSupervisor(id) {
 async function findAgentByIssabelUsername(issabelUsername) {
     if (!issabelUsername) return null;
     const [rows] = await pool.execute(
-        'SELECT id, username, agent_name, sip_extension, issabel_username, is_supervisor FROM cc_agents WHERE issabel_username = ? AND is_active = 1 LIMIT 1',
+        'SELECT id, username, agent_name, sip_extension, issabel_username, issabel_user_id, is_supervisor FROM cc_agents WHERE issabel_username = ? AND is_active = 1 LIMIT 1',
         [String(issabelUsername)]
     );
     return rows.length ? rows[0] : null;
