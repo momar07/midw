@@ -104,6 +104,8 @@ const FG2 = 990002;
 
         // ------------------------------------------------ resolver state
         console.log('· resolver');
+        const bf = await perm.backfillPageSeed();
+        check('the page-seed backfill runs safely', typeof bf === 'number', 'returned ' + bf);
         const seeded = await perm.isSeeded();
         if (!seeded) {
             const eff = await perm.resolveEffective(2);

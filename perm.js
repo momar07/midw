@@ -328,6 +328,39 @@ async function listAudit(limit) {
 //-----------------------------------------------------------------------------
 // the seed: one-time migration of the legacy role matrix
 //-----------------------------------------------------------------------------
+const AGENT_PAGE_DEFAULTS = ['pages.crm_customers', 'pages.crm_tickets', 'pages.crm_tasks'];
+const AGENT_ACTION_DEFAULTS = ['customers.create', 'tickets.create'];
+
+// One-time completion of the seed: the legacy matrix only carried
+// data scopes, so the page/action layers started empty for the seed
+// groups — including the supervisors, who can open everything
+// today. Backfill them to today's behaviour exactly once (guarded
+// by a meta flag); only cells with no stored row are written, and
+// every write is audited. Later edits in the tab are never undone.
+async function backfillPageSeed() {
+    await ensureSchema();
+    if (await getMeta('page_seed_v1')) return 0;
+    const st = await seedState();
+    if (!st.confirmed) return 0;
+    const sup = Number(st.supervisor_group) || 0;
+    const ag = Number(st.agent_group) || 0;
+    const matrix = await loadMatrix();
+    const changes = [];
+    const grant = (gid, cap) => {
+        if (!gid || gid === 1) return;
+        const cur = (matrix[gid] || {})[cap];
+        if (cur === undefined || cur === '') changes.push({ group: gid, capability: cap, value: 'allow' });
+    };
+    for (const c of CATALOG) {
+        if (c.layer === 'page' || c.layer === 'action') grant(sup, c.key);
+    }
+    for (const k of AGENT_PAGE_DEFAULTS.concat(AGENT_ACTION_DEFAULTS)) grant(ag, k);
+    let written = 0;
+    if (changes.length) written = (await saveChanges({ id: 0, name: 'system (seed backfill)' }, changes)).length;
+    await setMeta('page_seed_v1', new Date().toISOString());
+    return written;
+}
+
 async function seedState() {
     await ensureSchema();
     const confirmed = (await metaGet('seed_confirmed')) === '1';
@@ -558,6 +591,7 @@ module.exports = {
     seedState,
     proposeMapping,
     confirmSeed,
+    backfillPageSeed,
     isSeeded,
     resolveEffective,
     invalidateResolve,

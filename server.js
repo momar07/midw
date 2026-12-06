@@ -8762,7 +8762,9 @@ if (db.ensureIssabelUserIdColumn) db.ensureIssabelUserIdColumn().catch((e) => co
 if (db.ensureAgentNameColumn) db.ensureAgentNameColumn().catch((e) => console.error('agent_name init failed: ' + e.message));
 if (db.ensureSupervisorColumn) db.ensureSupervisorColumn().catch((e) => console.error('is_supervisor init failed: ' + e.message));
 crmdb.ensureSchema().catch((e) => console.error('crm tables init failed: ' + e.message));
-perm.ensureSchema().then(() => perm.refreshMemberships()).catch((e) => console.warn('perm init: ' + e.message));
+perm.ensureSchema()
+    .then(async () => { await perm.backfillPageSeed().catch(() => {}); await perm.refreshMemberships(); })
+    .catch((e) => console.warn('perm init: ' + e.message));
 setInterval(() => { perm.refreshMemberships().catch(() => {}); }, 15 * 60 * 1000);
 
 // Ticketing T2: the SLA sweep. Every minute it stamps newly breached
