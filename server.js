@@ -1002,6 +1002,65 @@ async function reqCapAllowed(req, cap) {
     } catch (e) { return true; }
 }
 
+// The supervisor flags a hub save must write, derived from the
+// agent's Issabel groups (supervisor-as-group-property). Returns
+// null when the module is not live for this save — callers then
+// keep the historical body-driven value.
+async function derivedSupervisorForSave(issabelUserId, groupIdHint) {
+    try {
+        if (!(await perm.isSeeded())) return null;
+        if (issabelUserId) {
+            await perm.refreshMemberships().catch(() => {});
+            return await perm.supervisorFor(issabelUserId);
+        }
+        if (groupIdHint) {
+            const flags = await perm.loadGroupFlags();
+            const s = perm.supervisorFromGroups([Number(groupIdHint)], flags);
+            return { cc: s.cc, wa: s.wa, viaCc: s.viaCc, viaWa: s.viaWa, groups: [Number(groupIdHint)], override: null };
+        }
+    } catch (e) { /* derivation must never break a save */ }
+    return null;
+}
+
+// Executes the WhatsApp half of a derivation sweep: for every agent
+// whose desired WhatsApp-supervisor state differs from the last one
+// known to be synced, rebuild his chat profile from the WhatsApp
+// service's own truth and re-sync it carrying the derived flag.
+async function waDerivationSync(work) {
+    const items = (work || []).slice(0, 25);
+    if (!items.length) return;
+    let agents = [];
+    try { agents = await db.allAgents(); } catch (e) { return; }
+    const byId = new Map(agents.map((a) => [a.id, a]));
+    for (const item of items) {
+        try {
+            const agent = byId.get(item.agent_id);
+            if (!agent || !agent.issabel_user_id) continue;
+            const r = await waInternalGet('/internal/agents/' + agent.issabel_user_id, 8000);
+            if (!r.ok || !r.json) continue; // WA unreachable: retried next cycle
+            const prof = r.json.profile || {};
+            if (!!prof.is_supervisor === !!item.wa) { await perm.markWaSynced(item.issabel_user_id, item.wa); continue; }
+            const mems = Array.isArray(r.json.memberships) ? r.json.memberships : [];
+            const chatQueues = mems.filter((m) => m.can_chat).map((m) => Number(m.queue_id));
+            const chat = {
+                enabled: prof.chat_enabled !== undefined ? !!prof.chat_enabled : chatQueues.length > 0,
+                supervisor: !!item.wa,
+                queues: chatQueues,
+            };
+            const sync = await waSyncAgentFor(agent.issabel_user_id, agent.issabel_username, agent.queues, chat);
+            if (sync && sync.ok) await perm.markWaSynced(item.issabel_user_id, item.wa);
+        } catch (e) { /* one agent must not stop the sweep */ }
+    }
+}
+
+// The permissions housekeeping cycle: membership refresh, then the
+// supervisor derivation sweep (cc_agents flags + WhatsApp re-syncs).
+async function permHousekeeping() {
+    await perm.refreshMemberships();
+    const sweep = await perm.deriveSupervisors().catch(() => null);
+    if (sweep && sweep.waWork && sweep.waWork.length) await waDerivationSync(sweep.waWork);
+}
+
 // Route middleware: capGuard('customers.create'),
 // capGuard(['pages.recordings', 'recordings.play']), or
 // capGuard((req) => req.query.download === '1' ? 'recordings.download' : 'recordings.play').
@@ -1259,6 +1318,7 @@ app.get('/api/crm/permissions/groups', async (req, res) => {
         res.json({
             ok: true, active: seed.confirmed, bypass_group: perm.BYPASS_GROUP,
             groups, users, members, catalog: perm.CATALOG, matrix, seed, audit, warnings,
+            flags: await perm.loadGroupFlags(), overrides: await perm.listOverrides(),
         });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -1266,11 +1326,37 @@ app.get('/api/crm/permissions/groups', async (req, res) => {
 app.put('/api/crm/permissions/groups', capGuard('settings.manage'), async (req, res) => {
     if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
     try {
-        const changes = ((req.body || {}).changes || []);
-        if (!Array.isArray(changes) || !changes.length) return res.status(400).json({ error: 'no changes' });
-        if (changes.length > 500) return res.status(400).json({ error: 'too many changes in one save' });
-        const diff = await perm.saveChanges(await permActor(req), changes);
-        res.json({ ok: true, changed: diff.length, diff, matrix: await perm.loadMatrix(), audit: await perm.listAudit(50) });
+        const body = req.body || {};
+        const changes = Array.isArray(body.changes) ? body.changes : [];
+        const flagChanges = Array.isArray(body.flags) ? body.flags : [];
+        if (!changes.length && !flagChanges.length) return res.status(400).json({ error: 'no changes' });
+        if (changes.length > 500 || flagChanges.length > 100) return res.status(400).json({ error: 'too many changes in one save' });
+        const actor = await permActor(req);
+        const diff = changes.length ? await perm.saveChanges(actor, changes) : [];
+        const flagDiff = flagChanges.length ? await perm.saveGroupFlags(actor, flagChanges) : [];
+        // flag changes alter who is a supervisor: re-derive at once
+        if (flagDiff.length) {
+            const sweep = await perm.deriveSupervisors().catch(() => null);
+            if (sweep && sweep.waWork && sweep.waWork.length) await waDerivationSync(sweep.waWork);
+        }
+        res.json({
+            ok: true, changed: diff.length + flagDiff.length, diff, flagDiff,
+            matrix: await perm.loadMatrix(), flags: await perm.loadGroupFlags(),
+            overrides: await perm.listOverrides(), audit: await perm.listAudit(50),
+        });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/crm/permissions/overrides/clear', capGuard('settings.manage'), async (req, res) => {
+    if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
+    try {
+        const uid = Number((req.body || {}).issabel_user_id);
+        if (!Number.isFinite(uid) || uid <= 0) return res.status(400).json({ error: 'issabel_user_id is required' });
+        await perm.clearOverride(uid);
+        // clearing takes effect now, not at the next housekeeping run
+        const sweep = await perm.deriveSupervisors().catch(() => null);
+        if (sweep && sweep.waWork && sweep.waWork.length) await waDerivationSync(sweep.waWork);
+        res.json({ ok: true, overrides: await perm.listOverrides() });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -5985,9 +6071,11 @@ app.get('/api/admin/agents/:id/wa', async (req, res) => {
         const agent = agents.find((a) => a.id === id);
         if (!agent) return res.status(404).json({ error: 'the agent is not in the list' });
         if (!agent.issabel_user_id) return res.json({ ok: true, linked: false });
+        const derivedSupervisor = (await perm.isSeeded().catch(() => false))
+            ? await perm.supervisorFor(agent.issabel_user_id).catch(() => null) : null;
         const r = await waInternalGet('/internal/agents/' + agent.issabel_user_id, 8000);
-        if (!r.ok || !r.json) return res.json({ ok: true, linked: true, available: false });
-        return res.json({ ok: true, linked: true, available: true, profile: r.json.profile || null, memberships: r.json.memberships || [] });
+        if (!r.ok || !r.json) return res.json({ ok: true, linked: true, available: false, derived_supervisor: derivedSupervisor });
+        return res.json({ ok: true, linked: true, available: true, profile: r.json.profile || null, memberships: r.json.memberships || [], derived_supervisor: derivedSupervisor });
     } catch (e) {
         console.error('the whatsapp state of the agent could not be read: ' + e.message);
         res.status(500).json({ error: e.message });
@@ -6015,22 +6103,25 @@ app.post('/api/admin/agents', capGuard('agents.provision'), async (req, res) => 
     await normalizeIssabelPair(body);
     const issabelUsername = String(body.issabel_username || '').trim();
     const issabelUserId = parseInt(body.issabel_user_id, 10);
+    const linkedUid = Number.isFinite(issabelUserId) && issabelUserId > 0 ? issabelUserId : null;
+    // supervisor is derived from the linked user's Issabel groups
+    // (Permissions tab flags) — the form no longer asks
+    const derived = await derivedSupervisorForSave(linkedUid, null);
     try {
         const id = await db.createAgent({
             username: username,
             agent_name: body.agent_name,
-            is_supervisor: body.chat && body.chat.supervisor ? 1 : 0,
+            is_supervisor: derived ? (derived.cc ? 1 : 0) : (body.chat && body.chat.supervisor ? 1 : 0),
             password: password,
             sip_extension: extension,
             issabel_username: issabelUsername,
-            issabel_user_id: Number.isFinite(issabelUserId) && issabelUserId > 0 ? issabelUserId : null,
+            issabel_user_id: linkedUid,
             queues: body.queues,
         });
         console.log('the supervisor created the agent ' + username + ' (' + extension + ')');
-        const waSync = await waSyncAgentFor(
-            Number.isFinite(issabelUserId) && issabelUserId > 0 ? issabelUserId : null,
-            issabelUsername, body.queues, body.chat);
-        res.status(201).json({ ok: true, id: id, wa_sync: waSync });
+        const syncChat = derived && body.chat ? Object.assign({}, body.chat, { supervisor: derived.wa }) : body.chat;
+        const waSync = await waSyncAgentFor(linkedUid, issabelUsername, body.queues, syncChat);
+        res.status(201).json({ ok: true, id: id, wa_sync: waSync, derived_supervisor: derived ? { cc: derived.cc, wa: derived.wa } : undefined });
     } catch (e) {
         if (e.code === 'ER_DUP_ENTRY') {
             return res.status(409).json({ error: 'the user name is already taken' });
@@ -6071,8 +6162,18 @@ app.put('/api/admin/agents/:id', capGuard('agents.provision'), async (req, res) 
             const uid = parseInt(body.issabel_user_id, 10);
             update.issabel_user_id = Number.isFinite(uid) && uid > 0 ? uid : null;
         }
-        if (body.chat !== undefined) {
-            update.is_supervisor = body.chat && body.chat.supervisor ? 1 : 0;
+        // Supervisor is derived from the linked user's Issabel
+        // groups whenever a provisioning save lands; the historical
+        // chat-checkbox value is only the fallback when the
+        // permissions module is not live.
+        let derived = null;
+        if (body.chat !== undefined || body.issabel_user_id !== undefined) {
+            const before = await db.findAgentById(id).catch(() => null);
+            const effUid = update.issabel_user_id !== undefined ? update.issabel_user_id
+                : (before && before.issabel_user_id) || null;
+            derived = effUid ? await derivedSupervisorForSave(effUid, null) : null;
+            if (derived) update.is_supervisor = derived.cc ? 1 : 0;
+            else if (body.chat !== undefined) update.is_supervisor = body.chat && body.chat.supervisor ? 1 : 0;
         }
         await db.updateAgent(id, update);
         console.log('the supervisor changed the agent ' + id);
@@ -6087,11 +6188,12 @@ app.put('/api/admin/agents/:id', capGuard('agents.provision'), async (req, res) 
             const agents = await db.allAgents();
             const agent = agents.find((a) => a.id === id);
             if (agent && agent.issabel_user_id) {
-                const chat = beingDisabled ? { enabled: false } : body.chat;
+                const chat = beingDisabled ? { enabled: false }
+                    : (derived && body.chat ? Object.assign({}, body.chat, { supervisor: derived.wa }) : body.chat);
                 waSync = await waSyncAgentFor(agent.issabel_user_id, agent.issabel_username, agent.queues, chat);
             }
         }
-        res.json(waSync ? { ok: true, wa_sync: waSync } : { ok: true });
+        res.json(waSync ? { ok: true, wa_sync: waSync, derived_supervisor: derived ? { cc: derived.cc, wa: derived.wa } : undefined } : { ok: true });
     } catch (e) {
         if (e.code === 'ER_DUP_ENTRY') {
             return res.status(409).json({ error: 'the user name is already taken' });
@@ -6312,12 +6414,16 @@ async function provisionCreate(body) {
     }
     provStep(report, 'issabel_user', true, 'Issabel user ' + username + ' (id ' + userCreated.id + ') created, group ' + groupId + ', extension stamped on the user');
 
-    // step 3: the call-center agent (the classic record) + WA sync
+    // step 3: the call-center agent (the classic record) + WA sync.
+    // Supervisor is no longer asked: it is derived from the picked
+    // group's flags in the Permissions tab (null = module not live,
+    // keep the historical chat-driven value).
+    const derived = await derivedSupervisorForSave(userCreated.id, groupId);
     try {
         const rec = {
             username, agent_name: agentName, sip_extension: extension,
             issabel_username: username, issabel_user_id: userCreated.id, queues: voiceQueues,
-            is_supervisor: chat && chat.supervisor ? 1 : 0,
+            is_supervisor: derived ? (derived.cc ? 1 : 0) : (chat && chat.supervisor ? 1 : 0),
         };
         rec['pass' + 'word'] = password;
         agentId = await db.createAgent(rec);
@@ -6326,8 +6432,10 @@ async function provisionCreate(body) {
         await rollback();
         return { ok: false, report };
     }
-    provStep(report, 'agent', true, 'call-center agent ' + agentId + ' created');
-    const waSync = await waSyncAgentFor(userCreated.id, username, voiceQueues, chat);
+    provStep(report, 'agent', true, 'call-center agent ' + agentId + ' created'
+        + (derived ? ' · supervisor derived from his group: calls ' + (derived.cc ? 'yes' : 'no') + ', WhatsApp ' + (derived.wa ? 'yes' : 'no') : ''));
+    const chatForSync = derived && chat ? Object.assign({}, chat, { supervisor: derived.wa }) : chat;
+    const waSync = await waSyncAgentFor(userCreated.id, username, voiceQueues, chatForSync);
     if (waSync && waSync.ok) {
         provStep(report, 'whatsapp_sync', true, 'the WhatsApp profile is synced');
     } else {
@@ -6352,6 +6460,7 @@ app.get('/api/admin/provisioning/defaults', async (req, res) => {
         const { taken, apiOk } = await takenExtensions();
         res.json({
             ok: true, settings: publicProvSettings(settings), groups,
+            group_flags: await perm.loadGroupFlags().catch(() => ({})),
             groups_error: groupsError || undefined,
             api_configured: pbxapi.configured(), api_reachable: apiOk,
             next_extension: nextFreeExtension(settings, taken),
@@ -8820,9 +8929,9 @@ if (db.ensureAgentNameColumn) db.ensureAgentNameColumn().catch((e) => console.er
 if (db.ensureSupervisorColumn) db.ensureSupervisorColumn().catch((e) => console.error('is_supervisor init failed: ' + e.message));
 crmdb.ensureSchema().catch((e) => console.error('crm tables init failed: ' + e.message));
 perm.ensureSchema()
-    .then(async () => { await perm.backfillPageSeed().catch(() => {}); await perm.refreshMemberships(); })
+    .then(async () => { await perm.backfillPageSeed().catch(() => {}); await permHousekeeping(); })
     .catch((e) => console.warn('perm init: ' + e.message));
-setInterval(() => { perm.refreshMemberships().catch(() => {}); }, 15 * 60 * 1000);
+setInterval(() => { permHousekeeping().catch(() => {}); }, 15 * 60 * 1000);
 
 // Ticketing T2: the SLA sweep. Every minute it stamps newly breached
 // tickets (once — the flags are the memory), tells the supervisors and the

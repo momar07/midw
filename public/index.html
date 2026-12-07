@@ -1154,6 +1154,11 @@
               </div>
             </div>
           </div>
+          <div class="border rounded p-2 mt-3">
+            <div class="fw-semibold mb-1">Supervisor — derived from groups</div>
+            <div class="small text-muted mb-2">An agent is a supervisor because his Issabel group is flagged as one (the two toggles under each group name above) — the agent forms no longer ask. Membership changes apply within ~15 minutes. Agents who were supervisors before this existed keep the status through a grandfathered override until you clear it here; clearing re-derives the agent from his groups at once.</div>
+            <div id="crm-permx-overrides" class="small"><div class="text-muted">Loading…</div></div>
+          </div>
         </div>
       </div>
     </div>
@@ -1354,7 +1359,7 @@
     <div class="mb-3"><label class="form-label">Channels</label>
       <div class="form-check"><input type="checkbox" class="form-check-input" id="agent-ch-voice" checked><label class="form-check-label" for="agent-ch-voice">Voice — Asterisk queues</label></div>
       <div class="form-check"><input type="checkbox" class="form-check-input" id="agent-ch-chat"><label class="form-check-label" for="agent-ch-chat">Chat — WhatsApp queues</label></div>
-      <div class="form-check ms-4"><input type="checkbox" class="form-check-input" id="agent-ch-wa-supervisor"><label class="form-check-label" for="agent-ch-wa-supervisor">WhatsApp supervisor</label></div>
+      <div class="small text-muted ms-4" id="agent-ch-sup-note">Supervisor status comes from the agent's Issabel group (Permissions tab) — it is no longer set here.</div>
     </div>
     <div class="mb-3" id="agent-voice-queues-block"><label class="form-label">Voice queues</label><select class="form-select" id="agent-queues" multiple size="4"></select><div class="form-text">ctrl or shift to pick more than one</div></div>
     <div class="mb-3" id="agent-chat-queues-block" hidden><label class="form-label">WhatsApp queues</label><select class="form-select" id="agent-chat-queues" multiple size="4"></select><div class="form-text">ctrl or shift to pick more than one</div></div>
@@ -1370,7 +1375,7 @@
     <div class="mb-3"><label class="form-label" for="prov-name">Agent name</label><input type="text" class="form-control" id="prov-name" placeholder="the name people see, e.g. Wael Samy" autocomplete="off"></div>
     <div class="row">
       <div class="col-md-6 mb-3"><label class="form-label" for="prov-username">Issabel user name</label><input type="text" class="form-control" id="prov-username" placeholder="e.g. wael" autocomplete="off"><div class="form-text">the new login user — it must not exist yet</div></div>
-      <div class="col-md-6 mb-3"><label class="form-label" for="prov-group">Permission group</label><select class="form-select" id="prov-group"></select></div>
+      <div class="col-md-6 mb-3"><label class="form-label" for="prov-group">Permission group</label><select class="form-select" id="prov-group" onchange="provGroupNote()"></select><div class="form-text" id="prov-group-note"></div></div>
     </div>
     <div class="row">
       <div class="col-md-6 mb-3"><label class="form-label" for="prov-extension">Extension</label><input type="number" class="form-control" id="prov-extension"><div class="form-text" id="prov-extension-hint">the first free number in the provisioning range</div></div>
@@ -1379,7 +1384,7 @@
     <div class="mb-3"><label class="form-label">Channels</label>
       <div class="form-check"><input type="checkbox" class="form-check-input" id="prov-ch-voice" checked><label class="form-check-label" for="prov-ch-voice">Voice — Asterisk queues</label></div>
       <div class="form-check"><input type="checkbox" class="form-check-input" id="prov-ch-chat"><label class="form-check-label" for="prov-ch-chat">Chat — WhatsApp queues</label></div>
-      <div class="form-check ms-4"><input type="checkbox" class="form-check-input" id="prov-ch-wa-supervisor"><label class="form-check-label" for="prov-ch-wa-supervisor">WhatsApp supervisor</label></div>
+      <div class="small text-muted ms-4" id="prov-ch-sup-note">Supervisor is not picked here any more — it comes from the permission group above (flagged in the Permissions tab).</div>
     </div>
     <div class="mb-3" id="prov-voice-queues-block"><label class="form-label">Voice queues</label><select class="form-select" id="prov-queues" multiple size="4"></select></div>
     <div class="mb-3" id="prov-chat-queues-block" hidden><label class="form-label">WhatsApp queues</label><select class="form-select" id="prov-chat-queues" multiple size="4"></select></div>
@@ -2262,7 +2267,7 @@ function selectedChatQueues() { const out = []; for (const o of el('agent-chat-q
 function syncChannelBlocks() {
     el('agent-voice-queues-block').hidden = !el('agent-ch-voice').checked;
     el('agent-chat-queues-block').hidden = !el('agent-ch-chat').checked;
-    el('agent-ch-wa-supervisor').disabled = !el('agent-ch-chat').checked;
+
 }
 function renderExtensions(selected) {
     // extensions already taken by OTHER agents are hidden, like the
@@ -2286,7 +2291,8 @@ function openAgent(id) {
     refreshListsThen(function () { if (!el('agent-username-list').hidden) renderPicker(); });
     editing = null; el('agent-modal-title').textContent = 'Create Agent'; el('agent-display-name').value = ''; el('agent-username').value = ''; el('agent-password').value = ''; el('agent-password').type = 'password'; el('agent-password-hint').textContent = ''; el('agent-modal-hint').textContent = '';
     agentIssabelPick = null; closePicker();
-    el('agent-ch-voice').checked = true; el('agent-ch-chat').checked = false; el('agent-ch-wa-supervisor').checked = false;
+    el('agent-ch-voice').checked = true; el('agent-ch-chat').checked = false;
+        if (el('agent-ch-sup-note')) el('agent-ch-sup-note').textContent = 'Supervisor status comes from the agent\'s Issabel group (Permissions tab) — it is no longer set here.';
     renderChatQueues([]);
     renderExtensions(''); renderQueues([]);
     syncChannelBlocks();
@@ -2311,7 +2317,10 @@ function openAgent(id) {
             let data = {}; try { data = JSON.parse(request.responseText); } catch (e) { return; }
             if (!data.linked || !data.available || !data.profile) return;
             el('agent-ch-chat').checked = !!data.profile.is_agent;
-            el('agent-ch-wa-supervisor').checked = !!data.profile.is_supervisor;
+            const ds = data.derived_supervisor;
+            if (el('agent-ch-sup-note')) el('agent-ch-sup-note').textContent = ds
+                ? 'Supervisor (derived from his Issabel group): calls ' + (ds.cc ? 'yes' : 'no') + ' · WhatsApp ' + (ds.wa ? 'yes' : 'no') + (ds.override ? ' — includes a grandfathered override' : '')
+                : 'Supervisor status comes from the agent\'s Issabel group (Permissions tab) — it is no longer set here.';
             renderChatQueues((data.memberships || []).filter(function (m) { return m.can_chat; }).map(function (m) { return m.queue_id; }));
             syncChannelBlocks();
         };
@@ -2329,7 +2338,7 @@ function saveAgent() {
         issabel_user_id: pick ? pick.id : (keepLegacyLink ? editing.issabel_user_id : null),
         sip_extension: selectedExtension(),
         queues: el('agent-ch-voice').checked ? selectedQueues() : [],
-        chat: { enabled: chatOn, supervisor: chatOn && el('agent-ch-wa-supervisor').checked, queues: chatOn ? selectedChatQueues() : [] },
+        chat: { enabled: chatOn, supervisor: false, queues: chatOn ? selectedChatQueues() : [] },
     };
     if (!body.username || !body.sip_extension || (!body.password && !editing)) { el('agent-modal-hint').textContent = 'the user name, the password and the extension are needed'; return; }
     if (chatOn && !pick) { el('agent-modal-hint').textContent = 'chat needs the agent to be a real Issabel user — type and pick the user name from the list'; return; }
@@ -2385,6 +2394,19 @@ function provFillGroups(select, groups, selectedId) {
         return '<option value="' + Number(g.id) + '"' + (Number(selectedId) === Number(g.id) ? ' selected' : '') + '>' + escapeHtml(g.name) + '</option>';
     }).join('') || '<option value="">no group could be read</option>';
 }
+let provGroupFlagsMap = {};
+function provGroupNote() {
+    const note = el('prov-group-note');
+    if (!note) return;
+    const gid = parseInt(el('prov-group').value, 10);
+    const f = provGroupFlagsMap[gid] || {};
+    const tags = [];
+    if (f.cc_supervisor) tags.push('calls supervisor');
+    if (f.wa_supervisor) tags.push('WhatsApp supervisor');
+    note.textContent = tags.length
+        ? 'This group is flagged: ' + tags.join(' · ') + ' — the new agent becomes a supervisor automatically.'
+        : 'Not a supervisor group — the new agent will not be a supervisor.';
+}
 function provFillQueues() {
     el('prov-queues').innerHTML = (configuredQueues || []).map(function (n) {
         return '<option value="' + escapeHtml(String(n)) + '">' + escapeHtml(String(n)) + '</option>';
@@ -2397,7 +2419,7 @@ function provFillQueues() {
 function provSyncBlocks() {
     el('prov-voice-queues-block').hidden = !el('prov-ch-voice').checked;
     el('prov-chat-queues-block').hidden = !el('prov-ch-chat').checked;
-    el('prov-ch-wa-supervisor').disabled = !el('prov-ch-chat').checked;
+
 }
 function provStepIcon(s) { return s.ok ? '✅' : (s.warning ? '⚠️' : '❌'); }
 function renderProvReport(container, data) {
@@ -2442,7 +2464,9 @@ function openProv() {
     provXhr('GET', 'api/admin/provisioning/defaults', null, function (status, data) {
         if (status !== 200 || !data.ok) { el('prov-result').innerHTML = '<div class="text-danger">the provisioning defaults could not be read (' + (data.error || status) + ')</div>'; return; }
         provDefaults = data;
+        provGroupFlagsMap = data.group_flags || {};
         provFillGroups(el('prov-group'), data.groups, data.settings.default_group_id);
+        provGroupNote();
         if (data.next_extension) { el('prov-extension').value = data.next_extension; el('prov-extension-hint').textContent = 'the first free number in ' + data.settings.ext_range_from + '–' + data.settings.ext_range_to; }
         if (!data.settings.sip_secret_set) el('prov-result').innerHTML = '<div class="alert alert-warning">No default extension (SIP) password is set yet — set it in the provisioning settings card below first; the run will stop at validation until then.</div>';
         else if (!data.api_configured) el('prov-result').innerHTML = '<div class="alert alert-warning">The pbxapi credential is not configured on the middleware yet (PBXAPI_USER / PBXAPI_PASSWORD) — the extension step will fail until it is set.</div>';
@@ -2461,7 +2485,7 @@ function submitProv() {
         group_id: parseInt(el('prov-group').value, 10),
         password: el('prov-password').value,
         queues: el('prov-ch-voice').checked ? queues : [],
-        chat: { enabled: chatOn, supervisor: chatOn && el('prov-ch-wa-supervisor').checked, queues: chatOn ? chatQueuesSel : [] },
+        chat: { enabled: chatOn, supervisor: false, queues: chatOn ? chatQueuesSel : [] },
     };
     if (!body.agent_name || !body.username || !body.extension) { el('prov-result').innerHTML = '<div class="text-danger">the agent name, the user name and the extension are needed</div>'; return; }
     const btn = el('prov-create'); btn.disabled = true; btn.textContent = 'Working…';
@@ -6698,7 +6722,7 @@ const CRM_PERM_LABELS = {
 // The server enforces; this UI only edits. `pending` holds unsaved
 // cell edits keyed "<groupId>|<capability>"; a cell's shown value is
 // the pending edit when present, else the stored matrix value.
-let crmPermx = { groups: [], users: [], members: {}, catalog: [], matrix: {}, pending: {}, active: false, seed: null, warnings: [], audit: [] };
+let crmPermx = { groups: [], users: [], members: {}, catalog: [], matrix: {}, pending: {}, flags: {}, pendingFlags: {}, overrides: [], active: false, seed: null, warnings: [], audit: [] };
 let crmPermxGe = null; // group-scope editor state { gid, cap, selected:Set }
 
 function crmSettingsTab(name) {
@@ -6752,7 +6776,10 @@ async function loadCrmPermGroups() {
   crmPermx.seed = data.seed || null;
   crmPermx.warnings = data.warnings || [];
   crmPermx.audit = data.audit || [];
+  crmPermx.flags = data.flags || {};
+  crmPermx.overrides = data.overrides || [];
   crmPermx.pending = {};
+  crmPermx.pendingFlags = {};
   renderCrmPermxSeed();
   if (crmPermx.active) {
     if (el('crm-permx-main')) el('crm-permx-main').style.display = '';
@@ -6764,7 +6791,45 @@ async function loadCrmPermGroups() {
     if (ct) ct.innerHTML = opts;
     renderCrmPermx();
     renderCrmPermxAudit();
+    renderCrmPermxOverrides();
   }
+}
+function crmPermxFlagValue(gid, flag) {
+  const k = gid + '|' + flag;
+  if (Object.prototype.hasOwnProperty.call(crmPermx.pendingFlags, k)) return crmPermx.pendingFlags[k];
+  return !!((crmPermx.flags[gid] || {})[flag]);
+}
+function crmPermxFlagSet(gid, flag, value) {
+  const k = gid + '|' + flag;
+  const stored = !!((crmPermx.flags[gid] || {})[flag]);
+  if (!!value === stored) delete crmPermx.pendingFlags[k]; else crmPermx.pendingFlags[k] = !!value;
+  renderCrmPermx();
+}
+function crmPermxFlagChanges() {
+  return Object.keys(crmPermx.pendingFlags).map(k => {
+    const [gid, flag] = k.split('|');
+    return { group: Number(gid), flag, value: crmPermx.pendingFlags[k], old: !!((crmPermx.flags[gid] || {})[flag]) };
+  }).filter(ch => ch.value !== ch.old);
+}
+function crmPermxFlagLabel(flag) { return flag === 'cc_supervisor' ? 'Calls supervisor group' : 'WhatsApp supervisor group'; }
+function renderCrmPermxOverrides() {
+  const wrap = el('crm-permx-overrides');
+  if (!wrap) return;
+  const list = (crmPermx.overrides || []).filter(o => o.cc || o.wa);
+  if (!list.length) { wrap.innerHTML = '<div class="text-muted">No grandfathered overrides — every supervisor today is one through his group flags.</div>'; return; }
+  wrap.innerHTML = list.map(o => {
+    const u = crmPermx.users.find(x => Number(x.id) === Number(o.issabel_user_id));
+    const name = u ? u.name : ('user ' + o.issabel_user_id);
+    return '<div class="d-flex justify-content-between align-items-center border-bottom py-1"><span><strong>' + escapeHtml(name) + '</strong> — supervisor by ' + (o.origin === 'grandfather' ? 'grandfathered override' : 'override')
+      + ' (calls ' + (o.cc ? '✓' : '—') + ' · WhatsApp ' + (o.wa ? '✓' : '—') + ')</span>'
+      + '<button type="button" class="btn btn-sm btn-outline-danger" onclick="crmPermxClearOverride(' + o.issabel_user_id + ')">Clear override</button></div>';
+  }).join('');
+}
+async function crmPermxClearOverride(uid) {
+  const r = await apiJson('/api/crm/permissions/overrides/clear', { method: 'POST', body: JSON.stringify({ issabel_user_id: uid }) }).catch(e => ({ __err: e.message }));
+  if (r && r.__err) { showCrmToast(r.__err, 'danger'); return; }
+  showCrmToast('Override cleared — the agent is now derived from his groups', 'success');
+  loadCrmPermGroups();
 }
 
 function renderCrmPermxSeed() {
@@ -6827,7 +6892,14 @@ function renderCrmPermx() {
   if (!wrap) return;
   const layers = [['page', 'PAGES — who can open the page'], ['action', 'ACTIONS — buttons & operations'], ['data', 'DATA SCOPE — whose records are visible']];
   let h = '<div class="table-responsive"><table class="table table-sm align-middle mb-0"><thead><tr><th>Capability</th>'
-    + crmPermx.groups.map(g => '<th>' + escapeHtml(g.name) + '<div class="small text-muted fw-normal">' + (Number(g.id) === 1 ? 'bypass' : (crmPermx.members[g.id] || 0) + ' members') + '</div></th>').join('') + '</tr></thead><tbody>';
+    + crmPermx.groups.map(g => {
+        if (Number(g.id) === 1) return '<th>' + escapeHtml(g.name) + '<div class="small text-muted fw-normal">bypass · supervisor</div></th>';
+        const f1 = crmPermxFlagValue(g.id, 'cc_supervisor'), f2 = crmPermxFlagValue(g.id, 'wa_supervisor');
+        const mark = (flag, on) => Object.prototype.hasOwnProperty.call(crmPermx.pendingFlags, g.id + '|' + flag) ? ' permx-changed' : '';
+        return '<th>' + escapeHtml(g.name) + '<div class="small text-muted fw-normal">' + (crmPermx.members[g.id] || 0) + ' members</div>'
+          + '<div class="small fw-normal"><label class="d-block' + mark('cc_supervisor', f1) + '"><input type="checkbox" class="form-check-input me-1" onchange="crmPermxFlagSet(' + g.id + ',\'cc_supervisor\',this.checked)"' + (f1 ? ' checked' : '') + '>Calls supervisor</label>'
+          + '<label class="d-block' + mark('wa_supervisor', f2) + '"><input type="checkbox" class="form-check-input me-1" onchange="crmPermxFlagSet(' + g.id + ',\'wa_supervisor\',this.checked)"' + (f2 ? ' checked' : '') + '>WhatsApp supervisor</label></div></th>';
+      }).join('') + '</tr></thead><tbody>';
   for (const [layer, title] of layers) {
     h += '<tr><td colspan="' + (crmPermx.groups.length + 1) + '" class="table-light fw-semibold small">' + title + '</td></tr>';
     for (const c of crmPermx.catalog.filter(x => x.layer === layer)) {
@@ -6843,7 +6915,7 @@ function renderCrmPermx() {
         : ' — Issabel grants this group the <code>' + escapeHtml(x.resource) + '</code> menu, but no page capability here; the view will bounce.')
     ).join('<br>') + '</div>' : '';
   }
-  const n = Object.keys(crmPermx.pending).length;
+  const n = Object.keys(crmPermx.pending).length + Object.keys(crmPermx.pendingFlags).length;
   if (el('crm-permx-msg')) el('crm-permx-msg').textContent = n ? (n + ' unsaved change' + (n === 1 ? '' : 's')) : '';
 }
 function crmPermxCopy() {
@@ -6868,20 +6940,33 @@ function crmPermxChanges() {
 function crmPermxModal(open) { const m = el('crm-permx-modal'); if (m) m.style.display = open ? '' : 'none'; }
 function crmPermxReview() {
   const changes = crmPermxChanges();
-  if (!changes.length) { showCrmToast('No changes to save', 'danger'); return; }
+  const flagChanges = crmPermxFlagChanges();
+  if (!changes.length && !flagChanges.length) { showCrmToast('No changes to save', 'danger'); return; }
   el('crm-permx-diff').innerHTML = '<table class="table table-sm align-middle mb-0"><thead><tr><th>Group</th><th>Capability</th><th>Change</th><th>Affects</th></tr></thead><tbody>'
     + changes.map(ch => '<tr><td>' + escapeHtml(crmPermxGroupName(ch.group)) + '</td><td>' + escapeHtml(crmPermxCapLabel(ch.capability)) + '</td><td>' + escapeHtml(crmPermxFmtVal(ch.capability, ch.old)) + ' → <strong>' + escapeHtml(crmPermxFmtVal(ch.capability, ch.value)) + '</strong></td><td>' + (crmPermx.members[ch.group] || 0) + ' members</td></tr>').join('')
-    + '</tbody></table><p class="small text-muted mt-2 mb-0">Every row is written to the audit log with your name when you save.</p>';
+    + flagChanges.map(ch => '<tr><td>' + escapeHtml(crmPermxGroupName(ch.group)) + '</td><td>' + escapeHtml(crmPermxFlagLabel(ch.flag)) + '</td><td>' + (ch.old ? 'Yes' : 'No') + ' → <strong>' + (ch.value ? 'Yes' : 'No') + '</strong></td><td>' + (crmPermx.members[ch.group] || 0) + ' members</td></tr>').join('')
+    + '</tbody></table><p class="small text-muted mt-2 mb-0">Every row is written to the audit log with your name when you save. Supervisor flag changes re-derive the affected agents immediately.</p>';
   crmPermxModal(true);
 }
 async function crmPermxSave() {
   const changes = crmPermxChanges().map(ch => ({ group: ch.group, capability: ch.capability, value: ch.value }));
-  const r = await apiJson('/api/crm/permissions/groups', { method: 'PUT', body: JSON.stringify({ changes }) }).catch(e => ({ __err: e.message }));
+  const flags = crmPermxFlagChanges().map(ch => ({ group: ch.group, flag: ch.flag, value: ch.value }));
+  const r = await apiJson('/api/crm/permissions/groups', { method: 'PUT', body: JSON.stringify({ changes, flags }) }).catch(e => ({ __err: e.message }));
   if (r && r.__err) { showCrmToast(r.__err, 'danger'); return; }
   crmPermxModal(false);
   showCrmToast('Permissions saved — ' + (r.changed || 0) + ' change' + (r.changed === 1 ? '' : 's'), 'success');
   fetchCrmSession();
   loadCrmPermGroups();
+}
+function crmPermxAuditLabel(a) {
+  if (a.capability === 'flag:cc_supervisor') return 'Calls supervisor flag';
+  if (a.capability === 'flag:wa_supervisor') return 'WhatsApp supervisor flag';
+  if (a.capability === 'derived:cc_supervisor') return 'Derived calls supervisor';
+  return crmPermxCapLabel(a.capability);
+}
+function crmPermxAuditVal(a, v) {
+  if (String(a.capability).indexOf('flag:') === 0 || String(a.capability).indexOf('derived:') === 0) return v === '1' ? 'Yes' : 'No';
+  return crmPermxFmtVal(a.capability, v || '');
 }
 function renderCrmPermxAudit() {
   const wrap = el('crm-permx-audit');
@@ -6889,8 +6974,8 @@ function renderCrmPermxAudit() {
   if (!crmPermx.audit.length) { wrap.innerHTML = '<div class="text-muted">No changes recorded yet.</div>'; return; }
   wrap.innerHTML = crmPermx.audit.slice(0, 15).map(a =>
     '<div class="border-bottom py-1"><strong>' + escapeHtml(a.actor_name || ('user ' + a.actor_issabel_user_id)) + '</strong> set '
-    + escapeHtml(crmPermxGroupName(a.issabel_group_id)) + ' · ' + escapeHtml(crmPermxCapLabel(a.capability)) + ': '
-    + escapeHtml(crmPermxFmtVal(a.capability, a.old_value || '')) + ' → <strong>' + escapeHtml(crmPermxFmtVal(a.capability, a.new_value || '')) + '</strong>'
+    + escapeHtml(crmPermxGroupName(a.issabel_group_id)) + ' · ' + escapeHtml(crmPermxAuditLabel(a)) + ': '
+    + escapeHtml(crmPermxAuditVal(a, a.old_value || '')) + ' → <strong>' + escapeHtml(crmPermxAuditVal(a, a.new_value || '')) + '</strong>'
     + '<div class="text-muted">' + escapeHtml(String(a.created_at || '').replace('T', ' ').slice(0, 16)) + '</div></div>').join('');
 }
 async function crmPermxPreview() {
@@ -6904,8 +6989,14 @@ async function crmPermxPreview() {
   const dataCaps = crmPermx.catalog.filter(c => c.layer === 'data');
   const pageCaps = crmPermx.catalog.filter(c => c.layer === 'page');
   const allowedPages = pageCaps.filter(c => d.caps[c.key]).length;
+  const ov = (crmPermx.overrides || []).find(o => Number(o.issabel_user_id) === Number(uid));
+  const supCcGroups = d.groups.filter(g => (crmPermx.flags[g] || {}).cc_supervisor);
+  const supWaGroups = d.groups.filter(g => (crmPermx.flags[g] || {}).wa_supervisor);
+  const supVia = (list, hasOv) => list.length ? ' (via ' + list.map(g => crmPermxGroupName(g)).join(', ') + ')' : (hasOv ? ' (grandfathered override)' : '');
   wrap.innerHTML = '<strong>' + escapeHtml(uname) + '</strong> — groups: '
     + (d.groups.length ? d.groups.map(g => '<span class="badge bg-primary">' + escapeHtml(crmPermxGroupName(g)) + '</span>').join(' ') : '<span class="text-muted">none</span>')
+    + '<div class="mt-1">Supervisor: calls <strong>' + (supCcGroups.length || (ov && ov.cc) ? 'yes' : 'no') + '</strong>' + supVia(supCcGroups, ov && ov.cc)
+    + ' · WhatsApp <strong>' + (supWaGroups.length || (ov && ov.wa) ? 'yes' : 'no') + '</strong>' + supVia(supWaGroups, ov && ov.wa) + '</div>'
     + '<div class="mt-1">Pages allowed: <strong>' + allowedPages + ' / ' + pageCaps.length + '</strong></div>'
     + '<div>' + dataCaps.map(c => escapeHtml(c.label.replace(/^.*?— /, '')) + ': <strong>' + escapeHtml(crmPermxFmtVal(c.key, d.caps[c.key] || 'none')) + '</strong>').join(' · ') + '</div>'
     + '<div class="text-muted mt-1">A user in several groups gets the union — the widest grant wins.</div>';

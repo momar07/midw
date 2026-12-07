@@ -142,6 +142,17 @@ function ensureSchema() {
             'CREATE TABLE IF NOT EXISTS perm_meta ('
             + 'k VARCHAR(64) PRIMARY KEY, '
             + 'v VARCHAR(255) NULL)',
+            'CREATE TABLE IF NOT EXISTS perm_group_flags ('
+            + 'issabel_group_id INT NOT NULL, '
+            + 'flag VARCHAR(32) NOT NULL, '
+            + 'PRIMARY KEY (issabel_group_id, flag))',
+            'CREATE TABLE IF NOT EXISTS perm_supervisor_overrides ('
+            + 'issabel_user_id INT NOT NULL PRIMARY KEY, '
+            + 'cc TINYINT NOT NULL DEFAULT 0, '
+            + 'wa TINYINT NOT NULL DEFAULT 0, '
+            + 'origin VARCHAR(16) NOT NULL DEFAULT \'grandfather\', '
+            + 'wa_synced TINYINT NULL, '
+            + 'updated_at DATETIME NOT NULL)',
         ];
         for (const sql of ddl) await crmdb.pool.execute(sql);
     })().catch((e) => { schemaReady = null; throw e; });
@@ -397,6 +408,198 @@ async function backfillPageSeed() {
     return written;
 }
 
+//-----------------------------------------------------------------------------
+// supervisor as a GROUP property (the owner's design, 2026-12-07):
+// a group can be flagged a call-center supervisor group and/or a
+// WhatsApp supervisor group. Membership then DERIVES the agent's
+// supervisor flags — the hub no longer asks. Agents who were
+// supervisors before the derivation existed keep their status
+// through a grandfather override until the owner clears it in the
+// tab, so the switch-over never silently demotes anyone.
+//-----------------------------------------------------------------------------
+const GROUP_FLAGS = ['cc_supervisor', 'wa_supervisor'];
+let flagsCache = { at: 0, map: null };
+
+async function loadGroupFlags() {
+    if (flagsCache.map && Date.now() - flagsCache.at < 30000) return flagsCache.map;
+    await ensureSchema();
+    const [rows] = await crmdb.pool.execute('SELECT issabel_group_id, flag FROM perm_group_flags');
+    const map = {};
+    for (const r of rows) {
+        const gid = Number(r.issabel_group_id);
+        if (!map[gid]) map[gid] = { cc_supervisor: false, wa_supervisor: false };
+        if (GROUP_FLAGS.includes(r.flag)) map[gid][r.flag] = true;
+    }
+    flagsCache = { at: Date.now(), map };
+    return map;
+}
+
+async function saveGroupFlags(actor, changes) {
+    await ensureSchema();
+    const current = await loadGroupFlags();
+    const diff = [];
+    for (const ch of changes || []) {
+        const gid = Number(ch.group);
+        const flag = String(ch.flag || '');
+        if (!gid || gid === 1 || !GROUP_FLAGS.includes(flag)) continue;
+        const value = !!ch.value;
+        const old = !!((current[gid] || {})[flag]);
+        if (old === value) continue;
+        diff.push({ group: gid, flag, value, old });
+    }
+    for (const d of diff) {
+        if (d.value) {
+            await crmdb.pool.execute(
+                'INSERT IGNORE INTO perm_group_flags (issabel_group_id, flag) VALUES (?, ?)', [d.group, d.flag]);
+        } else {
+            await crmdb.pool.execute(
+                'DELETE FROM perm_group_flags WHERE issabel_group_id = ? AND flag = ?', [d.group, d.flag]);
+        }
+        await crmdb.pool.execute(
+            'INSERT INTO perm_audit (actor_issabel_user_id, actor_name, issabel_group_id, capability, old_value, new_value, created_at) VALUES (?, ?, ?, ?, ?, ?, NOW())',
+            [actor && actor.id || 0, actor && actor.name || '', d.group, 'flag:' + d.flag, d.old ? '1' : '0', d.value ? '1' : '0']);
+    }
+    if (diff.length) flagsCache = { at: 0, map: null };
+    return diff;
+}
+
+async function getOverride(uid) {
+    await ensureSchema();
+    const [rows] = await crmdb.pool.execute(
+        'SELECT issabel_user_id, cc, wa, origin, wa_synced FROM perm_supervisor_overrides WHERE issabel_user_id = ?', [Number(uid)]);
+    if (!rows.length) return null;
+    const r = rows[0];
+    return { cc: !!r.cc, wa: !!r.wa, origin: r.origin, wa_synced: r.wa_synced === null ? null : !!r.wa_synced };
+}
+
+async function listOverrides() {
+    await ensureSchema();
+    const [rows] = await crmdb.pool.execute(
+        'SELECT issabel_user_id, cc, wa, origin, wa_synced FROM perm_supervisor_overrides ORDER BY issabel_user_id');
+    return rows.map((r) => ({
+        issabel_user_id: Number(r.issabel_user_id), cc: !!r.cc, wa: !!r.wa,
+        origin: r.origin, wa_synced: r.wa_synced === null ? null : !!r.wa_synced,
+    }));
+}
+
+async function setOverride(uid, patch) {
+    await ensureSchema();
+    const cur = (await getOverride(uid)) || { cc: false, wa: false, origin: 'grandfather', wa_synced: null };
+    const next = {
+        cc: patch.cc !== undefined ? !!patch.cc : cur.cc,
+        wa: patch.wa !== undefined ? !!patch.wa : cur.wa,
+        origin: patch.origin || cur.origin || 'grandfather',
+        wa_synced: patch.wa_synced !== undefined ? patch.wa_synced : cur.wa_synced,
+    };
+    await crmdb.pool.execute(
+        'INSERT INTO perm_supervisor_overrides (issabel_user_id, cc, wa, origin, wa_synced, updated_at) VALUES (?, ?, ?, ?, ?, NOW()) '
+        + 'ON DUPLICATE KEY UPDATE cc = VALUES(cc), wa = VALUES(wa), origin = VALUES(origin), wa_synced = VALUES(wa_synced), updated_at = NOW()',
+        [Number(uid), next.cc ? 1 : 0, next.wa ? 1 : 0, next.origin, next.wa_synced === null ? null : (next.wa_synced ? 1 : 0)]);
+    return next;
+}
+
+async function clearOverride(uid) {
+    await ensureSchema();
+    await crmdb.pool.execute('DELETE FROM perm_supervisor_overrides WHERE issabel_user_id = ?', [Number(uid)]);
+}
+
+// Pure: what supervision a set of group memberships confers.
+function supervisorFromGroups(groupIds, flagsByGroup) {
+    const out = { cc: false, wa: false, viaCc: [], viaWa: [] };
+    for (const gid of groupIds || []) {
+        const f = (flagsByGroup || {})[gid];
+        if (!f) continue;
+        if (f.cc_supervisor) { out.cc = true; out.viaCc.push(Number(gid)); }
+        if (f.wa_supervisor) { out.wa = true; out.viaWa.push(Number(gid)); }
+    }
+    return out;
+}
+
+// The effective supervisor state of one Issabel user: group flags
+// UNION the grandfather override (when one exists).
+async function supervisorFor(uid) {
+    const snap = await snapshot();
+    const groups = snap.userGroups.get(Number(uid)) || [];
+    const flags = await loadGroupFlags();
+    const fromGroups = supervisorFromGroups(groups, flags);
+    const override = await getOverride(uid);
+    return {
+        cc: fromGroups.cc || !!(override && override.cc),
+        wa: fromGroups.wa || !!(override && override.wa),
+        viaCc: fromGroups.viaCc, viaWa: fromGroups.viaWa,
+        groups, override: override || null,
+    };
+}
+
+// One-time activation of the derivation: the seed supervisor group
+// is flagged for both surfaces, and every agent who is a supervisor
+// TODAY gets a grandfather override so nobody is demoted by the
+// switch itself. Runs once (meta flag); later flag edits are the
+// owner's, in the tab.
+async function seedSupervisorDerivation() {
+    await ensureSchema();
+    if (await metaGet('supervisor_derivation_v1')) return 0;
+    const st = await seedState();
+    if (!st.confirmed) return 0;
+    let written = 0;
+    const sup = Number(st.supervisor_group) || 0;
+    if (sup && sup !== 1) {
+        const diff = await saveGroupFlags({ id: 0, name: 'system (derivation seed)' }, [
+            { group: sup, flag: 'cc_supervisor', value: true },
+            { group: sup, flag: 'wa_supervisor', value: true },
+        ]);
+        written += diff.length;
+    }
+    const [rows] = await crmdb.pool.execute(
+        'SELECT issabel_user_id FROM ' + crmdb.AGENTS + ' WHERE is_supervisor = 1 AND issabel_user_id IS NOT NULL');
+    for (const r of rows) {
+        await setOverride(Number(r.issabel_user_id), { cc: true, wa: true, origin: 'grandfather', wa_synced: true });
+        written++;
+    }
+    await metaSet('supervisor_derivation_v1', new Date().toISOString());
+    return written;
+}
+
+// The derivation sweep: recompute every linked agent's supervisor
+// state from his groups (+ override) and bring cc_agents.is_supervisor
+// in line, auditing each change. Returns the WhatsApp re-sync work
+// list (agents whose desired WA supervisor differs from the last
+// value known to be synced) for the caller to execute — perm.js has
+// no WhatsApp client of its own.
+async function deriveSupervisors() {
+    await ensureSchema();
+    if (!(await isSeeded())) return { changed: [], waWork: [] };
+    await seedSupervisorDerivation();
+    const [rows] = await crmdb.pool.execute(
+        'SELECT id, issabel_user_id, is_supervisor FROM ' + crmdb.AGENTS + ' WHERE issabel_user_id IS NOT NULL AND is_active = 1');
+    const changed = [];
+    const waWork = [];
+    for (const r of rows) {
+        const uid = Number(r.issabel_user_id);
+        const sup = await supervisorFor(uid);
+        const wantCc = !!sup.cc;
+        if (wantCc !== !!r.is_supervisor) {
+            await crmdb.pool.execute('UPDATE ' + crmdb.AGENTS + ' SET is_supervisor = ? WHERE id = ?', [wantCc ? 1 : 0, r.id]);
+            await crmdb.pool.execute(
+                'INSERT INTO perm_audit (actor_issabel_user_id, actor_name, issabel_group_id, capability, old_value, new_value, created_at) VALUES (0, ?, ?, ?, ?, ?, NOW())',
+                ['system (derivation)', sup.viaCc[0] || 0, 'derived:cc_supervisor', r.is_supervisor ? '1' : '0', wantCc ? '1' : '0']);
+            changed.push({ agent_id: r.id, issabel_user_id: uid, cc: wantCc });
+        }
+        const ov = await getOverride(uid);
+        const synced = ov ? ov.wa_synced : null;
+        if (synced === null || synced !== !!sup.wa) {
+            waWork.push({ agent_id: r.id, issabel_user_id: uid, wa: !!sup.wa, unknown: synced === null });
+        }
+    }
+    return { changed, waWork };
+}
+
+async function markWaSynced(uid, value) {
+    const cur = await getOverride(uid);
+    if (cur) await setOverride(uid, { wa_synced: !!value });
+    else await setOverride(uid, { cc: false, wa: false, origin: 'derived', wa_synced: !!value });
+}
+
 // The phase-2 enforcement predicate, kept pure for the self-test:
 // an inactive resolution (null) never blocks, the bypass group
 // never blocks, otherwise the resolved union decides.
@@ -640,6 +843,10 @@ module.exports = {
     isSeeded,
     resolveEffective,
     actionAllowed,
+    GROUP_FLAGS, loadGroupFlags, saveGroupFlags,
+    getOverride, listOverrides, setOverride, clearOverride,
+    supervisorFromGroups, supervisorFor, seedSupervisorDerivation,
+    deriveSupervisors, markWaSynced,
     invalidateResolve,
     ownerAgentIds,
     ownerInScope,

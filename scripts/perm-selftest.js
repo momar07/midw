@@ -53,8 +53,8 @@ const FG2 = 990002;
         console.log('· schema');
         await perm.ensureSchema();
         const [tables] = await crmdb.pool.execute(
-            "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('perm_group_caps','perm_user_groups','perm_audit','perm_meta')");
-        check('the four perm tables exist', tables.length === 4, 'found ' + tables.length);
+            "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('perm_group_caps','perm_user_groups','perm_audit','perm_meta','perm_group_flags','perm_supervisor_overrides')");
+        check('the six perm tables exist', tables.length === 6, 'found ' + tables.length);
 
         // ------------------------------------------------ save + audit
         console.log('· matrix save diff + audit');
@@ -109,6 +109,51 @@ const FG2 = 990002;
         check('a granted action passes', perm.actionAllowed({ bypass: false, caps: { 'tickets.create': true } }, 'tickets.create') === true);
         check('an ungranted action is denied', perm.actionAllowed({ bypass: false, caps: {} }, 'tickets.create') === false);
 
+        // ------------------------------------------------ supervisor derivation
+        console.log('· supervisor derivation');
+        {
+            const flagsMap = { 11: { cc_supervisor: true, wa_supervisor: false }, 12: { cc_supervisor: false, wa_supervisor: true } };
+            const none = perm.supervisorFromGroups([], flagsMap);
+            check('no groups means no supervision', none.cc === false && none.wa === false);
+            const ccOnly = perm.supervisorFromGroups([11], flagsMap);
+            check('a calls-flagged group confers calls supervision only', ccOnly.cc === true && ccOnly.wa === false && ccOnly.viaCc.join(',') === '11');
+            const waOnly = perm.supervisorFromGroups([12], flagsMap);
+            check('a whatsapp-flagged group confers whatsapp supervision only', waOnly.cc === false && waOnly.wa === true && waOnly.viaWa.join(',') === '12');
+            const both = perm.supervisorFromGroups([11, 12], flagsMap);
+            check('membership of both groups unions both supervisions', both.cc === true && both.wa === true);
+            const unflagged = perm.supervisorFromGroups([13], flagsMap);
+            check('an unflagged group confers nothing', unflagged.cc === false && unflagged.wa === false);
+
+            const fd1 = await perm.saveGroupFlags(actor, [{ group: FG1, flag: 'cc_supervisor', value: true }]);
+            check('saving a group flag writes one change', fd1.length === 1, 'wrote ' + fd1.length);
+            const fd2 = await perm.saveGroupFlags(actor, [{ group: FG1, flag: 'cc_supervisor', value: true }]);
+            check('re-saving the same flag is a no-op', fd2.length === 0, 'wrote ' + fd2.length);
+            const flagsNow = await perm.loadGroupFlags();
+            check('the flag reads back', !!((flagsNow[FG1] || {}).cc_supervisor), JSON.stringify(flagsNow[FG1] || {}));
+            const [flagAudit] = await crmdb.pool.execute(
+                "SELECT COUNT(*) AS c FROM perm_audit WHERE actor_name = 'perm-selftest' AND capability = 'flag:cc_supervisor' AND issabel_group_id = ?", [FG1]);
+            check('the flag change is audited', Number(flagAudit[0].c) === 1, 'found ' + flagAudit[0].c);
+            const fdG1 = await perm.saveGroupFlags(actor, [{ group: 1, flag: 'cc_supervisor', value: true }]);
+            check('group 1 flags are refused (bypass is inherent)', fdG1.length === 0, 'wrote ' + fdG1.length);
+            const fdBad = await perm.saveGroupFlags(actor, [{ group: FG1, flag: 'nope', value: true }]);
+            check('an unknown flag is refused', fdBad.length === 0, 'wrote ' + fdBad.length);
+
+            const FUID = 990099;
+            await perm.setOverride(FUID, { cc: true, wa: false, origin: 'grandfather' });
+            const ov1 = await perm.getOverride(FUID);
+            check('an override is stored and read back', !!ov1 && ov1.cc === true && ov1.wa === false, JSON.stringify(ov1));
+            const supFixture = await perm.supervisorFor(FUID);
+            check('supervisorFor honours the override', supFixture.cc === true && supFixture.wa === false && !!supFixture.override, JSON.stringify({ cc: supFixture.cc, wa: supFixture.wa }));
+            const listHas = (await perm.listOverrides()).some((o) => Number(o.issabel_user_id) === FUID);
+            check('the override appears in the list', listHas === true);
+            await perm.clearOverride(FUID);
+            check('a cleared override is gone', (await perm.getOverride(FUID)) === null);
+            const sweep = await perm.deriveSupervisors();
+            check('the derivation sweep runs and returns its work lists', !!sweep && Array.isArray(sweep.changed) && Array.isArray(sweep.waWork));
+            const fd3 = await perm.saveGroupFlags(actor, [{ group: FG1, flag: 'cc_supervisor', value: false }]);
+            check('clearing a flag writes one change', fd3.length === 1, 'wrote ' + fd3.length);
+        }
+
         // ------------------------------------------------ route coverage
         // Every write route in server.js must declare its governing
         // capability here — either a capGuard cap (asserted against
@@ -128,6 +173,7 @@ const FG2 = 990002;
             'PUT /api/crm/permissions': 'settings.manage',
             'PUT /api/crm/permissions/groups': 'settings.manage',
             'POST /api/crm/permissions/seed': 'settings.manage',
+            'POST /api/crm/permissions/overrides/clear': 'settings.manage',
             'POST /api/crm/sources': 'settings.manage',
             'PUT /api/crm/sources/:id': 'settings.manage',
             'POST /api/crm/dispositions': 'settings.manage',
@@ -304,6 +350,8 @@ const FG2 = 990002;
         // fixture cleanup: matrix cells + audit rows of this run
         try {
             await crmdb.pool.execute('DELETE FROM perm_group_caps WHERE issabel_group_id IN (?, ?)', [FG1, FG2]);
+            await crmdb.pool.execute('DELETE FROM perm_group_flags WHERE issabel_group_id IN (?, ?)', [FG1, FG2]);
+            await crmdb.pool.execute('DELETE FROM perm_supervisor_overrides WHERE issabel_user_id = 990099');
             await crmdb.pool.execute("DELETE FROM perm_audit WHERE actor_name = 'perm-selftest'");
         } catch (e) { console.log('  (cleanup note: ' + e.message + ')'); }
         console.log('\n' + passed + ' passed, ' + failed + ' failed');
