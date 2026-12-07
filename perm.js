@@ -345,7 +345,7 @@ async function backfillPageSeed() {
     const ag = Number(st.agent_group) || 0;
     let written = 0;
     // Stage 1: the page/action layers for both seed groups.
-    if (!(await getMeta('page_seed_v1'))) {
+    if (!(await metaGet('page_seed_v1'))) {
         const matrix = await loadMatrix();
         const changes = [];
         const grant = (gid, cap) => {
@@ -358,14 +358,14 @@ async function backfillPageSeed() {
         }
         for (const k of AGENT_PAGE_DEFAULTS.concat(AGENT_ACTION_DEFAULTS)) grant(ag, k);
         if (changes.length) written += (await saveChanges({ id: 0, name: 'system (seed backfill)' }, changes)).length;
-        await setMeta('page_seed_v1', new Date().toISOString());
+        await metaSet('page_seed_v1', new Date().toISOString());
     }
     // Stage 2: agents play call recordings from the customer
     // timeline today, and recordings.play became an enforced action
     // in phase 2 — the seed agent group must hold it. This stage
     // grants that ONE cell and nothing else, so it can never
     // resurrect a grant the owner removed after stage 1.
-    if (!(await getMeta('page_seed_v2'))) {
+    if (!(await metaGet('page_seed_v2'))) {
         if (ag && ag !== 1) {
             const matrix = await loadMatrix();
             const cur = (matrix[ag] || {})['recordings.play'];
@@ -374,7 +374,7 @@ async function backfillPageSeed() {
                     [{ group: ag, capability: 'recordings.play', value: 'allow' }])).length;
             }
         }
-        await setMeta('page_seed_v2', new Date().toISOString());
+        await metaSet('page_seed_v2', new Date().toISOString());
     }
     // Stage 3: the same story for campaigns — the data layer
     // (campaigns.edit = own) lets an agent create and launch his own
@@ -382,7 +382,7 @@ async function backfillPageSeed() {
     // seed agent group; the owner can revoke them in the tab and the
     // revocation now actually bites. Only these two cells, only if
     // still empty.
-    if (!(await getMeta('page_seed_v3'))) {
+    if (!(await metaGet('page_seed_v3'))) {
         if (ag && ag !== 1) {
             const matrix = await loadMatrix();
             const changes = [];
@@ -392,7 +392,7 @@ async function backfillPageSeed() {
             }
             if (changes.length) written += (await saveChanges({ id: 0, name: 'system (seed backfill)' }, changes)).length;
         }
-        await setMeta('page_seed_v3', new Date().toISOString());
+        await metaSet('page_seed_v3', new Date().toISOString());
     }
     return written;
 }
