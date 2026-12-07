@@ -102,6 +102,171 @@ const FG2 = 990002;
         check('a group scope covers my own records', (await perm.ownerInScope('groups:' + FG2, 42, 42, null)) === true);
         check("a group scope hides a non-member's records", (await perm.ownerInScope('groups:' + FG2, 42, 7, null)) === false);
 
+        // ------------------------------------------------ action predicate
+        console.log('· action predicate');
+        check('an inactive resolution never blocks', perm.actionAllowed(null, 'customers.create') === true);
+        check('the bypass never blocks', perm.actionAllowed({ bypass: true, caps: {} }, 'customers.create') === true);
+        check('a granted action passes', perm.actionAllowed({ bypass: false, caps: { 'tickets.create': true } }, 'tickets.create') === true);
+        check('an ungranted action is denied', perm.actionAllowed({ bypass: false, caps: {} }, 'tickets.create') === false);
+
+        // ------------------------------------------------ route coverage
+        // Every write route in server.js must declare its governing
+        // capability here — either a capGuard cap (asserted against
+        // the actual registration line) or a written exemption. A new
+        // route that lands without a declaration fails this section.
+        console.log('· route coverage');
+        const fs = require('fs');
+        const path = require('path');
+        const serverSrc = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+        const serverLines = serverSrc.split('\n');
+        const CAPPED = {
+            'POST /api/crm/customers': 'customers.create',
+            'POST /api/crm/tickets': 'tickets.create',
+            'POST /api/crm/tickets/:id/merge': 'tickets.merge',
+            'POST /api/crm/campaigns': 'campaigns.create',
+            'POST /api/crm/campaigns/:id/launch': 'campaigns.launch',
+            'PUT /api/crm/permissions': 'settings.manage',
+            'PUT /api/crm/permissions/groups': 'settings.manage',
+            'POST /api/crm/permissions/seed': 'settings.manage',
+            'POST /api/crm/sources': 'settings.manage',
+            'PUT /api/crm/sources/:id': 'settings.manage',
+            'POST /api/crm/dispositions': 'settings.manage',
+            'PUT /api/crm/dispositions/:id': 'settings.manage',
+            'PUT /api/crm/sla-policies': 'settings.manage',
+            'PUT /api/crm/settings': 'settings.manage',
+            'PUT /api/crm/kpi-targets': 'settings.manage',
+            'POST /api/crm/customers/distribute-pool': 'settings.manage',
+            'POST /api/crm/sms-providers': 'settings.manage',
+            'PUT /api/crm/sms-providers/:id': 'settings.manage',
+            'POST /api/crm/sms-providers/:id/test': 'settings.manage',
+            'POST /api/crm/dnc': 'settings.manage',
+            'DELETE /api/crm/dnc/:phone': 'settings.manage',
+            'POST /api/crm/ticket-templates': 'settings.manage',
+            'POST /api/crm/rules': 'settings.manage',
+            'PUT /api/crm/rules/:id': 'settings.manage',
+            'DELETE /api/crm/rules/:id': 'settings.manage',
+            'POST /api/crm/field-defs': 'settings.manage',
+            'PUT /api/crm/field-defs/:id': 'settings.manage',
+            'DELETE /api/crm/field-defs/:id': 'settings.manage',
+            'POST /api/crm/products': 'settings.manage',
+            'PUT /api/crm/products/:id': 'settings.manage',
+            'POST /api/admin/custom-reports': 'pages.report_builder',
+            'PUT /api/admin/custom-reports/:id': 'pages.report_builder',
+            'DELETE /api/admin/custom-reports/:id': 'pages.report_builder',
+            'POST /api/admin/custom-reports/preview': 'pages.report_builder',
+            'POST /api/admin/agents': 'agents.provision',
+            'PUT /api/admin/agents/:id': 'agents.provision',
+            'DELETE /api/admin/agents/:id': 'agents.provision',
+            'POST /api/admin/agents/:id/full-delete': 'agents.provision',
+            'POST /api/admin/provisioning/agents': 'agents.provision',
+            'PUT /api/admin/provisioning/settings': 'agents.provision',
+            'GET /api/crm/interactions/:id/recording': 'recordings.play',
+            'GET /api/admin/reports/agent_logs': 'pages.reports',
+            'GET /api/admin/reports/pause_summary': 'pages.reports',
+            'GET /api/admin/reports/agent_summary': 'pages.reports',
+            'GET /api/admin/reports/agent_performance': 'pages.reports',
+            'GET /api/admin/reports/requeue_abuse': 'pages.reports',
+            'GET /api/admin/reports/queue_summary_sla': 'pages.reports',
+            'GET /api/admin/reports/hourly_traffic': 'pages.reports',
+            'GET /api/admin/reports/queue_calls_detail': 'pages.reports',
+            'GET /api/admin/reports/outbound_calls': 'pages.reports',
+            'GET /api/admin/reports/filters': 'pages.reports',
+            'GET /api/admin/custom-reports': 'pages.report_builder',
+            'GET /api/admin/custom-reports/:id/run': 'pages.report_builder',
+            'GET /api/admin/recordings': 'pages.recordings',
+            'GET /api/admin/live_state': 'pages.monitor',
+        };
+        const EXEMPT = {
+            'POST /api/login': 'the authentication endpoint itself',
+            'POST /simulate/state': 'simulator tooling, not a business action',
+            'POST /api/crm/simulate-screen-pop': 'simulator tooling, not a business action',
+            'POST /internal/crm/customer-link': 'machine-to-machine, ADMIN_TOKEN-guarded',
+            'POST /internal/crm/register-contact': 'machine-to-machine, ADMIN_TOKEN-guarded',
+            'POST /internal/crm/tickets': 'machine-to-machine, ADMIN_TOKEN-guarded',
+            'POST /internal/crm/whatsapp-reply': 'machine-to-machine, ADMIN_TOKEN-guarded',
+            'POST /internal/notifications/wa': 'machine-to-machine, ADMIN_TOKEN-guarded',
+            'POST /internal/notifications/for-issabel-user': 'machine-to-machine, ADMIN_TOKEN-guarded',
+            'POST /internal/notifications/mark-read': 'machine-to-machine, ADMIN_TOKEN-guarded',
+            'POST /internal/whatsapp/events': 'machine-to-machine, ADMIN_TOKEN-guarded',
+            'POST /api/crm/sms/dlr/:id': 'provider webhook, token-guarded',
+            'POST /api/crm/notifications/:id/read': "the caller's own notifications",
+            'POST /api/crm/notifications/read-all': "the caller's own notifications",
+            'POST /api/crm/interactions': 'deliberate exception: interactions and notes stay open on any customer (owner decision)',
+            'POST /api/crm/customers/:id/notes': 'the deliberate interactions/notes exception family',
+            'POST /api/crm/customers/:id/phones': 'customer sub-resource, record-level data caps in the handler',
+            'POST /api/crm/customers/:id/tags': 'customer sub-resource, record-level data caps in the handler',
+            'DELETE /api/crm/customers/:id/tags/:tagId': 'customer sub-resource, record-level data caps in the handler',
+            'POST /api/crm/tags': 'tag vocabulary rides the customer write path',
+            'POST /api/crm/customers/:id/claim': 'governed by the customers.claim data capability in the handler',
+            'PUT /api/crm/customers/:id': 'governed by the customers.edit data capability in the handler',
+            'POST /api/crm/companies': 'governed by the companies data capabilities in the handler',
+            'PUT /api/crm/companies/:id': 'governed by the companies data capabilities in the handler',
+            'POST /api/crm/segments': "the caller's own segments",
+            'DELETE /api/crm/segments/:id': "the caller's own segments",
+            'POST /api/crm/tasks': 'governed by the tasks data capabilities in the handler',
+            'PATCH /api/crm/tasks/:id': 'governed by the tasks data capabilities in the handler',
+            'DELETE /api/crm/tasks/:id': 'governed by the tasks data capabilities in the handler',
+            'POST /api/crm/deals': 'governed by the deals data capabilities in the handler',
+            'PATCH /api/crm/deals/:id': 'governed by the deals data capabilities in the handler',
+            'DELETE /api/crm/deals/:id': 'governed by the deals data capabilities in the handler',
+            'POST /api/crm/quotations': 'governed by the quotations data capabilities in the handler',
+            'PUT /api/crm/quotations/:id': 'governed by the quotations data capabilities in the handler',
+            'POST /api/crm/quotations/:id/status': 'governed by the quotations data capabilities in the handler',
+            'POST /api/crm/quotations/:id/send-whatsapp': 'governed by the quotations data capabilities in the handler',
+            'POST /api/crm/quotations/:id/revise': 'governed by the quotations data capabilities in the handler',
+            'POST /api/crm/quotations/:id/duplicate': 'governed by the quotations data capabilities in the handler',
+            'DELETE /api/crm/quotations/:id': 'governed by the quotations data capabilities in the handler',
+            'POST /api/crm/tickets/:id/claim': 'governed by the tickets.claim data capability in the handler',
+            'POST /api/crm/tickets/:id/comments': 'ticket workspace write, data capabilities in the handler',
+            'POST /api/crm/tickets/:id/transfer': 'governed by the tickets data capabilities in the handler',
+            'POST /api/crm/tickets/bulk': 'governed by the tickets.bulk data capability in the handler',
+            'PATCH /api/crm/tickets/:id': 'governed by the tickets.edit data capability in the handler',
+            'PUT /api/crm/campaigns/:id': 'governed by the campaigns.edit data capability in the handler',
+            'POST /api/crm/campaigns/:id/pause': 'governed by the campaigns.edit data capability in the handler',
+            'POST /api/crm/campaigns/:id/resume': 'governed by the campaigns.edit data capability in the handler',
+            'POST /api/crm/campaigns/:id/cancel': 'governed by the campaigns.edit data capability in the handler',
+            'POST /api/crm/campaigns/:id/test-send': 'governed by the campaigns.edit data capability in the handler',
+            'POST /api/crm/campaigns/import': 'governed by the campaigns.edit data capability in the handler',
+            'POST /api/crm/campaigns/audience-preview': 'read-only preview; campaigns data capabilities apply',
+            'POST /api/crm/click-to-dial': "the agent's own call action, session-gated",
+            'POST /api/crm/selftest/cleanup': 'self-test fixture cleanup',
+            'POST /api/admin/force_logout': 'supervisor operation behind the /api/admin guard',
+            'POST /api/admin/pause_all': 'supervisor operation behind the /api/admin guard',
+            'POST /api/admin/resume_all': 'supervisor operation behind the /api/admin guard',
+            'POST /api/admin/pause_reasons': 'supervisor-guarded config; pages.pauses governs the view',
+            'PUT /api/admin/pause_reasons/:id': 'supervisor-guarded config; pages.pauses governs the view',
+            'DELETE /api/admin/pause_reasons/:id': 'supervisor-guarded config; pages.pauses governs the view',
+            'POST /api/admin/recordings/rate': 'supervisor-guarded; pages.recordings governs the view',
+        };
+        const foundRoutes = new Map();
+        {
+            const re = /app\.(get|post|put|delete|patch)\('([^']+)'/g;
+            let mm;
+            while ((mm = re.exec(serverSrc))) foundRoutes.set(mm[1].toUpperCase() + ' ' + mm[2], mm[0]);
+        }
+        const undeclared = [];
+        for (const key of foundRoutes.keys()) {
+            const method = key.split(' ')[0];
+            if (method === 'GET') continue; // reads are governed by the data scopes + the gated list above
+            if (!CAPPED[key] && !EXEMPT[key]) undeclared.push(key);
+        }
+        check('every write route declares a capability or an exemption', undeclared.length === 0, undeclared.join(' · '));
+        const badCaps = Object.values(CAPPED).filter((c) => !perm.CATALOG.some((x) => x.key === c));
+        check('every declared capability exists in the catalog', badCaps.length === 0, badCaps.join(','));
+        const unguarded = [];
+        for (const [key, cap] of Object.entries(CAPPED)) {
+            const [method, routePath] = key.split(' ');
+            const line = serverLines.find((l) => l.includes("app." + method.toLowerCase() + "('" + routePath + "'"));
+            if (!line) { unguarded.push(key + ' (route missing)'); continue; }
+            if (!line.includes("capGuard(") || !line.includes(cap)) unguarded.push(key);
+        }
+        check('every declared route actually carries its capGuard', unguarded.length === 0, unguarded.join(' · '));
+        {
+            const line = serverLines.find((l) => l.includes("app.get('/api/admin/recordings/file'"));
+            check('the recordings file route splits play vs download',
+                !!line && line.includes('recordings.play') && line.includes('recordings.download'), line ? '' : 'route missing');
+        }
+
         // ------------------------------------------------ resolver state
         console.log('· resolver');
         const bf = await perm.backfillPageSeed();

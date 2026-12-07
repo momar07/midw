@@ -339,26 +339,71 @@ const AGENT_ACTION_DEFAULTS = ['customers.create', 'tickets.create'];
 // every write is audited. Later edits in the tab are never undone.
 async function backfillPageSeed() {
     await ensureSchema();
-    if (await getMeta('page_seed_v1')) return 0;
     const st = await seedState();
     if (!st.confirmed) return 0;
     const sup = Number(st.supervisor_group) || 0;
     const ag = Number(st.agent_group) || 0;
-    const matrix = await loadMatrix();
-    const changes = [];
-    const grant = (gid, cap) => {
-        if (!gid || gid === 1) return;
-        const cur = (matrix[gid] || {})[cap];
-        if (cur === undefined || cur === '') changes.push({ group: gid, capability: cap, value: 'allow' });
-    };
-    for (const c of CATALOG) {
-        if (c.layer === 'page' || c.layer === 'action') grant(sup, c.key);
-    }
-    for (const k of AGENT_PAGE_DEFAULTS.concat(AGENT_ACTION_DEFAULTS)) grant(ag, k);
     let written = 0;
-    if (changes.length) written = (await saveChanges({ id: 0, name: 'system (seed backfill)' }, changes)).length;
-    await setMeta('page_seed_v1', new Date().toISOString());
+    // Stage 1: the page/action layers for both seed groups.
+    if (!(await getMeta('page_seed_v1'))) {
+        const matrix = await loadMatrix();
+        const changes = [];
+        const grant = (gid, cap) => {
+            if (!gid || gid === 1) return;
+            const cur = (matrix[gid] || {})[cap];
+            if (cur === undefined || cur === '') changes.push({ group: gid, capability: cap, value: 'allow' });
+        };
+        for (const c of CATALOG) {
+            if (c.layer === 'page' || c.layer === 'action') grant(sup, c.key);
+        }
+        for (const k of AGENT_PAGE_DEFAULTS.concat(AGENT_ACTION_DEFAULTS)) grant(ag, k);
+        if (changes.length) written += (await saveChanges({ id: 0, name: 'system (seed backfill)' }, changes)).length;
+        await setMeta('page_seed_v1', new Date().toISOString());
+    }
+    // Stage 2: agents play call recordings from the customer
+    // timeline today, and recordings.play became an enforced action
+    // in phase 2 — the seed agent group must hold it. This stage
+    // grants that ONE cell and nothing else, so it can never
+    // resurrect a grant the owner removed after stage 1.
+    if (!(await getMeta('page_seed_v2'))) {
+        if (ag && ag !== 1) {
+            const matrix = await loadMatrix();
+            const cur = (matrix[ag] || {})['recordings.play'];
+            if (cur === undefined || cur === '') {
+                written += (await saveChanges({ id: 0, name: 'system (seed backfill)' },
+                    [{ group: ag, capability: 'recordings.play', value: 'allow' }])).length;
+            }
+        }
+        await setMeta('page_seed_v2', new Date().toISOString());
+    }
+    // Stage 3: the same story for campaigns — the data layer
+    // (campaigns.edit = own) lets an agent create and launch his own
+    // campaigns today, so the new action caps start granted for the
+    // seed agent group; the owner can revoke them in the tab and the
+    // revocation now actually bites. Only these two cells, only if
+    // still empty.
+    if (!(await getMeta('page_seed_v3'))) {
+        if (ag && ag !== 1) {
+            const matrix = await loadMatrix();
+            const changes = [];
+            for (const cap of ['campaigns.create', 'campaigns.launch']) {
+                const cur = (matrix[ag] || {})[cap];
+                if (cur === undefined || cur === '') changes.push({ group: ag, capability: cap, value: 'allow' });
+            }
+            if (changes.length) written += (await saveChanges({ id: 0, name: 'system (seed backfill)' }, changes)).length;
+        }
+        await setMeta('page_seed_v3', new Date().toISOString());
+    }
     return written;
+}
+
+// The phase-2 enforcement predicate, kept pure for the self-test:
+// an inactive resolution (null) never blocks, the bypass group
+// never blocks, otherwise the resolved union decides.
+function actionAllowed(eff, capKey) {
+    if (!eff) return true;
+    if (eff.bypass) return true;
+    return !!(eff.caps && eff.caps[capKey]);
 }
 
 async function seedState() {
@@ -594,6 +639,7 @@ module.exports = {
     backfillPageSeed,
     isSeeded,
     resolveEffective,
+    actionAllowed,
     invalidateResolve,
     ownerAgentIds,
     ownerInScope,

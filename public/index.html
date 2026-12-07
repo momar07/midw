@@ -2990,6 +2990,14 @@ async function fetchAllRowsForExport() {
 }
 async function exportReport(kind) {
   try {
+    // Reports export is built in the browser from fetched rows, so
+    // the reports.export capability is honoured here; the data
+    // behind it stays governed by the page cap + data scopes.
+    const v2x = window.crmPermsV2;
+    if (v2x && v2x.active && !v2x.bypass && v2x.caps && v2x.caps['reports.export'] === false) {
+      alert('Export is not granted to your groups');
+      return;
+    }
     const raw = await fetchAllRowsForExport();
     const mapped = mapReportRows(raw);
     const head = mapped.head; const rows = mapped.plain;

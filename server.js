@@ -965,6 +965,63 @@ async function permActor(req) {
     return { id: uid || 0, name: a.issabel_user || a.agent_name || a.username || '' };
 }
 
+// Permissions Module, phase 2 — page/action capability enforcement.
+// The semantics mirror the data layer exactly: the 'admin' role and
+// the machine token are never capped; an agent whose resolver is
+// inactive for him (module unseeded, no group linkage) keeps the
+// legacy behaviour; a group-1 member bypasses; otherwise the union
+// of his groups decides. Any error degrades to ALLOW — a broken
+// permission check must never lock anyone out (the tab's preview is
+// where a wrong grant is spotted, not a 403 storm).
+async function reqCapAllowed(req, cap) {
+    try {
+        if (req.crmAuth) {
+            if (req.crmAuth.role !== 'agent') return true;
+            const eff = await reqPerms(req);
+            if (!eff) return true;
+            return perm.actionAllowed(eff, cap);
+        }
+        if (req.issabelSupervisor && req.issabelSupervisor.issabel_user) {
+            // /api/admin surface: the caller is the platform admin or
+            // a supervisor agent, identified by Issabel username
+            const name = String(req.issabelSupervisor.issabel_user);
+            if (name === 'admin') return true;
+            let uid = issabelIdByName.get(name);
+            if (uid === undefined) {
+                const u = await acl.findUserByName(name).catch(() => null);
+                uid = u ? Number(u.id) : null;
+                issabelIdByName.set(name, uid);
+            }
+            if (!uid) return true;
+            const eff = await perm.resolveEffective(uid);
+            if (!eff) return true;
+            if (!eff.bypass && eff.groups.length === 0) return true;
+            return perm.actionAllowed(eff, cap);
+        }
+        return true; // ADMIN_TOKEN machine calls carry no human identity
+    } catch (e) { return true; }
+}
+
+// Route middleware: capGuard('customers.create'),
+// capGuard(['pages.recordings', 'recordings.play']), or
+// capGuard((req) => req.query.download === '1' ? 'recordings.download' : 'recordings.play').
+function capGuard(capOrFn) {
+    return async (req, res, next) => {
+        try {
+            const caps = typeof capOrFn === 'function' ? [].concat(capOrFn(req) || []) : [].concat(capOrFn);
+            for (const cap of caps) {
+                if (!(await reqCapAllowed(req, cap))) {
+                    return res.status(403).json({
+                        error: 'your Issabel groups do not grant this capability (' + cap + ')',
+                        capability: cap,
+                    });
+                }
+            }
+            return next();
+        } catch (e) { return next(); }
+    };
+}
+
 // List/read scoping (the quotations rule, generalized): reads are
 // clamped server-side to the caller's visible set — a client-side
 // owner filter is never trusted. Returns null for no clamp ('any'),
@@ -1148,7 +1205,7 @@ app.get('/api/crm/permissions', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.put('/api/crm/permissions', async (req, res) => {
+app.put('/api/crm/permissions', capGuard('settings.manage'), async (req, res) => {
     if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
     try {
         const matrix = (req.body || {}).matrix || {};
@@ -1206,7 +1263,7 @@ app.get('/api/crm/permissions/groups', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.put('/api/crm/permissions/groups', async (req, res) => {
+app.put('/api/crm/permissions/groups', capGuard('settings.manage'), async (req, res) => {
     if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
     try {
         const changes = ((req.body || {}).changes || []);
@@ -1217,7 +1274,7 @@ app.put('/api/crm/permissions/groups', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.post('/api/crm/permissions/seed', async (req, res) => {
+app.post('/api/crm/permissions/seed', capGuard('settings.manage'), async (req, res) => {
     if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
     try {
         const b = req.body || {};
@@ -1255,7 +1312,7 @@ app.get('/api/crm/sources', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.post('/api/crm/sources', async (req, res) => {
+app.post('/api/crm/sources', capGuard('settings.manage'), async (req, res) => {
     if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
     try {
         const name = String((req.body || {}).name || '').trim().slice(0, 80);
@@ -1270,7 +1327,7 @@ app.post('/api/crm/sources', async (req, res) => {
     }
 });
 
-app.put('/api/crm/sources/:id', async (req, res) => {
+app.put('/api/crm/sources/:id', capGuard('settings.manage'), async (req, res) => {
     if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
     try {
         const id = parseInt(req.params.id, 10);
@@ -1344,7 +1401,7 @@ async function crmDispRuleSync(disp) {
     crmRulesCache = null;
 }
 
-app.post('/api/crm/dispositions', async (req, res) => {
+app.post('/api/crm/dispositions', capGuard('settings.manage'), async (req, res) => {
     try {
         if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
         const b = req.body || {};
@@ -1373,7 +1430,7 @@ app.post('/api/crm/dispositions', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.put('/api/crm/dispositions/:id', async (req, res) => {
+app.put('/api/crm/dispositions/:id', capGuard('settings.manage'), async (req, res) => {
     try {
         if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
         const id = parseInt(req.params.id, 10);
@@ -1569,7 +1626,7 @@ function parseCustomFields(val) {
     try { return JSON.parse(val); } catch (e) { return null; }
 }
 
-app.post('/api/crm/customers', async (req, res) => {
+app.post('/api/crm/customers', capGuard('customers.create'), async (req, res) => {
     try {
         const b = req.body || {};
         const fullName = String(b.full_name || '').trim();
@@ -2037,7 +2094,7 @@ app.get('/api/crm/whatsapp-link', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.get('/api/crm/interactions/:id/recording', async (req, res) => {
+app.get('/api/crm/interactions/:id/recording', capGuard('recordings.play'), async (req, res) => {
     try {
         const id = parseInt(req.params.id, 10);
         const [rows] = await crmdb.pool.execute('SELECT * FROM crm_interactions WHERE id = ? LIMIT 1', [id]);
@@ -2556,7 +2613,7 @@ app.get('/api/crm/sla-policies', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.put('/api/crm/sla-policies', async (req, res) => {
+app.put('/api/crm/sla-policies', capGuard('settings.manage'), async (req, res) => {
     try {
         if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
         const list = (req.body && Array.isArray(req.body.policies)) ? req.body.policies : [];
@@ -2588,7 +2645,7 @@ app.get('/api/crm/settings', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.put('/api/crm/settings', async (req, res) => {
+app.put('/api/crm/settings', capGuard('settings.manage'), async (req, res) => {
     try {
         if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
         const b = req.body || {};
@@ -2729,7 +2786,7 @@ app.get('/api/crm/products', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.post('/api/crm/products', async (req, res) => {
+app.post('/api/crm/products', capGuard('settings.manage'), async (req, res) => {
     try {
         if (!(await crmCan(req, 'quotations.catalog', null))) return res.status(403).json({ error: 'the catalog is supervisor-only' });
         const b = req.body || {};
@@ -2742,7 +2799,7 @@ app.post('/api/crm/products', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.put('/api/crm/products/:id', async (req, res) => {
+app.put('/api/crm/products/:id', capGuard('settings.manage'), async (req, res) => {
     try {
         if (!(await crmCan(req, 'quotations.catalog', null))) return res.status(403).json({ error: 'the catalog is supervisor-only' });
         const b = req.body || {};
@@ -3669,7 +3726,7 @@ function crmRulePayload(b) {
     return { name, trigger, conditions, actions };
 }
 
-app.post('/api/crm/rules', async (req, res) => {
+app.post('/api/crm/rules', capGuard('settings.manage'), async (req, res) => {
     try {
         if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
         const p = crmRulePayload(req.body || {});
@@ -3684,7 +3741,7 @@ app.post('/api/crm/rules', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.put('/api/crm/rules/:id', async (req, res) => {
+app.put('/api/crm/rules/:id', capGuard('settings.manage'), async (req, res) => {
     try {
         if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
         const id = parseInt(req.params.id, 10);
@@ -3764,7 +3821,7 @@ app.post('/api/crm/selftest/cleanup', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.delete('/api/crm/rules/:id', async (req, res) => {
+app.delete('/api/crm/rules/:id', capGuard('settings.manage'), async (req, res) => {
     try {
         if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
         const id = parseInt(req.params.id, 10);
@@ -3916,7 +3973,7 @@ app.get('/api/crm/scorecard', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.put('/api/crm/kpi-targets', async (req, res) => {
+app.put('/api/crm/kpi-targets', capGuard('settings.manage'), async (req, res) => {
     try {
         if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
         const b = req.body || {};
@@ -3935,7 +3992,7 @@ app.put('/api/crm/kpi-targets', async (req, res) => {
 });
 
 // Run the configured strategy over every unowned customer (the pool).
-app.post('/api/crm/customers/distribute-pool', async (req, res) => {
+app.post('/api/crm/customers/distribute-pool', capGuard('settings.manage'), async (req, res) => {
     try {
         if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
         const settings = await crmdb.getSettings();
@@ -4308,7 +4365,7 @@ app.get('/api/crm/sms-providers', async (req, res) => {
         res.json({ ok: true, providers: rows.map(campSmsPublic) });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
-app.post('/api/crm/sms-providers', async (req, res) => {
+app.post('/api/crm/sms-providers', capGuard('settings.manage'), async (req, res) => {
     if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
     try {
         const b = req.body || {};
@@ -4323,7 +4380,7 @@ app.post('/api/crm/sms-providers', async (req, res) => {
         res.status(201).json({ ok: true, provider: campSmsPublic(rows[0]) });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
-app.put('/api/crm/sms-providers/:id', async (req, res) => {
+app.put('/api/crm/sms-providers/:id', capGuard('settings.manage'), async (req, res) => {
     if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
     try {
         const id = parseInt(req.params.id, 10);
@@ -4340,7 +4397,7 @@ app.put('/api/crm/sms-providers/:id', async (req, res) => {
         res.json({ ok: true, provider: campSmsPublic(rows[0]) });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
-app.post('/api/crm/sms-providers/:id/test', async (req, res) => {
+app.post('/api/crm/sms-providers/:id/test', capGuard('settings.manage'), async (req, res) => {
     if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
     try {
         const id = parseInt(req.params.id, 10);
@@ -4379,7 +4436,7 @@ app.get('/api/crm/dnc', async (req, res) => {
         res.json({ ok: true, dnc: rows });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
-app.post('/api/crm/dnc', async (req, res) => {
+app.post('/api/crm/dnc', capGuard('settings.manage'), async (req, res) => {
     if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
     try {
         const phone = crmdb.normalizePhone((req.body || {}).phone || '');
@@ -4389,7 +4446,7 @@ app.post('/api/crm/dnc', async (req, res) => {
         res.json({ ok: true, phone });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
-app.delete('/api/crm/dnc/:phone', async (req, res) => {
+app.delete('/api/crm/dnc/:phone', capGuard('settings.manage'), async (req, res) => {
     if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
     try {
         await crmdb.pool.execute('DELETE FROM crm_dnc WHERE phone = ?', [crmdb.normalizePhone(req.params.phone)]);
@@ -4504,7 +4561,7 @@ function campParseCsv(text) {
     return clean.slice(1).map(r => { const o = {}; headers.forEach((h, i) => { o[h || ('col' + i)] = r[i] === undefined ? '' : String(r[i]).trim(); }); return o; });
 }
 
-app.post('/api/crm/campaigns', async (req, res) => {
+app.post('/api/crm/campaigns', capGuard('campaigns.create'), async (req, res) => {
     try {
         const auth = req.crmAuth || {};
         const creatorId = auth.agent_id ? Number(auth.agent_id) : null;
@@ -4695,7 +4752,7 @@ async function campTransition(req, res, action) {
         res.json({ ok: true, campaign: campPublic(fresh, await campStats(c.id)) });
     } catch (e) { res.status(500).json({ error: e.message }); }
 }
-app.post('/api/crm/campaigns/:id/launch', (req, res) => campTransition(req, res, 'launch'));
+app.post('/api/crm/campaigns/:id/launch', capGuard('campaigns.launch'), (req, res) => campTransition(req, res, 'launch'));
 app.post('/api/crm/campaigns/:id/pause', (req, res) => campTransition(req, res, 'pause'));
 app.post('/api/crm/campaigns/:id/resume', (req, res) => campTransition(req, res, 'resume'));
 app.post('/api/crm/campaigns/:id/cancel', (req, res) => campTransition(req, res, 'cancel'));
@@ -4869,7 +4926,7 @@ app.get('/api/crm/ticket-templates', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.post('/api/crm/ticket-templates', async (req, res) => {
+app.post('/api/crm/ticket-templates', capGuard('settings.manage'), async (req, res) => {
     try {
         const b = req.body || {};
         const name = String(b.name || '').trim();
@@ -4976,7 +5033,7 @@ app.post('/api/crm/tickets/:id/comments', async (req, res) => {
 // Ticketing T3 leftover: merge a duplicate ticket into a surviving one
 // (supervisors only, same customer). Thread + tasks move; the source is
 // closed with the merge audited on both tickets and the timeline.
-app.post('/api/crm/tickets/:id/merge', async (req, res) => {
+app.post('/api/crm/tickets/:id/merge', capGuard('tickets.merge'), async (req, res) => {
     try {
         if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
         const srcId = parseInt(req.params.id, 10);
@@ -5041,7 +5098,7 @@ app.get('/api/crm/tickets/:id', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.post('/api/crm/tickets', async (req, res) => {
+app.post('/api/crm/tickets', capGuard('tickets.create'), async (req, res) => {
     try {
         const b = req.body || {};
         const customerId = parseInt(b.customer_id, 10);
@@ -5522,7 +5579,7 @@ app.get('/api/crm/field-defs', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.post('/api/crm/field-defs', async (req, res) => {
+app.post('/api/crm/field-defs', capGuard('settings.manage'), async (req, res) => {
     try {
         if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
         const b = req.body || {};
@@ -5542,7 +5599,7 @@ app.post('/api/crm/field-defs', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.put('/api/crm/field-defs/:id', async (req, res) => {
+app.put('/api/crm/field-defs/:id', capGuard('settings.manage'), async (req, res) => {
     try {
         if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
         const id = parseInt(req.params.id, 10);
@@ -5561,7 +5618,7 @@ app.put('/api/crm/field-defs/:id', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.delete('/api/crm/field-defs/:id', async (req, res) => {
+app.delete('/api/crm/field-defs/:id', capGuard('settings.manage'), async (req, res) => {
     try {
         if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
         const id = parseInt(req.params.id, 10);
@@ -5937,7 +5994,7 @@ app.get('/api/admin/agents/:id/wa', async (req, res) => {
     }
 });
 
-app.post('/api/admin/agents', async (req, res) => {
+app.post('/api/admin/agents', capGuard('agents.provision'), async (req, res) => {
     const body = req.body || {};
     const username = String(body.username || '').trim();
     const password = String(body.password || '');
@@ -5983,7 +6040,7 @@ app.post('/api/admin/agents', async (req, res) => {
     }
 });
 
-app.put('/api/admin/agents/:id', async (req, res) => {
+app.put('/api/admin/agents/:id', capGuard('agents.provision'), async (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (!Number.isFinite(id)) {
         return res.status(400).json({ error: 'the id of the agent is not valid' });
@@ -6044,7 +6101,7 @@ app.put('/api/admin/agents/:id', async (req, res) => {
     }
 });
 
-app.delete('/api/admin/agents/:id', async (req, res) => {
+app.delete('/api/admin/agents/:id', capGuard('agents.provision'), async (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (!Number.isFinite(id)) {
         return res.status(400).json({ error: 'the id of the agent is not valid' });
@@ -6304,7 +6361,7 @@ app.get('/api/admin/provisioning/defaults', async (req, res) => {
     }
 });
 
-app.put('/api/admin/provisioning/settings', async (req, res) => {
+app.put('/api/admin/provisioning/settings', capGuard('agents.provision'), async (req, res) => {
     const b = req.body || {};
     const from = parseInt(b.ext_range_from, 10);
     const to = parseInt(b.ext_range_to, 10);
@@ -6342,7 +6399,7 @@ app.get('/api/admin/provisioning/log', async (req, res) => {
     }
 });
 
-app.post('/api/admin/provisioning/agents', async (req, res) => {
+app.post('/api/admin/provisioning/agents', capGuard('agents.provision'), async (req, res) => {
     const body = req.body || {};
     try {
         const out = await provisionCreate(body);
@@ -6369,7 +6426,7 @@ app.post('/api/admin/provisioning/agents', async (req, res) => {
 // PLUS the Issabel user and the extension are removed. Every leg is
 // attempted and reported — a partial removal stays visible in the
 // log and the agent keeps its hub-created flag, so it can be retried.
-app.post('/api/admin/agents/:id/full-delete', async (req, res) => {
+app.post('/api/admin/agents/:id/full-delete', capGuard('agents.provision'), async (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (!Number.isFinite(id)) {
         return res.status(400).json({ error: 'the id of the agent is not valid' });
@@ -6570,7 +6627,7 @@ app.delete('/api/admin/pause_reasons/:id', async (req, res) => {
 
 // The lines of the log of the agents. The pagination is for the browser, the
 // time of a pause is found in the database, so a page break does not hide it.
-app.get('/api/admin/reports/agent_logs', async (req, res) => {
+app.get('/api/admin/reports/agent_logs', capGuard('pages.reports'), async (req, res) => {
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
     const perPage = Math.min(200, Math.max(10, parseInt(req.query.per_page, 10) || 50));
     const event = ['login', 'pause'].indexOf(req.query.event) !== -1
@@ -6597,7 +6654,7 @@ app.get('/api/admin/reports/agent_logs', async (req, res) => {
 });
 
 // The breaks per reason.
-app.get('/api/admin/reports/pause_summary', async (req, res) => {
+app.get('/api/admin/reports/pause_summary', capGuard('pages.reports'), async (req, res) => {
     try {
         res.json({ rows: await db.pauseSummary({ from: req.query.from, to: req.query.to }) });
     } catch (e) {
@@ -6607,7 +6664,7 @@ app.get('/api/admin/reports/pause_summary', async (req, res) => {
 });
 
 // The numbers of the summary cards of the agent log.
-app.get('/api/admin/reports/agent_summary', async (req, res) => {
+app.get('/api/admin/reports/agent_summary', capGuard('pages.reports'), async (req, res) => {
     try {
         res.json(await db.agentSummary({
             from: req.query.from,
@@ -6622,7 +6679,7 @@ app.get('/api/admin/reports/agent_summary', async (req, res) => {
 
 
 // ---- New categorized reports ----
-app.get('/api/admin/reports/agent_performance', async (req, res) => {
+app.get('/api/admin/reports/agent_performance', capGuard('pages.reports'), async (req, res) => {
     try {
         const rows = await db.reportAgentPerformance({
             from: req.query.from, to: req.query.to,
@@ -6666,7 +6723,7 @@ app.get('/api/admin/reports/agent_performance', async (req, res) => {
     }
 });
 
-app.get('/api/admin/reports/requeue_abuse', async (req, res) => {
+app.get('/api/admin/reports/requeue_abuse', capGuard('pages.reports'), async (req, res) => {
     try {
         const page = Math.max(1, parseInt(req.query.page,10)||1);
         const perPage = Math.min(10000, Math.max(1, parseInt(req.query.per_page,10)||50));
@@ -6739,7 +6796,7 @@ function recordingPathFor(calldate, file) {
     return null;
 }
 
-app.get('/api/admin/recordings', async (req, res) => {
+app.get('/api/admin/recordings', capGuard('pages.recordings'), async (req, res) => {
     try {
         const q = req.query || {};
         const out = await db.listRecordings({
@@ -6778,7 +6835,7 @@ app.post('/api/admin/recordings/rate', async (req, res) => {
     }
 });
 
-app.get('/api/admin/recordings/file', async (req, res) => {
+app.get('/api/admin/recordings/file', capGuard((req) => ['pages.recordings', String((req.query || {}).download || '') === '1' ? 'recordings.download' : 'recordings.play']), async (req, res) => {
     try {
         const file = String((req.query || {}).file || '');
         if (!file) return res.status(400).json({ error: 'file is required' });
@@ -6819,21 +6876,21 @@ app.get('/api/admin/recordings/file', async (req, res) => {
     }
 });
 
-app.get('/api/admin/reports/queue_summary_sla', async (req, res) => {
+app.get('/api/admin/reports/queue_summary_sla', capGuard('pages.reports'), async (req, res) => {
     try {
         const rows = db.reportQueueSummarySla({ from:req.query.from, to:req.query.to, queue:req.query.queue||'' }).rows || [];
         res.json({ rows });
     } catch (e) { console.error('queue summary report failed: '+e.message); res.status(500).json({error:e.message}); }
 });
 
-app.get('/api/admin/reports/hourly_traffic', async (req, res) => {
+app.get('/api/admin/reports/hourly_traffic', capGuard('pages.reports'), async (req, res) => {
     try {
         const rows = db.reportHourlyTraffic({ from:req.query.from, to:req.query.to, queue:req.query.queue||'' }).rows || [];
         res.json({ rows });
     } catch (e) { console.error('hourly traffic report failed: '+e.message); res.status(500).json({error:e.message}); }
 });
 
-app.get('/api/admin/reports/queue_calls_detail', async (req, res) => {
+app.get('/api/admin/reports/queue_calls_detail', capGuard('pages.reports'), async (req, res) => {
     try {
         const page = Math.max(1, parseInt(req.query.page,10)||1);
         const perPage = Math.min(10000, Math.max(1, parseInt(req.query.per_page,10)||50));
@@ -6850,7 +6907,7 @@ app.get('/api/admin/reports/queue_calls_detail', async (req, res) => {
     } catch (e) { console.error('queue calls detail report failed: '+e.message); res.status(500).json({error:e.message}); }
 });
 
-app.get('/api/admin/reports/outbound_calls', async (req, res) => {
+app.get('/api/admin/reports/outbound_calls', capGuard('pages.reports'), async (req, res) => {
     try {
         const page = Math.max(1, parseInt(req.query.page,10)||1);
         const perPage = Math.min(10000, Math.max(1, parseInt(req.query.per_page,10)||50));
@@ -6868,7 +6925,7 @@ app.get('/api/admin/reports/outbound_calls', async (req, res) => {
     } catch (e) { console.error('outbound calls report failed: '+e.message); res.status(500).json({error:e.message}); }
 });
 
-app.get('/api/admin/reports/filters', async (req, res) => {
+app.get('/api/admin/reports/filters', capGuard('pages.reports'), async (req, res) => {
     try {
         const agents = await db.allAgents();
         let queues = [];
@@ -6970,7 +7027,7 @@ async function runCustomReportQuery(rawSql, params, limitCap) {
     return { columns, rows };
 }
 
-app.get('/api/admin/custom-reports', async (req, res) => {
+app.get('/api/admin/custom-reports', capGuard('pages.report_builder'), async (req, res) => {
     try {
         const activeOnly = String(req.query.active || '') === '1';
         const rows = await db.listCustomReports(activeOnly);
@@ -6981,7 +7038,7 @@ app.get('/api/admin/custom-reports', async (req, res) => {
     }
 });
 
-app.post('/api/admin/custom-reports', async (req, res) => {
+app.post('/api/admin/custom-reports', capGuard('pages.report_builder'), async (req, res) => {
     try {
         const body = req.body || {};
         const title = String(body.title || '').trim();
@@ -7000,7 +7057,7 @@ app.post('/api/admin/custom-reports', async (req, res) => {
     }
 });
 
-app.put('/api/admin/custom-reports/:id', async (req, res) => {
+app.put('/api/admin/custom-reports/:id', capGuard('pages.report_builder'), async (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
     try {
@@ -7029,7 +7086,7 @@ app.put('/api/admin/custom-reports/:id', async (req, res) => {
     }
 });
 
-app.delete('/api/admin/custom-reports/:id', async (req, res) => {
+app.delete('/api/admin/custom-reports/:id', capGuard('pages.report_builder'), async (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
     try {
@@ -7041,7 +7098,7 @@ app.delete('/api/admin/custom-reports/:id', async (req, res) => {
     }
 });
 
-app.post('/api/admin/custom-reports/preview', async (req, res) => {
+app.post('/api/admin/custom-reports/preview', capGuard('pages.report_builder'), async (req, res) => {
     try {
         const body = req.body || {};
         const sql = String(body.sql_query || '');
@@ -7054,7 +7111,7 @@ app.post('/api/admin/custom-reports/preview', async (req, res) => {
     }
 });
 
-app.get('/api/admin/custom-reports/:id/run', async (req, res) => {
+app.get('/api/admin/custom-reports/:id/run', capGuard('pages.report_builder'), async (req, res) => {
     const id = parseInt(req.params.id, 10);
     if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
     try {
@@ -7085,7 +7142,7 @@ app.get('/api/requeue-logs', async (req, res) => {
     }
 });
 
-app.get('/api/admin/live_state', async (req, res) => {
+app.get('/api/admin/live_state', capGuard('pages.monitor'), async (req, res) => {
     let known = [];
     try {
         known = await db.knownAgents();
