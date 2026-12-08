@@ -5517,12 +5517,18 @@ app.post('/api/crm/tasks', async (req, res) => {
         if (!title) return res.status(400).json({ error: 'title is required' });
         const customerId = parseInt(b.customer_id, 10);
         const ticketId = parseInt(b.ticket_id, 10);
-        const assigned = (b.assigned_agent_id === null || b.assigned_agent_id === '' || b.assigned_agent_id === undefined)
-            ? ((req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null)
+        const createdBy = (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null;
+        let assigned = (b.assigned_agent_id === null || b.assigned_agent_id === '' || b.assigned_agent_id === undefined)
+            ? createdBy
             : (parseInt(b.assigned_agent_id, 10) || null);
+        // A task created INSIDE a ticket belongs to its creator, never
+        // silently to the ticket's owner: anything an agent does on a
+        // colleague's ticket is recorded under the doer's name
+        // (owner's rule, 2026-12-08). Deliberate assignment to someone
+        // else stays available from the Tasks page (no ticket attached).
+        if (Number.isFinite(ticketId) && createdBy) assigned = createdBy;
         const priority = ['Low', 'Medium', 'High'].indexOf(String(b.priority || 'Medium')) !== -1 ? String(b.priority || 'Medium') : 'Medium';
         const dueAt = b.due_at ? String(b.due_at).replace('T', ' ').slice(0, 19) : null;
-        const createdBy = (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null;
         const [r] = await crmdb.pool.execute(
             'INSERT INTO crm_tasks (customer_id, ticket_id, title, notes, due_at, priority, assigned_agent_id, created_by_agent_id) VALUES (?,?,?,?,?,?,?,?)',
             [Number.isFinite(customerId) ? customerId : null, Number.isFinite(ticketId) ? ticketId : null,
