@@ -741,6 +741,11 @@ const SETTINGS_DEFAULTS = {
     // 2026-12-08): some companies do not want it at all. Off = the
     // phonebar shows no popup and no badge; the web wrap-up remains.
     wrapup_popup_enabled: 1,
+    // Per-company WhatsApp switch for the phonebar (his ask, 2026-12-08):
+    // companies that do not run WhatsApp get no WhatsApp button in the
+    // phonebar, no relayed updates, and no bridge traffic. The flag
+    // rides the /api/login response into the agent state.
+    phonebar_whatsapp_enabled: 1,
     // Quotations: tax, validity and follow-up defaults plus the
     // company block printed on the document — all Settings options.
     quo_tax_enabled: 0,

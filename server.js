@@ -753,7 +753,9 @@ app.post('/api/login', async (req, res) => {
     await db.logEvent(agent.id, 'login');
     console.log('login ok for ' + agent.username + ' (extension ' + agent.sip_extension + ')');
 
+    const loginSettings = await crmdb.getSettings().catch(() => null);
     res.json({
+        whatsapp_enabled: loginSettings && !Number(loginSettings.phonebar_whatsapp_enabled) ? 0 : 1,
         sip_extension: agent.sip_extension,
         sip_password: secret,
         sip_server_ip: config.sip.serverIp,
@@ -2939,6 +2941,9 @@ app.put('/api/crm/settings', capGuard('settings.manage'), async (req, res) => {
         }
         if (b.wrapup_popup_enabled !== undefined) {
             await crmdb.setSetting('wrapup_popup_enabled', b.wrapup_popup_enabled ? 1 : 0);
+        }
+        if (b.phonebar_whatsapp_enabled !== undefined) {
+            await crmdb.setSetting('phonebar_whatsapp_enabled', b.phonebar_whatsapp_enabled ? 1 : 0);
         }
         if (b.quo_tax_enabled !== undefined) {
             await crmdb.setSetting('quo_tax_enabled', b.quo_tax_enabled ? 1 : 0);
@@ -8064,6 +8069,11 @@ app.post('/internal/whatsapp/events', async (req, res) => {
     if (!identity) {
         return res.status(400).json({ error: 'issabel_user_id is required' });
     }
+    // Company WhatsApp switch off: no push, no bell, no traffic.
+    const pushSettings = await crmdb.getSettings().catch(() => null);
+    if (pushSettings && !Number(pushSettings.phonebar_whatsapp_enabled)) {
+        return res.json({ ok: true, delivered: false, disabled: true });
+    }
 
     // Resolve the identity to the live queue session of the agent. The
     // sessions carry the login username (see findAgentByIssabelIdentity in
@@ -8298,6 +8308,30 @@ wss.on('connection', (ws, req, payload) => {
         if (msg.event === 'pong') {
             session.missed = 0;
             return;
+        }
+        if (typeof msg.event === 'string' && msg.event.indexOf('whatsapp_') === 0) {
+            // Company WhatsApp switch (Settings): when off, every
+            // phonebar WhatsApp action is refused with its own result
+            // event and nothing is relayed to the WhatsApp service.
+            const waGate = await crmdb.getSettings().catch(() => null);
+            if (waGate && !Number(waGate.phonebar_whatsapp_enabled)) {
+                const resultEvents = {
+                    whatsapp_reply: 'whatsapp_reply_result',
+                    whatsapp_thread: 'whatsapp_thread_result',
+                    whatsapp_status: 'whatsapp_status_result',
+                    whatsapp_media: 'whatsapp_media_result',
+                    whatsapp_note: 'whatsapp_note_result',
+                    whatsapp_add_contact: 'whatsapp_contact_result',
+                    whatsapp_transfer_options: 'whatsapp_transfer_options_result',
+                    whatsapp_transfer: 'whatsapp_transfer_result',
+                    whatsapp_unassign: 'whatsapp_unassign_result',
+                };
+                const resultEvent = resultEvents[msg.event];
+                if (resultEvent) {
+                    try { ws.send(JSON.stringify({ event: resultEvent, ticket_id: Number(msg.ticket_id) || 0, ok: false, error: 'WhatsApp is disabled for this company' })); } catch (e) { /* socket gone */ }
+                }
+                return;
+            }
         }
         if (msg.event === 'whatsapp_reply') {
             // phonebar Phase 2 quick reply; the agent identity comes
