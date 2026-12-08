@@ -1539,14 +1539,22 @@ app.post('/api/crm/phonebar/wrapup', async (req, res) => {
             for (const r of g) {
                 if (!cand || Number(r.billsec || 0) > Number(cand.billsec || 0)) cand = r;
             }
-            const endMs = new Date(String(cand.calldate).replace(' ', 'T')).getTime() + Number(cand.billsec || 0) * 1000;
-            const delta = Math.abs(endMs - endedAt.getTime());
+            // db.pool has NO dateStrings (unlike crmdb.pool): calldate
+            // arrives as a Date object, and String(Date) does not parse
+            // back — the first live version scored every candidate NaN
+            // and matched nothing. Handle both shapes.
+            const callMs = cand.calldate instanceof Date
+                ? cand.calldate.getTime()
+                : new Date(String(cand.calldate).replace(' ', 'T')).getTime();
+            const endMs = callMs + Number(cand.billsec || 0) * 1000;
+            const delta = Number.isFinite(endMs) ? Math.abs(endMs - endedAt.getTime()) : 0;
             if (delta < bestEndDelta) { bestEndDelta = delta; best = cand; bestGroup = g; }
         }
         if (!best) {
             // The CDR row is not written yet (or the call never hit the
             // CDR): the phonebar keeps the item on its pending badge and
             // the agent can save it again in a moment.
+            console.log('[crm] phonebar wrap-up: no CDR match for ext ' + agentExt + ' number ' + number + ' ended ' + endedAt.toISOString() + ' (' + legs.length + ' legs in window)');
             return res.status(404).json({ error: 'call record not found yet', retry: true });
         }
         const uid = String(best.uniqueid || '');
