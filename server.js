@@ -2533,6 +2533,36 @@ app.post('/api/crm/notifications/:id/read', async (req, res) => {
 // The WhatsApp service reports supervisor-grade events here (a chat
 // waiting past its overflow window, a channel down for 5+ minutes, a
 // channel back up) and they land on the supervisors' bells.
+// Permissions phase 3 (2026-12-09): the WhatsApp service asks the
+// resolver for a user's WhatsApp page caps — the matrix stays the
+// single source of truth, the module never grows a second one.
+// mode 'legacy' means "behave exactly as before the matrix covered
+// WhatsApp" (unseeded module, unresolvable user, or nobody has
+// configured a single WhatsApp page cell yet); the module treats
+// ANY failure reaching this endpoint as legacy too, so a middleware
+// outage can never lock the WhatsApp module.
+app.get('/internal/permissions', async (req, res) => {
+    if (!config.adminToken) return res.status(404).json({ error: 'the admin hook is off' });
+    const header = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    if (header !== config.adminToken) return res.status(401).json({ error: 'unauthorized' });
+    try {
+        const uid = parseInt(req.query.user_id, 10) || 0;
+        if (!uid || !(await perm.isSeeded())) return res.json({ ok: true, mode: 'legacy' });
+        const eff = await perm.resolveEffective(uid);
+        if (!eff) return res.json({ ok: true, mode: 'legacy' });
+        const matrix = await perm.loadMatrix();
+        const configured = Object.values(matrix).some((g) =>
+            perm.WA_PAGE_CAPS.some((cap) => g && g[cap] !== undefined && g[cap] !== ''));
+        if (!configured) return res.json({ ok: true, mode: 'legacy' });
+        const pages = {};
+        for (const cap of perm.WA_PAGE_CAPS) pages[cap] = !!(eff.caps && eff.caps[cap]);
+        return res.json({ ok: true, mode: 'matrix', pages, groups: eff.groups, bypass: !!eff.bypass });
+    } catch (e) {
+        console.warn('[perm] /internal/permissions failed, answering legacy:', e && e.message);
+        return res.json({ ok: true, mode: 'legacy' });
+    }
+});
+
 app.post('/internal/notifications/wa', async (req, res) => {
     if (!config.adminToken) return res.status(404).json({ error: 'the admin hook is off' });
     const header = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');

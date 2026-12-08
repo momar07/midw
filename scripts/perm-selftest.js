@@ -174,6 +174,46 @@ const FG2 = 990002;
             ]);
         }
 
+        // ------------------------------------------------ whatsapp pages
+        console.log('· whatsapp pages');
+        {
+            // The WhatsApp module entered the matrix (2026-12-09):
+            // six page caps, each mapped to its Issabel menu resource
+            // for the reachability warnings.
+            check('the catalog holds 52 capabilities', perm.CATALOG.length === 52, 'got ' + perm.CATALOG.length);
+            check('six whatsapp page caps, all in the page layer',
+                perm.WA_PAGE_CAPS.length === 6
+                && perm.WA_PAGE_CAPS.every((k) => perm.CATALOG_BY_KEY[k] && perm.CATALOG_BY_KEY[k].layer === 'page'));
+            check('whatsapp caps map to the omnichannel menu resources',
+                perm.WA_PAGE_CAPS.every((k) => String(perm.PAGE_RESOURCE[k] || '').startsWith('omnichannel_')));
+            // The day-one backfill planner: a flagged group gets all
+            // six, a membered group gets tickets + dashboard, an
+            // empty group gets nothing, set cells are never touched.
+            const plan = perm.planWaPageBackfill(
+                { [FG2]: { 'pages.wa_tickets': 'allow' } },
+                { [FG1]: { cc_supervisor: false, wa_supervisor: true } },
+                { [FG2]: 3 }, 0);
+            check('the wa backfill gives a flagged group all six pages',
+                plan.filter((c) => c.group === FG1).length === 6,
+                JSON.stringify(plan));
+            check('the wa backfill gives a membered group tickets + dashboard only',
+                JSON.stringify(plan.filter((c) => c.group === FG2).map((c) => c.capability)) === '["pages.wa_dashboard"]',
+                JSON.stringify(plan));
+            // End-to-end on the fixture group: flag it, run the real
+            // backfill, all six cells land; a second run writes 0.
+            await perm.saveGroupFlags(actor, [{ group: FG1, flag: 'wa_supervisor', value: true }]);
+            await perm.backfillWaPages();
+            const mw = await perm.loadMatrix();
+            check('the wa backfill lands all six cells for a flagged group',
+                perm.WA_PAGE_CAPS.every((k) => (mw[FG1] || {})[k] === 'allow'),
+                JSON.stringify(mw[FG1] || {}));
+            const again = await perm.backfillWaPages();
+            check('the wa backfill is idempotent (second run writes nothing)',
+                again === 0, 'second run wrote ' + again);
+            await perm.saveGroupFlags(actor, [{ group: FG1, flag: 'wa_supervisor', value: false }]);
+            await perm.saveChanges(actor, perm.WA_PAGE_CAPS.map((k) => ({ group: FG1, capability: k, value: '' })));
+        }
+
         // ------------------------------------------------ supervisor derivation
         console.log('· supervisor derivation');
         {
@@ -295,6 +335,7 @@ const FG2 = 990002;
             'POST /internal/crm/register-contact': 'machine-to-machine, ADMIN_TOKEN-guarded',
             'POST /internal/crm/tickets': 'machine-to-machine, ADMIN_TOKEN-guarded',
             'POST /internal/crm/whatsapp-reply': 'machine-to-machine, ADMIN_TOKEN-guarded',
+            'GET /internal/permissions': 'machine-to-machine, ADMIN_TOKEN-guarded',
             'POST /internal/notifications/wa': 'machine-to-machine, ADMIN_TOKEN-guarded',
             'POST /internal/notifications/for-issabel-user': 'machine-to-machine, ADMIN_TOKEN-guarded',
             'POST /internal/notifications/mark-read': 'machine-to-machine, ADMIN_TOKEN-guarded',

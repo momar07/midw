@@ -67,6 +67,12 @@ const PAGE_LABELS = {
     'pages.crm_settings': 'CRM — Settings page',
     'pages.crm_scorecard': 'CRM — KPI Scorecard page',
     'pages.crm_automation': 'CRM — Automation page',
+    'pages.wa_tickets': 'WhatsApp — Tickets page',
+    'pages.wa_dashboard': 'WhatsApp — Dashboard page',
+    'pages.wa_queue': 'WhatsApp — Chat Hub page',
+    'pages.wa_settings': 'WhatsApp — Settings page',
+    'pages.wa_reports': 'WhatsApp — Reports page',
+    'pages.wa_ivr': 'WhatsApp — IVR page',
 };
 const ACTION_LABELS = {
     'customers.create': 'Create a customer',
@@ -111,6 +117,12 @@ const PAGE_RESOURCE = {
     'pages.crm_quotations': 'cc_crm_quotations',
     'pages.crm_catalog': 'cc_crm_products',
     'pages.crm_campaigns': 'cc_crm_campaigns',
+    'pages.wa_tickets': 'omnichannel_whatsapp',
+    'pages.wa_dashboard': 'omnichannel_dashboard',
+    'pages.wa_queue': 'omnichannel_queue',
+    'pages.wa_settings': 'omnichannel_settings',
+    'pages.wa_reports': 'omnichannel_reports',
+    'pages.wa_ivr': 'omnichannel_ivr',
 };
 
 //-----------------------------------------------------------------------------
@@ -416,7 +428,68 @@ async function backfillPageSeed() {
         written += await backfillViewScopes();
         await metaSet('view_seed_v1', new Date().toISOString());
     }
+    // Stage 5: the WhatsApp pages enter the matrix (owner's call,
+    // 2026-12-09) — day-one equivalents, so the day the WA service
+    // starts enforcing the caps nothing changes for anyone: groups
+    // flagged WhatsApp-supervisor (and the seed supervisor group)
+    // get all six pages; every other group WITH MEMBERS gets
+    // tickets + dashboard, the same grant register-menu.sh gives
+    // extra groups today. Empty groups are skipped (nobody to
+    // affect); only empty cells are ever written.
+    if (!(await metaGet('wa_page_seed_v1'))) {
+        written += await backfillWaPages();
+        await metaSet('wa_page_seed_v1', new Date().toISOString());
+    }
     return written;
+}
+
+const WA_PAGE_CAPS = [
+    'pages.wa_tickets', 'pages.wa_dashboard', 'pages.wa_queue',
+    'pages.wa_settings', 'pages.wa_reports', 'pages.wa_ivr',
+];
+
+// The pure planner for the WhatsApp page backfill: which cells
+// SHOULD be written, given the matrix, the group flags, a
+// gid -> member-count map and the seed supervisor group. Rules:
+// a WhatsApp-supervisor group (flag or seed) gets all six pages;
+// any other group WITH MEMBERS gets tickets + dashboard (the
+// register-menu.sh extra-group grant); empty groups get nothing;
+// group 1 is skipped (bypass needs no cells); a cell that already
+// holds a value is never touched. Exported for the self-test.
+function planWaPageBackfill(matrix, flags, memberCounts, supSeed) {
+    const gids = new Set();
+    for (const gid of Object.keys(matrix || {})) gids.add(Number(gid));
+    for (const gid of Object.keys(flags || {})) gids.add(Number(gid));
+    for (const gid of Object.keys(memberCounts || {})) gids.add(Number(gid));
+    if (supSeed) gids.add(Number(supSeed));
+    const changes = [];
+    for (const gid of gids) {
+        if (!gid || gid === BYPASS_GROUP) continue;
+        const isWaSup = !!((flags || {})[gid] || {}).wa_supervisor || gid === Number(supSeed);
+        const caps = isWaSup ? WA_PAGE_CAPS
+            : ((memberCounts || {})[gid] > 0 ? ['pages.wa_tickets', 'pages.wa_dashboard'] : []);
+        for (const cap of caps) {
+            const cur = ((matrix || {})[gid] || {})[cap];
+            if (cur === undefined || cur === '') changes.push({ group: gid, capability: cap, value: 'allow' });
+        }
+    }
+    return changes;
+}
+
+// Fill the WhatsApp page cells to today's behaviour (see stage 5
+// above). Idempotent: only absent cells are written, so a cell the
+// owner deliberately cleared is never resurrected. Exported for
+// the self-test.
+async function backfillWaPages() {
+    const matrix = await loadMatrix();
+    const flags = await loadGroupFlags();
+    const snap = await snapshot();
+    const st = await seedState();
+    const memberCounts = {};
+    for (const [gid, members] of snap.groupMembers) memberCounts[gid] = members.size;
+    const changes = planWaPageBackfill(matrix, flags, memberCounts, Number(st.supervisor_group) || 0);
+    if (!changes.length) return 0;
+    return (await saveChanges({ id: 0, name: 'system (seed backfill)' }, changes)).length;
 }
 
 // Copy customers.edit -> customers.view wherever a group has an
@@ -870,6 +943,9 @@ module.exports = {
     confirmSeed,
     backfillPageSeed,
     backfillViewScopes,
+    WA_PAGE_CAPS,
+    planWaPageBackfill,
+    backfillWaPages,
     isSeeded,
     resolveEffective,
     actionAllowed,
