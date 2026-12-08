@@ -1456,6 +1456,27 @@ app.get('/api/crm/dispositions', async (req, res) => {
 // window), picks the same leg the auto-log scanner would (max billsec
 // among the agent's legs of the linked call), and stamps that
 // uniqueid, so the 60s scanner dedupes on it and never double-logs.
+// Phonebar chat-outcomes config (2026-12-09): proxied from the
+// WhatsApp service (mode + active outcome list) so the bar can render
+// the close picker — or never show it, in off mode / when the company
+// WhatsApp switch is off. Fail-soft to 'off': a WhatsApp outage must
+// never block closing a chat from the bar.
+app.get('/api/crm/phonebar/whatsapp-outcomes', async (req, res) => {
+    try {
+        const settings = await crmdb.getSettings();
+        if (!Number(settings.phonebar_whatsapp_enabled)) {
+            return res.json({ mode: 'off', outcomes: [] });
+        }
+        const r = await waInternalGet('/internal/phonebar/outcomes', 5000);
+        if (r.ok && r.json && r.json.ok) {
+            return res.json({ mode: r.json.mode || 'off', outcomes: r.json.outcomes || [] });
+        }
+        return res.json({ mode: 'off', outcomes: [] });
+    } catch (e) {
+        return res.json({ mode: 'off', outcomes: [] });
+    }
+});
+
 app.get('/api/crm/phonebar/wrapup', async (req, res) => {
     try {
         const settings = await crmdb.getSettings();
@@ -7859,7 +7880,12 @@ async function handleWhatsAppStatus(entry, msg) {
     };
     if (!Number.isFinite(ticketId) || !status) return answer(false, 'invalid status change');
     const identity = await waIdentityFor(session);
-    const r = await waInternalPost('/internal/phonebar/status', Object.assign({}, identity, { ticket_id: ticketId, status }), 15000);
+    // Chat outcomes (2026-12-09): the close outcome + free-text note
+    // ride along; the WhatsApp service gates them by its Settings mode.
+    const body = Object.assign({}, identity, { ticket_id: ticketId, status });
+    if (msg.outcome_code) body.outcome_code = String(msg.outcome_code).slice(0, 50);
+    if (msg.outcome_note) body.outcome_note = String(msg.outcome_note).slice(0, 255);
+    const r = await waInternalPost('/internal/phonebar/status', body, 15000);
     if (r.ok && r.json && r.json.ok) return answer(true, null);
     return answer(false, (r.json && (r.json.message || r.json.error)) || r.error || 'status failed');
 }
