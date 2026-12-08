@@ -1445,6 +1445,175 @@ app.get('/api/crm/dispositions', async (req, res) => {
     }
 });
 
+// Phonebar wrap-up (his settled design, 2026-12-08): the disposition
+// popup lives in the phonebar; Asterisk's own queue wrapuptime blocks
+// the next call, so the middleware does NOTHING per call — no events,
+// no queue pauses. The phonebar reads this config once at login, and
+// sends ONE save request per completed wrap-up. The save matches the
+// call to its CDR row (agent extension + other-party number + time
+// window), picks the same leg the auto-log scanner would (max billsec
+// among the agent's legs of the linked call), and stamps that
+// uniqueid, so the 60s scanner dedupes on it and never double-logs.
+app.get('/api/crm/phonebar/wrapup', async (req, res) => {
+    try {
+        const settings = await crmdb.getSettings();
+        let seconds = parseInt(settings.wrapup_popup_seconds, 10);
+        if (!Number.isFinite(seconds) || seconds < 0) seconds = 4;
+        if (seconds > 120) seconds = 120;
+        const [rows] = await crmdb.pool.execute(
+            'SELECT code, label, color, requires_follow_up FROM crm_dispositions WHERE is_active = 1 ORDER BY sort_order, id');
+        res.json({
+            enabled: !!Number(settings.dispositions_enabled),
+            required: !!Number(settings.dispositions_required),
+            seconds,
+            dispositions: rows,
+        });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
+app.post('/api/crm/phonebar/wrapup', async (req, res) => {
+    try {
+        const auth = req.crmAuth || {};
+        const agentId = auth.agent_id ? parseInt(auth.agent_id, 10) : null;
+        const agentExt = String(auth.agent_ext || '');
+        if (!agentId || !agentExt) return res.status(403).json({ error: 'agent session required' });
+        const settings = await crmdb.getSettings();
+        if (!Number(settings.dispositions_enabled)) return res.status(409).json({ error: 'dispositions are disabled' });
+        const b = req.body || {};
+        const number = String(b.number || '').replace(/\D+/g, '');
+        if (!number) return res.status(400).json({ error: 'number required' });
+        const endedAt = b.ended_at ? new Date(b.ended_at) : null;
+        if (!endedAt || isNaN(endedAt.getTime())) return res.status(400).json({ error: 'ended_at required' });
+        const disposition = b.disposition_code ? String(b.disposition_code) : null;
+        if (Number(settings.dispositions_required) && !disposition) {
+            return res.status(400).json({ error: 'a disposition is required' });
+        }
+        if (disposition) {
+            const [d] = await crmdb.pool.execute(
+                'SELECT code FROM crm_dispositions WHERE code = ? AND is_active = 1 LIMIT 1', [disposition]);
+            if (!d.length) return res.status(400).json({ error: 'unknown disposition' });
+        }
+        const notes = b.notes ? String(b.notes) : null;
+        const followUp = b.follow_up_at ? String(b.follow_up_at).replace('T', ' ').slice(0, 19) : null;
+        // CDR datetimes are server-local; format the window bounds the
+        // same way so the comparison is apples-to-apples.
+        const p2 = (n) => String(n).padStart(2, '0');
+        const local = (dt) => dt.getFullYear() + '-' + p2(dt.getMonth() + 1) + '-' + p2(dt.getDate())
+            + ' ' + p2(dt.getHours()) + ':' + p2(dt.getMinutes()) + ':' + p2(dt.getSeconds());
+        const [legs] = await db.pool.execute(
+            'SELECT calldate, src, cnum, dst, channel, dstchannel, dcontext, billsec, uniqueid, linkedid '
+            + 'FROM asteriskcdrdb.cdr WHERE billsec > 0 AND calldate >= ? AND calldate <= ? ORDER BY calldate ASC',
+            [local(new Date(endedAt.getTime() - 25 * 60000)), local(new Date(endedAt.getTime() + 5 * 60000))]);
+        const digitsOf = (v) => String(v || '').replace(/\D+/g, '');
+        const numMatch = (v) => {
+            const d = digitsOf(v);
+            if (!d) return false;
+            if (d === number) return true;
+            const tail = (s) => (s.length >= 10 ? s.slice(-10) : s);
+            return tail(d) === tail(number);
+        };
+        // Candidate legs: mine, with the other party matching the number
+        // the phonebar handled. Grouped by linked call; the group whose
+        // end lands closest to the phonebar's hangup instant wins.
+        const groups = new Map();
+        for (const r of legs) {
+            const ext = crmExtFromChannel(r.dstchannel) || crmExtFromChannel(r.channel);
+            if (ext !== agentExt) continue;
+            const agentIsCaller = String(r.cnum || r.src || '') === agentExt;
+            const other = agentIsCaller ? String(r.dst || '') : String(r.cnum || r.src || '');
+            if (!numMatch(other)) continue;
+            const key = String(r.linkedid || r.uniqueid || '');
+            if (!key) continue;
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(r);
+        }
+        let best = null, bestGroup = null, bestEndDelta = Infinity;
+        for (const g of groups.values()) {
+            let cand = null;
+            for (const r of g) {
+                if (!cand || Number(r.billsec || 0) > Number(cand.billsec || 0)) cand = r;
+            }
+            const endMs = new Date(String(cand.calldate).replace(' ', 'T')).getTime() + Number(cand.billsec || 0) * 1000;
+            const delta = Math.abs(endMs - endedAt.getTime());
+            if (delta < bestEndDelta) { bestEndDelta = delta; best = cand; bestGroup = g; }
+        }
+        if (!best) {
+            // The CDR row is not written yet (or the call never hit the
+            // CDR): the phonebar keeps the item on its pending badge and
+            // the agent can save it again in a moment.
+            return res.status(404).json({ error: 'call record not found yet', retry: true });
+        }
+        const uid = String(best.uniqueid || '');
+        const lid = String(best.linkedid || '');
+        const queueNums = new Set();
+        try {
+            const qn = await db.queueNames();
+            for (const k of Object.keys(qn || {})) queueNums.add(String(k));
+        } catch (e) {}
+        const isQueue = String(best.dcontext || '') === 'ext-queues' || queueNums.has(String(best.dst));
+        const agentIsCaller = String(best.cnum || best.src || '') === agentExt;
+        const direction = isQueue ? 'inbound' : (agentIsCaller ? 'outbound' : 'inbound');
+        const otherParty = direction === 'outbound' ? String(best.dst || '') : String(best.cnum || best.src || '');
+        const agentName = String(auth.agent_name || '');
+        const applyRules = async (interactionId, customerId) => {
+            if (!disposition) return;
+            await runCrmRules('call_logged', {
+                entity_type: 'interaction', entity_id: interactionId, customer_id: customerId,
+                disposition, direction, agent_id: agentId,
+            }, 'call:' + interactionId + ':' + disposition);
+        };
+        // The existing row may carry ANY leg's uniqueid of this linked
+        // call (the scanner stamps its own best leg), so check them all
+        // plus the linkedid itself.
+        const legIds = new Set([uid, lid]);
+        for (const r of bestGroup || []) { if (r.uniqueid) legIds.add(String(r.uniqueid)); if (r.linkedid) legIds.add(String(r.linkedid)); }
+        const idList = Array.from(legIds).filter(Boolean);
+        const [dupe] = await crmdb.pool.execute(
+            'SELECT * FROM crm_interactions WHERE cdr_uniqueid IN (' + idList.map(() => '?').join(',') + ') ORDER BY id DESC LIMIT 1', idList);
+        if (dupe.length) {
+            // The scanner (or the screen pop) already logged the call:
+            // this is a plain wrap-up update, exactly like the web path.
+            const existing = dupe[0];
+            const newDisp = disposition !== null ? disposition : existing.disposition_code;
+            const newNotes = notes !== null ? notes : existing.notes;
+            const newFollow = followUp !== null ? followUp : existing.follow_up_at;
+            await crmdb.pool.execute(
+                'UPDATE crm_interactions SET disposition_code = ?, notes = ?, follow_up_at = ? WHERE id = ?',
+                [newDisp, newNotes, newFollow, existing.id]);
+            if (newFollow && !existing.followup_task_id) {
+                await crmCreateFollowupTask(existing.id, existing.customer_id, agentId, newFollow);
+            }
+            await crmRefreshCallTimeline(existing, newDisp, newNotes);
+            await crmdb.markFirstContact(existing.customer_id);
+            await applyRules(existing.id, existing.customer_id);
+            return res.json({ ok: true, stored: true, updated: true, interaction_id: existing.id, customer_id: existing.customer_id });
+        }
+        const cust = await crmdb.findCustomerByPhone(otherParty);
+        if (!cust) {
+            // Not a CRM customer: like the auto-log scanner, there is no
+            // record to hang the wrap-up on. The phonebar drops the item.
+            return res.json({ ok: true, stored: false, reason: 'unknown_number' });
+        }
+        const [ins] = await crmdb.pool.execute(
+            'INSERT INTO crm_interactions (customer_id, agent_ext, agent_name, cdr_uniqueid, direction, channel, disposition_code, notes, follow_up_at) VALUES (?, ?, ?, ?, ?, \'call\', ?, ?, ?)',
+            [cust.id, agentExt, agentName, uid, direction, disposition, notes, followUp]);
+        if (followUp) await crmCreateFollowupTask(ins.insertId, cust.id, agentId, followUp);
+        await crmdb.timeline({
+            customer_id: cust.id, kind: 'call',
+            title: (direction === 'outbound' ? 'Outgoing call' : 'Incoming call') + ' · ' + agentName + ' · ' + crmFmtDur(best.billsec),
+            ref_type: 'interaction', ref_id: ins.insertId,
+            actor_label: agentName || null,
+        });
+        await crmdb.markFirstContact(cust.id);
+        await applyRules(ins.insertId, cust.id);
+        return res.json({ ok: true, stored: true, interaction_id: ins.insertId, customer_id: cust.id });
+    } catch (e) {
+        res.status(500).json({ error: e.message });
+    }
+});
+
 // Call dispositions are per-company data (his spec): the Settings page
 // manages the list, each choice can carry a color, a follow-up
 // requirement, and a quick action. The quick action is NOT a second
@@ -2760,6 +2929,11 @@ app.put('/api/crm/settings', capGuard('settings.manage'), async (req, res) => {
         }
         if (b.dispositions_required !== undefined) {
             await crmdb.setSetting('dispositions_required', b.dispositions_required ? 1 : 0);
+        }
+        if (b.wrapup_popup_seconds !== undefined) {
+            const s = parseInt(b.wrapup_popup_seconds, 10);
+            if (!Number.isFinite(s) || s < 0 || s > 120) return res.status(400).json({ error: 'wrap-up seconds out of range (0-120)' });
+            await crmdb.setSetting('wrapup_popup_seconds', s);
         }
         if (b.quo_tax_enabled !== undefined) {
             await crmdb.setSetting('quo_tax_enabled', b.quo_tax_enabled ? 1 : 0);

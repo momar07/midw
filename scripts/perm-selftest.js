@@ -303,6 +303,8 @@ const FG2 = 990002;
             'POST /api/crm/notifications/:id/read': "the caller's own notifications",
             'POST /api/crm/notifications/read-all': "the caller's own notifications",
             'POST /api/crm/interactions': 'deliberate exception: interactions and notes stay open on any customer (owner decision)',
+            'GET /api/crm/phonebar/wrapup': 'phonebar wrap-up config: read-only settings + active disposition list for the agent token',
+            'POST /api/crm/phonebar/wrapup': 'phonebar wrap-up save: agent-token only; the write follows the interactions wrap-up rules (same deliberate exception as POST /api/crm/interactions)',
             'POST /api/crm/customers/:id/notes': 'the deliberate interactions/notes exception family',
             'POST /api/crm/customers/:id/phones': 'customer sub-resource, record-level data caps in the handler',
             'POST /api/crm/customers/:id/tags': 'customer sub-resource, record-level data caps in the handler',

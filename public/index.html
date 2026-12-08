@@ -1057,6 +1057,11 @@
           <input class="form-check-input" type="checkbox" id="crm-disp-required">
           <label class="form-check-label" for="crm-disp-required">Mandatory — an agent must pick an outcome to close a call wrap-up (no Skip, and unwrapped calls stay marked “no outcome yet”)</label>
         </div>
+        <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+          <label class="small mb-0" for="crm-disp-wrapup-seconds">Phonebar wrap-up popup (seconds)</label>
+          <input type="number" class="form-control form-control-sm" style="width:90px" id="crm-disp-wrapup-seconds" min="0" max="120" step="1">
+          <span class="small text-muted">How long the disposition popup stays on the agent's phonebar after a call ends (default 4). Keep it equal to each queue's wrapup time in Issabel — that is what actually holds the next call. 0 = the popup stays until it is answered or the next call arrives.</span>
+        </div>
         <p class="small text-muted mb-2">The outcomes an agent picks after a call. Each can carry a color, require a follow-up date, and run a quick action. A quick action is created as a real automation rule (trigger: Call logged) — visible and editable on the Automation page. Switching an outcome off keeps its history intact.</p>
         <div id="crm-disp-list"><div class="text-muted small">Loading…</div></div>
         <div class="d-flex flex-wrap gap-2 align-items-end mt-2 border-top pt-2">
@@ -7063,6 +7068,7 @@ async function initCrmSettings() {
     if (el('crm-set-pool-count')) el('crm-set-pool-count').textContent = (data && data.pool_count != null) ? (data.pool_count + ' waiting') : '—';
     if (el('crm-disp-enabled')) el('crm-disp-enabled').checked = !!s.dispositions_enabled;
     if (el('crm-disp-required')) el('crm-disp-required').checked = !!s.dispositions_required;
+    if (el('crm-disp-wrapup-seconds')) el('crm-disp-wrapup-seconds').value = s.wrapup_popup_seconds != null ? s.wrapup_popup_seconds : 4;
     if (el('crm-quo-tax-enabled')) el('crm-quo-tax-enabled').checked = !!s.quo_tax_enabled;
     if (el('crm-quo-tax-rate')) el('crm-quo-tax-rate').value = s.quo_tax_rate != null ? s.quo_tax_rate : 14;
     if (el('crm-quo-valid-days')) el('crm-quo-valid-days').value = s.quo_valid_days != null ? s.quo_valid_days : 14;
@@ -7277,6 +7283,7 @@ async function saveCrmDispositions() {
     await apiJson('/api/crm/settings', { method: 'PUT', body: JSON.stringify({
       dispositions_enabled: el('crm-disp-enabled') ? el('crm-disp-enabled').checked : true,
       dispositions_required: el('crm-disp-required') ? el('crm-disp-required').checked : false,
+      wrapup_popup_seconds: el('crm-disp-wrapup-seconds') ? (parseInt(el('crm-disp-wrapup-seconds').value, 10) || 0) : 4,
     }) });
     for (const d of crmDispRows) {
       await apiJson('/api/crm/dispositions/' + d.id, { method: 'PUT', body: JSON.stringify({

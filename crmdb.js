@@ -732,6 +732,11 @@ const SETTINGS_DEFAULTS = {
     // choices themselves live in crm_dispositions (per-company data).
     dispositions_enabled: 1,
     dispositions_required: 0,
+    // Phonebar wrap-up popup display seconds (his design, 2026-12-08):
+    // configured here in the Call Center settings, read by the phonebar
+    // at login. The call-blocking itself is Asterisk's native queue
+    // wrapuptime — the two values should be kept equal.
+    wrapup_popup_seconds: 4,
     // Quotations: tax, validity and follow-up defaults plus the
     // company block printed on the document — all Settings options.
     quo_tax_enabled: 0,
