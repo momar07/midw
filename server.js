@@ -1597,7 +1597,7 @@ app.get('/api/crm/customers', async (req, res) => {
             vals.push(like, like, like, like);
             if (qNorm) vals.push('%' + qNorm + '%');
         }
-        const cClamp = await crmScopeOwners(req, 'customers.edit');
+        const cClamp = await crmScopeOwners(req, 'customers.view');
         if (cClamp) {
             const callIds = await crmCallCustomerIds(req);
             const callOr = callIds.length ? ' OR c.id IN (' + callIds.join(',') + ')' : '';
@@ -1661,7 +1661,7 @@ app.get('/api/crm/customers/by-phone', async (req, res) => {
         if (!phone) return res.status(400).json({ error: 'phone required' });
         const cust = await crmdb.findCustomerByPhone(phone);
         if (!cust) return res.status(404).json({ error: 'not found' });
-        if (!(await crmCan(req, 'customers.edit', cust.assigned_agent_id)) && !(await crmCallCustomerIds(req)).includes(Number(cust.id))) {
+        if (!(await crmCan(req, 'customers.view', cust.assigned_agent_id)) && !(await crmCallCustomerIds(req)).includes(Number(cust.id))) {
             return res.status(403).json({ error: 'not your customer' });
         }
         // The full profile payload (same shape as GET /customers/:id):
@@ -1690,7 +1690,7 @@ app.get('/api/crm/customers/:id', async (req, res) => {
             + 'FROM crm_customers c LEFT JOIN asterisk.cc_agents a ON a.id = c.assigned_agent_id WHERE c.id = ? LIMIT 1', [id]
         );
         if (!cRows.length) return res.status(404).json({ error: 'not found' });
-        if (!(await crmCan(req, 'customers.edit', cRows[0].assigned_agent_id)) && !(await crmCallCustomerIds(req)).includes(Number(id))) return res.status(403).json({ error: 'not your customer' });
+        if (!(await crmCan(req, 'customers.view', cRows[0].assigned_agent_id)) && !(await crmCallCustomerIds(req)).includes(Number(id))) return res.status(403).json({ error: 'not your customer' });
         const [iRows] = await crmdb.pool.execute(
             'SELECT id, customer_id, agent_ext, agent_name, cdr_uniqueid, direction, channel, disposition_code, notes, follow_up_at, created_at '
             + 'FROM crm_interactions WHERE customer_id = ? ORDER BY created_at DESC, id DESC', [id]
@@ -5359,7 +5359,7 @@ app.get('/api/crm/customers/:id/timeline', async (req, res) => {
         if (!Number.isFinite(id)) return res.status(400).json({ error: 'invalid id' });
         const [ownRows] = await crmdb.pool.execute('SELECT assigned_agent_id FROM crm_customers WHERE id = ? LIMIT 1', [id]);
         if (!ownRows.length) return res.status(404).json({ error: 'not found' });
-        if (!(await crmCan(req, 'customers.edit', ownRows[0].assigned_agent_id)) && !(await crmCallCustomerIds(req)).includes(Number(id))) return res.status(403).json({ error: 'not your customer' });
+        if (!(await crmCan(req, 'customers.view', ownRows[0].assigned_agent_id)) && !(await crmCallCustomerIds(req)).includes(Number(id))) return res.status(403).json({ error: 'not your customer' });
         const kind = String(req.query.kind || '').trim();
         const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 40));
         const beforeId = parseInt(req.query.before_id, 10);
@@ -5404,6 +5404,11 @@ app.post('/api/crm/customers/:id/phones', async (req, res) => {
         const phone = String(b.phone || '').trim();
         const norm = crmdb.normalizePhone(phone);
         if (!phone || !norm) return res.status(400).json({ error: 'phone is required' });
+        const [ownP] = await crmdb.pool.execute('SELECT assigned_agent_id FROM crm_customers WHERE id = ? LIMIT 1', [id]);
+        if (!ownP.length) return res.status(404).json({ error: 'not found' });
+        if (!(await crmCan(req, 'customers.edit', ownP[0].assigned_agent_id))) {
+            return res.status(403).json({ error: 'This customer belongs to another agent — only its owner or a supervisor can edit it.' });
+        }
         const [dupe] = await crmdb.pool.execute(
             'SELECT customer_id FROM crm_customer_phones WHERE phone_normalized = ? LIMIT 1', [norm]);
         if (dupe.length && dupe[0].customer_id !== id) {
@@ -5581,6 +5586,11 @@ app.post('/api/crm/customers/:id/tags', async (req, res) => {
         const id = parseInt(req.params.id, 10);
         const tagId = parseInt((req.body || {}).tag_id, 10);
         if (!Number.isFinite(id) || !Number.isFinite(tagId)) return res.status(400).json({ error: 'invalid id' });
+        const [ownT] = await crmdb.pool.execute('SELECT assigned_agent_id FROM crm_customers WHERE id = ? LIMIT 1', [id]);
+        if (!ownT.length) return res.status(404).json({ error: 'not found' });
+        if (!(await crmCan(req, 'customers.edit', ownT[0].assigned_agent_id))) {
+            return res.status(403).json({ error: 'This customer belongs to another agent — only its owner or a supervisor can edit it.' });
+        }
         await crmdb.pool.execute(
             'INSERT IGNORE INTO crm_customer_tags (customer_id, tag_id) VALUES (?, ?)', [id, tagId]);
         res.json({ ok: true });
@@ -5592,6 +5602,11 @@ app.delete('/api/crm/customers/:id/tags/:tagId', async (req, res) => {
         const id = parseInt(req.params.id, 10);
         const tagId = parseInt(req.params.tagId, 10);
         if (!Number.isFinite(id) || !Number.isFinite(tagId)) return res.status(400).json({ error: 'invalid id' });
+        const [ownD] = await crmdb.pool.execute('SELECT assigned_agent_id FROM crm_customers WHERE id = ? LIMIT 1', [id]);
+        if (!ownD.length) return res.status(404).json({ error: 'not found' });
+        if (!(await crmCan(req, 'customers.edit', ownD[0].assigned_agent_id))) {
+            return res.status(403).json({ error: 'This customer belongs to another agent — only its owner or a supervisor can edit it.' });
+        }
         await crmdb.pool.execute('DELETE FROM crm_customer_tags WHERE customer_id = ? AND tag_id = ?', [id, tagId]);
         res.json({ ok: true });
     } catch (e) { res.status(500).json({ error: e.message }); }
@@ -5730,7 +5745,7 @@ app.get('/api/crm/search', async (req, res) => {
             custWhere.push('(c.phone_normalized LIKE ? OR EXISTS (SELECT 1 FROM crm_customer_phones p WHERE p.customer_id = c.id AND p.phone_normalized LIKE ?))');
             custVals.push(phoneLike, phoneLike);
         }
-        const sClampC = await crmScopeOwners(req, 'customers.edit');
+        const sClampC = await crmScopeOwners(req, 'customers.view');
         let custScopeSql = '';
         if (sClampC) {
             const callIds = await crmCallCustomerIds(req);
@@ -5807,7 +5822,7 @@ app.get('/api/crm/segments/:id/customers', async (req, res) => {
         let filters = {};
         try { filters = sRows[0].filters ? JSON.parse(sRows[0].filters) : {}; } catch (_) { filters = {}; }
         const { where, vals } = crmSegmentWhere(filters);
-        const gClamp = await crmScopeOwners(req, 'customers.edit');
+        const gClamp = await crmScopeOwners(req, 'customers.view');
         if (gClamp) { where.push('(c.assigned_agent_id IN (' + (gClamp.ids.join(',') || '0') + ')' + (gClamp.pool ? ' OR c.assigned_agent_id IS NULL OR c.assigned_agent_id = 0' : '') + ')'); }
         const [rows] = await crmdb.pool.execute(
             'SELECT c.id, c.full_name, c.primary_phone, c.company, co.name AS company_name, c.category_code, '

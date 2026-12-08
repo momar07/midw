@@ -109,6 +109,48 @@ const FG2 = 990002;
         check('a granted action passes', perm.actionAllowed({ bypass: false, caps: { 'tickets.create': true } }, 'tickets.create') === true);
         check('an ungranted action is denied', perm.actionAllowed({ bypass: false, caps: {} }, 'tickets.create') === false);
 
+        // ------------------------------------------------ view/edit split
+        console.log('· view/edit split');
+        {
+            // view and edit are independent cells: an agent group can
+            // see everyone (view any) while editing only his own
+            // (edit own) — the split the owner asked for 2026-12-08.
+            await perm.saveChanges(actor, [
+                { group: FG1, capability: 'customers.view', value: 'any' },
+                { group: FG1, capability: 'customers.edit', value: 'own' },
+            ]);
+            const m1 = await perm.loadMatrix();
+            check('view and edit store independently',
+                (m1[FG1] || {})['customers.view'] === 'any' && (m1[FG1] || {})['customers.edit'] === 'own',
+                JSON.stringify(m1[FG1] || {}));
+            // the one-time copy fills a missing view from edit...
+            await perm.saveChanges(actor, [
+                { group: FG2, capability: 'customers.edit', value: 'groups:' + FG1 },
+                { group: FG2, capability: 'customers.view', value: '' },
+            ]);
+            const copied = await perm.backfillViewScopes();
+            const m2 = await perm.loadMatrix();
+            check('the view backfill copies edit where view is absent',
+                copied >= 1 && (m2[FG2] || {})['customers.view'] === 'groups:' + FG1,
+                'copied ' + copied + ' · ' + JSON.stringify(m2[FG2] || {}));
+            // ...and never overwrites a view the owner set.
+            await perm.saveChanges(actor, [
+                { group: FG2, capability: 'customers.view', value: 'any' },
+                { group: FG2, capability: 'customers.edit', value: 'none' },
+            ]);
+            await perm.backfillViewScopes();
+            const m3 = await perm.loadMatrix();
+            check('the view backfill never overwrites a set view',
+                (m3[FG2] || {})['customers.view'] === 'any',
+                JSON.stringify(m3[FG2] || {}));
+            await perm.saveChanges(actor, [
+                { group: FG1, capability: 'customers.view', value: '' },
+                { group: FG1, capability: 'customers.edit', value: 'none' },
+                { group: FG2, capability: 'customers.view', value: '' },
+                { group: FG2, capability: 'customers.edit', value: 'none' },
+            ]);
+        }
+
         // ------------------------------------------------ supervisor derivation
         console.log('· supervisor derivation');
         {

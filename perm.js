@@ -31,6 +31,7 @@ const RESOLVE_TTL_MS = 15 * 60 * 1000;
 // the capability catalog (code-defined; every feature ships its own)
 //-----------------------------------------------------------------------------
 const DATA_LABELS = {
+    'customers.view': 'View customers (list & profile)',
     'customers.edit': 'Edit a customer',
     'customers.assign': 'Change a customer owner',
     'customers.claim': 'Claim an unowned customer',
@@ -405,7 +406,34 @@ async function backfillPageSeed() {
         }
         await metaSet('page_seed_v3', new Date().toISOString());
     }
+    // Stage 4: the view/edit split (owner's call, 2026-12-08) —
+    // customers.view starts as an exact copy of customers.edit for
+    // every group that has one, so the day the read sites move to
+    // the view scope nothing changes for anyone; the owner then
+    // widens view (e.g. agents: view any, edit own) in the tab.
+    if (!(await metaGet('view_seed_v1'))) {
+        written += await backfillViewScopes();
+        await metaSet('view_seed_v1', new Date().toISOString());
+    }
     return written;
+}
+
+// Copy customers.edit -> customers.view wherever a group has an
+// edit scope but no view scope yet. Idempotent by construction (it
+// only fills absent cells) and never overwrites a view scope the
+// owner set deliberately. Exported for the self-test.
+async function backfillViewScopes() {
+    const matrix = await loadMatrix();
+    const changes = [];
+    for (const gid of Object.keys(matrix)) {
+        const g = matrix[gid] || {};
+        const cur = g['customers.view'];
+        if ((cur === undefined || cur === '') && g['customers.edit'] !== undefined && g['customers.edit'] !== '') {
+            changes.push({ group: Number(gid), capability: 'customers.view', value: g['customers.edit'] });
+        }
+    }
+    if (!changes.length) return 0;
+    return (await saveChanges({ id: 0, name: 'system (seed backfill)' }, changes)).length;
 }
 
 //-----------------------------------------------------------------------------
@@ -840,6 +868,7 @@ module.exports = {
     proposeMapping,
     confirmSeed,
     backfillPageSeed,
+    backfillViewScopes,
     isSeeded,
     resolveEffective,
     actionAllowed,

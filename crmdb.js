@@ -788,6 +788,7 @@ async function setSetting(key, value) {
 // Admins (non-agent sessions) always pass and are not in the matrix.
 //---------------------------------------------------------------------------
 const PERMISSION_DEFAULTS = {
+    'customers.view': { agent: 'own', supervisor: 'any' },
     'customers.edit': { agent: 'own', supervisor: 'any' },
     'customers.assign': { agent: 'none', supervisor: 'any' },
     'customers.claim': { agent: 'own', supervisor: 'any' },
