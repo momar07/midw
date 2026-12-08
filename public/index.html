@@ -5789,7 +5789,21 @@ async function twAssign(value) {
     const v = parseInt(value, 10) || 0;
     if (v > 0) await apiJson('/api/crm/tickets/' + crmWsTicketId + '/transfer', { method: 'POST', body: JSON.stringify({ to_agent_id: v }) });
     else await apiJson('/api/crm/tickets/bulk', { method: 'POST', body: JSON.stringify({ ids: [crmWsTicketId], action: 'assign', value: 0 }) });
-    await loadTicketWorkspace(); showCrmToast('Assignee updated', 'success');
+    // Handing the ticket to ANOTHER agent can take it out of this
+    // agent's scope (tickets.edit = own): reloading the workspace
+    // then 403s ('not your ticket') and paints an error over the
+    // success. Leave for the queue instead. Reload only when the
+    // ticket stays visible to him: unassigned (pool), himself, an
+    // any-scope, or a non-agent (supervisor/admin) session.
+    const v2 = window.crmPermsV2;
+    const myId = (authMode === 'agent' && currentAgent && currentAgent.id) ? Number(currentAgent.id) : null;
+    let staysVisible = true;
+    if (v && authMode === 'agent') {
+      const scope = (v2 && v2.active && !v2.bypass && v2.caps) ? v2.caps['tickets.edit'] : 'own';
+      staysVisible = !!(myId && v === myId) || scope === 'any';
+    }
+    if (staysVisible) { await loadTicketWorkspace(); showCrmToast('Assignee updated', 'success'); }
+    else { showCrmToast('Ticket transferred to the other agent', 'success'); showView('crm-tickets'); loadTicketsQueue(); }
   } catch (e) { showCrmToast(e.message || 'Assign failed', 'danger'); loadTicketWorkspace(); }
 }
 
