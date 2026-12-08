@@ -47,6 +47,7 @@ const DATA_LABELS = {
     'quotations.edit': 'Create / edit / send a quotation',
     'quotations.catalog': 'Manage the product catalog',
     'campaigns.edit': 'Create / run campaigns',
+    'calls.view': 'View call-center data (monitor, recordings, reports)',
 };
 const PAGE_LABELS = {
     'pages.monitor': 'Live Monitor page',
@@ -440,7 +441,35 @@ async function backfillPageSeed() {
         written += await backfillWaPages();
         await metaSet('wa_page_seed_v1', new Date().toISOString());
     }
+    // Stage 6: the Call Center data cap (phase 3 completion,
+    // 2026-12-09) — calls.view starts at 'any' for every group in
+    // the matrix, exactly today's visibility; the owner narrows it
+    // (own / specific groups) in the tab when he wants a group's
+    // monitor, recordings and reports scoped to its own calls.
+    if (!(await metaGet('calls_view_seed_v1'))) {
+        written += await backfillCallsView();
+        await metaSet('calls_view_seed_v1', new Date().toISOString());
+    }
     return written;
+}
+
+// calls.view = 'any' wherever a group has any matrix presence and
+// no calls.view cell yet. Idempotent; never overwrites a scope the
+// owner set. Exported for the self-test.
+async function backfillCallsView() {
+    const matrix = await loadMatrix();
+    const st = await seedState();
+    const gids = new Set(Object.keys(matrix).map(Number));
+    if (Number(st.supervisor_group)) gids.add(Number(st.supervisor_group));
+    if (Number(st.agent_group)) gids.add(Number(st.agent_group));
+    const changes = [];
+    for (const gid of gids) {
+        if (!gid || gid === BYPASS_GROUP) continue;
+        const cur = (matrix[gid] || {})['calls.view'];
+        if (cur === undefined || cur === '') changes.push({ group: gid, capability: 'calls.view', value: 'any' });
+    }
+    if (!changes.length) return 0;
+    return (await saveChanges({ id: 0, name: 'system (seed backfill)' }, changes)).length;
 }
 
 const WA_PAGE_CAPS = [
@@ -946,6 +975,7 @@ module.exports = {
     WA_PAGE_CAPS,
     planWaPageBackfill,
     backfillWaPages,
+    backfillCallsView,
     isSeeded,
     resolveEffective,
     actionAllowed,

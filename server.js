@@ -1103,6 +1103,43 @@ async function crmOwnClamp(req, capability) {
     return (await crmScope(req, capability)) === 'own' ? req.crmAuth.agent_id : null;
 }
 
+// Call Center data scope (permissions phase 3, 2026-12-09): the
+// calls.view data cap anchored on the call's agent (§7 of the
+// design). Returns null for "no filtering" — admin role, legacy
+// 'any', or any resolver error (degrade to allow, like capGuard) —
+// otherwise { agentIds, exts } with the in-scope agents; an empty
+// set means the viewer sees no call data at all. Calls whose agent
+// cannot be identified belong to no group and fall outside every
+// non-any scope.
+async function ccCallScope(req) {
+    try {
+        const scope = await crmScopeFull(req, 'calls.view');
+        if (!scope || scope === 'any') return null;
+        const owners = await perm.ownerAgentIds(scope, req.crmAuth && req.crmAuth.agent_id);
+        if (!owners) return null;
+        const ids = owners.ids || [];
+        if (!ids.length) return { agentIds: [], exts: new Set() };
+        const [rows] = await db.pool.query('SELECT sip_extension FROM cc_agents WHERE id IN (?)', [ids]);
+        return { agentIds: ids, exts: new Set(rows.map((r) => String(r.sip_extension))) };
+    } catch (e) { return null; }
+}
+
+// The agent-dimension constraint for the per-agent reports: what
+// the handler should pass down for a wanted agent filter under the
+// viewer's calls.view scope. No scope -> the wanted agent as-is.
+// Scoped + wanted agent inside the scope -> that agent. Scoped +
+// wanted agent outside -> an empty id list (no rows). Scoped + no
+// wanted agent -> the whole in-scope id list.
+function ccReportAgentArgs(ccScope, wantedAgentId) {
+    if (!ccScope) return { agentId: wantedAgentId || null, agentIds: undefined };
+    if (wantedAgentId) {
+        return ccScope.agentIds.includes(wantedAgentId)
+            ? { agentId: wantedAgentId, agentIds: undefined }
+            : { agentId: null, agentIds: [] };
+    }
+    return { agentId: null, agentIds: ccScope.agentIds };
+}
+
 // The call exception to read scoping: an agent working a call with a
 // customer may open that customer's record even when a colleague
 // owns it — the screen pop must never land on a locked page. Covers
@@ -7032,10 +7069,12 @@ app.get('/api/admin/reports/agent_logs', capGuard('pages.reports'), async (req, 
     const event = ['login', 'pause'].indexOf(req.query.event) !== -1
         ? req.query.event : null;
     try {
+        const ccArgs = ccReportAgentArgs(await ccCallScope(req), parseInt(req.query.agent_id, 10) || null);
         const data = await db.agentLogs({
             from: req.query.from,
             to: req.query.to,
-            agentId: parseInt(req.query.agent_id, 10) || null,
+            agentId: ccArgs.agentId,
+            agentIds: ccArgs.agentIds,
             eventType: event,
             offset: (page - 1) * perPage,
             perPage: perPage,
@@ -7065,10 +7104,12 @@ app.get('/api/admin/reports/pause_summary', capGuard('pages.reports'), async (re
 // The numbers of the summary cards of the agent log.
 app.get('/api/admin/reports/agent_summary', capGuard('pages.reports'), async (req, res) => {
     try {
+        const ccArgs = ccReportAgentArgs(await ccCallScope(req), parseInt(req.query.agent_id, 10) || null);
         res.json(await db.agentSummary({
             from: req.query.from,
             to: req.query.to,
-            agentId: parseInt(req.query.agent_id, 10) || null,
+            agentId: ccArgs.agentId,
+            agentIds: ccArgs.agentIds,
         }));
     } catch (e) {
         console.error('the agent summary could not be read: ' + e.message);
@@ -7080,10 +7121,17 @@ app.get('/api/admin/reports/agent_summary', capGuard('pages.reports'), async (re
 // ---- New categorized reports ----
 app.get('/api/admin/reports/agent_performance', capGuard('pages.reports'), async (req, res) => {
     try {
-        const rows = await db.reportAgentPerformance({
+        const ccScope = await ccCallScope(req);
+        const ccArgs = ccReportAgentArgs(ccScope, parseInt(req.query.agent_id, 10) || null);
+        let rows = await db.reportAgentPerformance({
             from: req.query.from, to: req.query.to,
-            agentId: parseInt(req.query.agent_id, 10) || null,
+            agentId: ccArgs.agentId,
         });
+        if (ccScope) {
+            rows = (ccArgs.agentIds && !ccArgs.agentIds.length)
+                ? []
+                : rows.filter((r) => ccScope.exts.has(String(r.extension || '')));
+        }
         // enrich talk time/avg from queue_log
         try {
             const events = db.readQueueLogEvents ? db.readQueueLogEvents(req.query.from, req.query.to) : null;
@@ -7198,10 +7246,12 @@ function recordingPathFor(calldate, file) {
 app.get('/api/admin/recordings', capGuard('pages.recordings'), async (req, res) => {
     try {
         const q = req.query || {};
+        const ccScope = await ccCallScope(req);
         const out = await db.listRecordings({
             from: q.from, to: q.to, agentExt: q.agent, queue: q.queue,
             caller: q.caller, rating: q.rating,
             limit: q.limit, offset: q.offset,
+            onlyExts: ccScope ? [...ccScope.exts] : undefined,
         });
         for (const row of out.rows) row.exists = !!recordingPathFor(row.datetime, row.file);
         res.json(out);
@@ -7224,6 +7274,13 @@ app.post('/api/admin/recordings/rate', async (req, res) => {
         }
         const row = await db.findRecordingRow(file);
         if (!row) return res.status(404).json({ error: 'recording not found in the CDR' });
+        const ccScope = await ccCallScope(req);
+        if (ccScope) {
+            const rowExt = crmExtFromChannel(row.dstchannel) || crmExtFromChannel(row.channel);
+            if (!rowExt || !ccScope.exts.has(String(rowExt))) {
+                return res.status(403).json({ error: 'this recording is outside your data scope' });
+            }
+        }
         const ratedBy = (req.issabelSupervisor && req.issabelSupervisor.issabel_user) || 'admin';
         await db.setRecordingRating(file, stars, ratedBy, row.calldate,
             b.agent_ext ? String(b.agent_ext) : null);
@@ -7240,6 +7297,13 @@ app.get('/api/admin/recordings/file', capGuard((req) => ['pages.recordings', Str
         if (!file) return res.status(400).json({ error: 'file is required' });
         const row = await db.findRecordingRow(file);
         if (!row) return res.status(404).json({ error: 'recording not found in the CDR' });
+        const ccScope = await ccCallScope(req);
+        if (ccScope) {
+            const rowExt = crmExtFromChannel(row.dstchannel) || crmExtFromChannel(row.channel);
+            if (!rowExt || !ccScope.exts.has(String(rowExt))) {
+                return res.status(403).json({ error: 'this recording is outside your data scope' });
+            }
+        }
         const full = recordingPathFor(row.calldate, row.recordingfile);
         if (!full) return res.status(404).json({ error: 'the recording file is not on disk' });
         const stat = fs.statSync(full);
@@ -7311,7 +7375,8 @@ app.get('/api/admin/reports/outbound_calls', capGuard('pages.reports'), async (r
         const page = Math.max(1, parseInt(req.query.page,10)||1);
         const perPage = Math.min(10000, Math.max(1, parseInt(req.query.per_page,10)||50));
         const all = req.query.all === '1';
-        const params = { from:req.query.from, to:req.query.to, agentId: parseInt(req.query.agent_id,10)||null };
+        const ccArgs = ccReportAgentArgs(await ccCallScope(req), parseInt(req.query.agent_id,10)||null);
+        const params = { from:req.query.from, to:req.query.to, agentId: ccArgs.agentId, agentIds: ccArgs.agentIds };
         if (all) {
             const data = await db.reportOutboundCalls(Object.assign({}, params, {limit:100000, offset:0}));
             // need total count - approximate by returning rows length; better count
@@ -7326,7 +7391,9 @@ app.get('/api/admin/reports/outbound_calls', capGuard('pages.reports'), async (r
 
 app.get('/api/admin/reports/filters', capGuard('pages.reports'), async (req, res) => {
     try {
-        const agents = await db.allAgents();
+        let agents = await db.allAgents();
+        const ccScope = await ccCallScope(req);
+        if (ccScope) agents = agents.filter((a) => ccScope.agentIds.includes(Number(a.id)));
         let queues = [];
         try { queues = await db.allAgentQueues(); } catch(e) {}
         // also from config
@@ -7548,7 +7615,14 @@ app.get('/api/admin/live_state', capGuard('pages.monitor'), async (req, res) => 
     } catch (e) {
         console.error('the database is not reachable: ' + e.message);
     }
-    const agents = liveAgents();
+    let agents = liveAgents();
+    // calls.view scope: a scoped supervisor sees only his scope's
+    // agents on the monitor (queues and global KPIs stay whole).
+    const ccScope = await ccCallScope(req);
+    if (ccScope) {
+        agents = agents.filter((a) => ccScope.exts.has(String(a.extension || '')));
+        known = known.filter((k) => ccScope.agentIds.includes(Number(k.agentId)));
+    }
     const kpis = Object.assign({}, queueSnapshot.kpis);
     kpis.agents_logged = agents.length;
     kpis.agents_paused = agents.filter(a => a.status === 'pause').length;

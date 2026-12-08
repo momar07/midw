@@ -818,6 +818,7 @@ const PERMISSION_DEFAULTS = {
     'quotations.edit': { agent: 'own', supervisor: 'any' },
     'quotations.catalog': { agent: 'none', supervisor: 'any' },
     'campaigns.edit': { agent: 'own', supervisor: 'any' },
+    'calls.view': { agent: 'any', supervisor: 'any' },
 };
 let permCache = null;
 let permCacheAt = 0;

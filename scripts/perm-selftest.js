@@ -180,7 +180,7 @@ const FG2 = 990002;
             // The WhatsApp module entered the matrix (2026-12-09):
             // six page caps, each mapped to its Issabel menu resource
             // for the reachability warnings.
-            check('the catalog holds 52 capabilities', perm.CATALOG.length === 52, 'got ' + perm.CATALOG.length);
+            check('the catalog holds 53 capabilities', perm.CATALOG.length === 53, 'got ' + perm.CATALOG.length);
             check('six whatsapp page caps, all in the page layer',
                 perm.WA_PAGE_CAPS.length === 6
                 && perm.WA_PAGE_CAPS.every((k) => perm.CATALOG_BY_KEY[k] && perm.CATALOG_BY_KEY[k].layer === 'page'));
@@ -212,6 +212,37 @@ const FG2 = 990002;
                 again === 0, 'second run wrote ' + again);
             await perm.saveGroupFlags(actor, [{ group: FG1, flag: 'wa_supervisor', value: false }]);
             await perm.saveChanges(actor, perm.WA_PAGE_CAPS.map((k) => ({ group: FG1, capability: k, value: '' })));
+        }
+
+        // ------------------------------------------------ call-center data cap
+        console.log('· call-center data cap');
+        {
+            // calls.view (phase 3 completion, 2026-12-09): a data cap
+            // anchored on the call's agent, governing the monitor,
+            // recordings and the per-agent reports.
+            check('calls.view is a data capability in the catalog',
+                perm.CATALOG.some((c) => c.key === 'calls.view' && c.layer === 'data'));
+            check('scope values validate for calls.view',
+                perm.validValue('calls.view', 'any') === true
+                && perm.validValue('calls.view', 'own') === true
+                && perm.validValue('calls.view', 'groups:' + FG2) === true);
+            // the one-time backfill seeds 'any' (today's visibility)
+            // for groups in the matrix and never overwrites a scope.
+            await perm.saveChanges(actor, [
+                { group: FG1, capability: 'tickets.edit', value: 'own' },
+                { group: FG2, capability: 'calls.view', value: 'own' },
+            ]);
+            await perm.backfillCallsView();
+            const mc1 = await perm.loadMatrix();
+            check('the calls.view backfill seeds any where unset',
+                (mc1[FG1] || {})['calls.view'] === 'any', JSON.stringify(mc1[FG1] || {}));
+            check('the calls.view backfill never overwrites a set scope',
+                (mc1[FG2] || {})['calls.view'] === 'own', JSON.stringify(mc1[FG2] || {}));
+            await perm.saveChanges(actor, [
+                { group: FG1, capability: 'tickets.edit', value: 'none' },
+                { group: FG1, capability: 'calls.view', value: '' },
+                { group: FG2, capability: 'calls.view', value: '' },
+            ]);
         }
 
         // ------------------------------------------------ supervisor derivation

@@ -477,6 +477,13 @@ async function agentLogs(query) {
     if (query.agentId) {
         where.push('l.agent_id = ?');
         values.push(query.agentId);
+    } else if (Array.isArray(query.agentIds)) {
+        // calls.view scope (phase 3): restrict to the in-scope agents
+        if (!query.agentIds.length) where.push('1 = 0');
+        else {
+            where.push('l.agent_id IN (' + query.agentIds.map(() => '?').join(',') + ')');
+            for (const id of query.agentIds) values.push(Number(id) || 0);
+        }
     }
     // unpause/logout rows are pairing markers only (used to compute end_time/duration);
     // never return them as Agent Log rows.
@@ -523,6 +530,13 @@ async function agentSummary(query) {
     if (query.agentId) {
         where.push('l.agent_id = ?');
         values.push(query.agentId);
+    } else if (Array.isArray(query.agentIds)) {
+        // calls.view scope (phase 3): restrict to the in-scope agents
+        if (!query.agentIds.length) where.push('1 = 0');
+        else {
+            where.push('l.agent_id IN (' + query.agentIds.map(() => '?').join(',') + ')');
+            for (const id of query.agentIds) values.push(Number(id) || 0);
+        }
     }
     const whereSql = where.length ? ' WHERE ' + where.join(' AND ') : '';
     const [rows] = await pool.execute(
@@ -888,12 +902,20 @@ async function reportRequeueAbuseLog({ from, to, agent, queue, reason, limit, of
     return { rows };
 }
 
-async function reportOutboundCalls({ from, to, agentId, limit, offset, countOnly }) {
+async function reportOutboundCalls({ from, to, agentId, agentIds, limit, offset, countOnly }) {
     const { f, t } = buildDateRange(from, to);
     let extList = [];
     if (agentId) {
         const [a] = await pool.execute('SELECT username, sip_extension FROM cc_agents WHERE id=?', [agentId]);
         if (a.length) extList = [{ ext: a[0].sip_extension, name: a[0].username }];
+    } else if (Array.isArray(agentIds)) {
+        // calls.view scope (phase 3): only the in-scope agents' calls
+        if (agentIds.length) {
+            const [a] = await pool.execute(
+                'SELECT username, sip_extension FROM cc_agents WHERE id IN ('
+                + agentIds.map(() => '?').join(',') + ')', agentIds.map((x) => Number(x) || 0));
+            extList = a.map(x=>({ext:x.sip_extension,name:x.username}));
+        }
     } else {
         const [a] = await pool.execute('SELECT username, sip_extension FROM cc_agents');
         extList = a.map(x=>({ext:x.sip_extension,name:x.username}));
@@ -1209,6 +1231,15 @@ async function listRecordings(opts) {
             rated_at: rating ? rating.rated_at : null,
         });
     }
+    // calls.view scope (phase 3): a scoped viewer only ever sees
+    // the in-scope agents' recordings — applied before the facets
+    // so the filter dropdowns do not leak out-of-scope agents.
+    if (Array.isArray(o.onlyExts)) {
+        const allow = new Set(o.onlyExts.map(String));
+        for (let i = all.length - 1; i >= 0; i--) {
+            if (!all[i].agent_ext || !allow.has(String(all[i].agent_ext))) all.splice(i, 1);
+        }
+    }
     // facets over the whole date range (before the agent/queue/rating filters)
     const agentFacet = new Map(), queueFacet = new Map();
     for (const r of all) {
@@ -1247,7 +1278,7 @@ async function listRecordings(opts) {
 
 async function findRecordingRow(file) {
     const [rows] = await pool.execute(
-        'SELECT calldate, recordingfile FROM asteriskcdrdb.cdr '
+        'SELECT calldate, recordingfile, channel, dstchannel FROM asteriskcdrdb.cdr '
         + 'WHERE recordingfile = ? ORDER BY billsec DESC LIMIT 1', [String(file)]);
     return rows.length ? rows[0] : null;
 }
