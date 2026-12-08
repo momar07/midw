@@ -1463,7 +1463,9 @@ app.get('/api/crm/phonebar/wrapup', async (req, res) => {
         const [rows] = await crmdb.pool.execute(
             'SELECT code, label, color, requires_follow_up FROM crm_dispositions WHERE is_active = 1 ORDER BY sort_order, id');
         res.json({
-            enabled: !!Number(settings.dispositions_enabled),
+            // The phonebar's single gate: dispositions on AND the
+            // per-company popup switch on. Off = no popup, no badge.
+            enabled: !!Number(settings.dispositions_enabled) && !!Number(settings.wrapup_popup_enabled),
             required: !!Number(settings.dispositions_required),
             seconds,
             dispositions: rows,
@@ -2934,6 +2936,9 @@ app.put('/api/crm/settings', capGuard('settings.manage'), async (req, res) => {
             const s = parseInt(b.wrapup_popup_seconds, 10);
             if (!Number.isFinite(s) || s < 0 || s > 120) return res.status(400).json({ error: 'wrap-up seconds out of range (0-120)' });
             await crmdb.setSetting('wrapup_popup_seconds', s);
+        }
+        if (b.wrapup_popup_enabled !== undefined) {
+            await crmdb.setSetting('wrapup_popup_enabled', b.wrapup_popup_enabled ? 1 : 0);
         }
         if (b.quo_tax_enabled !== undefined) {
             await crmdb.setSetting('quo_tax_enabled', b.quo_tax_enabled ? 1 : 0);

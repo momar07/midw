@@ -737,6 +737,10 @@ const SETTINGS_DEFAULTS = {
     // at login. The call-blocking itself is Asterisk's native queue
     // wrapuptime — the two values should be kept equal.
     wrapup_popup_seconds: 4,
+    // Per-company kill switch for the phonebar popup itself (his ask,
+    // 2026-12-08): some companies do not want it at all. Off = the
+    // phonebar shows no popup and no badge; the web wrap-up remains.
+    wrapup_popup_enabled: 1,
     // Quotations: tax, validity and follow-up defaults plus the
     // company block printed on the document — all Settings options.
     quo_tax_enabled: 0,
