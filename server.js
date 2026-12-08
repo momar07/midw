@@ -5031,7 +5031,15 @@ app.get('/api/crm/tickets/:id/workspace', async (req, res) => {
             'SELECT t.*, c.full_name AS customer_name, c.primary_phone AS customer_phone, a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext, ca.username AS created_by_agent_name '
             + 'FROM crm_tickets t LEFT JOIN crm_customers c ON c.id=t.customer_id LEFT JOIN asterisk.cc_agents a ON a.id=t.assigned_agent_id LEFT JOIN asterisk.cc_agents ca ON ca.id=t.created_by_agent_id WHERE t.id=? LIMIT 1', [id]);
         if (!tRows.length) return res.status(404).json({ error: 'not found' });
-        if (!(await crmCan(req, 'tickets.edit', tRows[0].assigned_agent_id, tRows[0].created_by_agent_id))) return res.status(403).json({ error: 'not your ticket' });
+        // Access mode: 'edit' for the owner-side scope, 'collaborate'
+        // for an agent who may only note & move the status on a
+        // colleague's ticket (owner's design, 2026-12-08). The SPA
+        // renders the workspace accordingly; the write endpoints
+        // enforce the same split server-side.
+        let wsAccess = null;
+        if (await crmCan(req, 'tickets.edit', tRows[0].assigned_agent_id, tRows[0].created_by_agent_id)) wsAccess = 'edit';
+        else if (await crmCan(req, 'tickets.collaborate', tRows[0].assigned_agent_id)) wsAccess = 'collaborate';
+        if (!wsAccess) return res.status(403).json({ error: 'not your ticket' });
         const ticket = tRows[0];
         const policies = await crmdb.slaPolicies();
         ticket.sla = crmdb.slaStateFor(ticket, policies);
@@ -5075,7 +5083,7 @@ app.get('/api/crm/tickets/:id/workspace', async (req, res) => {
             if (mi.length) merged_into = mi[0];
         }
         res.json({
-            ok: true, ticket, policy,
+            ok: true, ticket, policy, access: wsAccess,
             customer: cRows[0] || null, tags, comments, logs, tasks, templates,
             merged_from, merged_into,
         });
@@ -5093,7 +5101,13 @@ app.post('/api/crm/tickets/:id/comments', async (req, res) => {
         const [tRows] = await crmdb.pool.execute('SELECT id, customer_id, ticket_number, assigned_agent_id FROM crm_tickets WHERE id = ? LIMIT 1', [id]);
         if (!tRows.length) return res.status(404).json({ error: 'not found' });
         if (!(await crmCan(req, 'tickets.edit', tRows[0].assigned_agent_id))) {
-            return res.status(403).json({ error: 'This ticket belongs to another agent — only its assignee or a supervisor can comment on it.' });
+            // Collaborators may add INTERNAL notes on a colleague's
+            // ticket; logging customer contact stays with the owner.
+            const collabOk = kind === 'internal'
+                && (await crmCan(req, 'tickets.collaborate', tRows[0].assigned_agent_id));
+            if (!collabOk) {
+                return res.status(403).json({ error: 'This ticket belongs to another agent — only its assignee or a supervisor can comment on it.' });
+            }
         }
         const authorId = (req.crmAuth && req.crmAuth.agent_id) ? req.crmAuth.agent_id : null;
         const authorLabel = (req.crmAuth && req.crmAuth.agent_name) ? req.crmAuth.agent_name
@@ -5229,10 +5243,22 @@ app.patch('/api/crm/tickets/:id', async (req, res) => {
         const [curRows] = await crmdb.pool.execute('SELECT * FROM crm_tickets WHERE id=? LIMIT 1', [id]);
         if (!curRows.length) return res.status(404).json({ error: 'not found' });
         const cur = curRows[0];
-        if (!(await crmCan(req, 'tickets.edit', cur.assigned_agent_id))) {
-            return res.status(403).json({ error: 'This ticket belongs to another agent — only its assignee or a supervisor can change it.' });
-        }
         const b = req.body || {};
+        if (!(await crmCan(req, 'tickets.edit', cur.assigned_agent_id))) {
+            // Collaborator path: with the tickets.collaborate scope
+            // over the assignee, an agent may change ONLY the status
+            // of a colleague's ticket — never TO Closed, never out of
+            // Closed, and no other field (owner's design, 2026-12-08).
+            const keys = Object.keys(b).filter(k => k !== 'note');
+            const target = String(b.status || '');
+            const collabOk = keys.length === 1 && keys[0] === 'status'
+                && ['Open', 'In Progress', 'Waiting Customer', 'Escalated', 'Closed'].indexOf(target) !== -1
+                && target !== 'Closed' && cur.status !== 'Closed'
+                && (await crmCan(req, 'tickets.collaborate', cur.assigned_agent_id));
+            if (!collabOk) {
+                return res.status(403).json({ error: 'This ticket belongs to another agent — only its assignee or a supervisor can change it.' });
+            }
+        }
         const fields = []; const vals = [];
         let newStatus = cur.status;
         if (b.status !== undefined) { const st = ['Open','In Progress','Waiting Customer','Escalated','Closed'].indexOf(String(b.status))!==-1 ? String(b.status) : cur.status; fields.push('status=?'); vals.push(st); newStatus = st; }

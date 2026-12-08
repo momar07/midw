@@ -151,6 +151,29 @@ const FG2 = 990002;
             ]);
         }
 
+        // ------------------------------------------------ collaborate cap
+        console.log('· collaborate cap');
+        {
+            // tickets.collaborate is its own data cap, independent of
+            // tickets.edit: a group can hold collaborate without edit
+            // (note & status on colleagues' tickets, nothing more).
+            check('collaborate is a data capability in the catalog',
+                perm.CATALOG.some((c) => c.key === 'tickets.collaborate' && c.layer === 'data'));
+            check('a scope value validates for collaborate', perm.validValue('tickets.collaborate', 'any') === true);
+            await perm.saveChanges(actor, [
+                { group: FG1, capability: 'tickets.collaborate', value: 'any' },
+                { group: FG1, capability: 'tickets.edit', value: 'own' },
+            ]);
+            const mc = await perm.loadMatrix();
+            check('collaborate stores independently of edit',
+                (mc[FG1] || {})['tickets.collaborate'] === 'any' && (mc[FG1] || {})['tickets.edit'] === 'own',
+                JSON.stringify(mc[FG1] || {}));
+            await perm.saveChanges(actor, [
+                { group: FG1, capability: 'tickets.collaborate', value: '' },
+                { group: FG1, capability: 'tickets.edit', value: 'none' },
+            ]);
+        }
+
         // ------------------------------------------------ supervisor derivation
         console.log('· supervisor derivation');
         {

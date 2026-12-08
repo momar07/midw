@@ -793,6 +793,7 @@ const PERMISSION_DEFAULTS = {
     'customers.assign': { agent: 'none', supervisor: 'any' },
     'customers.claim': { agent: 'own', supervisor: 'any' },
     'tickets.edit': { agent: 'own', supervisor: 'any' },
+    'tickets.collaborate': { agent: 'none', supervisor: 'any' },
     'tickets.claim': { agent: 'own', supervisor: 'any' },
     'tickets.bulk': { agent: 'none', supervisor: 'any' },
     'tickets.transfer': { agent: 'own', supervisor: 'any' },

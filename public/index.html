@@ -5658,14 +5658,15 @@ function renderTicketWorkspace() {
   const slaBadges = sla
     ? crmSlaBadge(sla.response, 'Resp') + ' ' + crmSlaBadge(sla.resolve, 'Resolve')
     : '<span class="text-muted small">—</span>';
+  const collab = crmWs.access === 'collaborate';
   const agentOpts = ['<option value="0"' + (!t.assigned_agent_id ? ' selected' : '') + '>Unassigned</option>']
     .concat((crmAgentsList || []).map(a => '<option value="' + a.id + '"' + (String(t.assigned_agent_id) === String(a.id) ? ' selected' : '') + '>' + escapeHtml(a.agent_name || a.username || ('Agent #' + a.id)) + '</option>')).join('');
-  const statusOpts = ['Open', 'In Progress', 'Waiting Customer', 'Escalated', 'Closed']
+  const statusOpts = (collab ? ['Open', 'In Progress', 'Waiting Customer', 'Escalated'] : ['Open', 'In Progress', 'Waiting Customer', 'Escalated', 'Closed'])
     .map(s => '<option' + (t.status === s ? ' selected' : '') + '>' + s + '</option>').join('');
   const prioOpts = ['Low', 'Medium', 'High', 'Urgent']
     .map(s => '<option' + (t.priority === s ? ' selected' : '') + '>' + s + '</option>').join('');
   const myId = (authMode === 'agent' && currentAgent && currentAgent.id) ? currentAgent.id : null;
-  const showClaim = !!(myId && String(t.assigned_agent_id || '') !== String(myId) && t.status !== 'Closed');
+  const showClaim = !!(!collab && myId && String(t.assigned_agent_id || '') !== String(myId) && t.status !== 'Closed');
   const entries = [];
   (crmWs.comments || []).forEach(cm => entries.push({ ts: cm.created_at, kind: cm.kind, html:
     (cm.kind === 'internal'
@@ -5697,13 +5698,14 @@ function renderTicketWorkspace() {
   const tasksHtml = (crmWs.tasks || []).length ? crmWs.tasks.map(tk => {
     const overdue = tk.status === 'Open' && tk.due_at && new Date(String(tk.due_at).replace(' ', 'T')).getTime() < Date.now();
     return '<div class="py-1 border-bottom"><div class="small">' + (tk.status === 'Done' ? '☑' : '☐') + ' ' + escapeHtml(tk.title)
-      + (tk.status === 'Open' ? ' <button class="btn btn-sm btn-outline-success py-0 px-1 ms-1" onclick="twTaskDone(' + tk.id + ')">Done</button>' : '')
+      + (tk.status === 'Open' && !collab ? ' <button class="btn btn-sm btn-outline-success py-0 px-1 ms-1" onclick="twTaskDone(' + tk.id + ')">Done</button>' : '')
       + '</div><div class="small ' + (overdue ? 'text-danger fw-bold' : 'text-muted') + '">' + (tk.due_at ? 'due ' + escapeHtml(crmFmtDate(tk.due_at)) + (overdue ? ' · overdue' : '') : 'no due date') + (tk.assigned_agent_name ? ' · ' + escapeHtml(tk.assigned_agent_name) : '') + '</div></div>';
   }).join('') : '<div class="text-muted small">No tasks on this ticket yet.</div>';
   const initials = (c.full_name || '?').split(/\s+/).map(w => w.charAt(0)).slice(0, 2).join('').toUpperCase();
   const tagChips = (crmWs.tags || []).map(tg => '<span class="badge bg-light text-dark border">' + escapeHtml(tg.name) + '</span>').join(' ');
   body.innerHTML =
-    '<div class="card mb-2"><div class="card-body py-3">'
+    (collab ? '<div class="alert alert-info py-2 px-3 small mb-2">🤝 You are collaborating on ' + escapeHtml(t.assigned_agent_name || 'a colleague') + '&rsquo;s ticket — you can add internal notes and change the status, but not close it or take it over.</div>' : '')
+    + '<div class="card mb-2"><div class="card-body py-3">'
     + '<div class="d-flex flex-wrap gap-2 align-items-start"><div class="flex-grow-1" style="min-width:260px">'
     + '<div class="fs-5 fw-bold">' + escapeHtml(t.ticket_number || ('#' + t.id)) + ' · ' + escapeHtml(t.subject || '(no subject)') + '</div>'
     + '<div class="mt-1 d-flex flex-wrap gap-1"><span class="badge bg-info text-dark">' + escapeHtml(t.status || 'Open') + '</span> ' + twPriorityBadge(t.priority)
@@ -5713,15 +5715,15 @@ function renderTicketWorkspace() {
     + '</div><div class="text-end"><div class="small text-muted">SLA</div><div class="mt-1">' + slaBadges + '</div>'
     + '<div class="small text-muted mt-1">Assignee: <strong class="text-dark">' + escapeHtml(t.assigned_agent_name || '—') + '</strong></div></div></div>'
     + '<div class="d-flex flex-wrap gap-2 mt-3 pt-2 border-top align-items-center">'
-    + '<select class="form-select form-select-sm" style="width:auto" onchange="twPatch(\'status\', this.value)">' + statusOpts + '</select>'
-    + '<select class="form-select form-select-sm" style="width:auto" onchange="twAssign(this.value)">' + agentOpts + '</select>'
-    + '<select class="form-select form-select-sm" style="width:auto" onchange="twPatch(\'priority\', this.value)">' + prioOpts + '</select>'
-    + '<input type="datetime-local" class="form-control form-control-sm" style="width:auto" value="' + escapeHtml(t.due_at ? String(t.due_at).replace(' ', 'T').slice(0, 16) : '') + '" onchange="twPatch(\'due_at\', this.value)">'
+    + '<select class="form-select form-select-sm" style="width:auto" onchange="twPatch(\'status\', this.value)"' + (collab && t.status === 'Closed' ? ' disabled' : '') + '>' + statusOpts + '</select>'
+    + '<select class="form-select form-select-sm" style="width:auto" onchange="twAssign(this.value)"' + (collab ? ' disabled' : '') + '>' + agentOpts + '</select>'
+    + '<select class="form-select form-select-sm" style="width:auto" onchange="twPatch(\'priority\', this.value)"' + (collab ? ' disabled' : '') + '>' + prioOpts + '</select>'
+    + '<input type="datetime-local" class="form-control form-control-sm" style="width:auto" value="' + escapeHtml(t.due_at ? String(t.due_at).replace(' ', 'T').slice(0, 16) : '') + '" onchange="twPatch(\'due_at\', this.value)"' + (collab ? ' disabled' : '') + '>'
     + '<span class="flex-grow-1"></span>'
     + (showClaim ? '<button class="btn btn-sm btn-outline-primary" onclick="twClaim()">Claim</button>' : '')
-    + '<button class="btn btn-sm btn-outline-secondary" onclick="document.getElementById(\'tw-task-title\').focus()">+ Task</button>'
+    + (collab ? '' : '<button class="btn btn-sm btn-outline-secondary" onclick="document.getElementById(\'tw-task-title\').focus()">+ Task</button>')
     + ((authMode !== 'agent' || window.crmIsSupervisor) && t.status !== 'Closed' ? '<button class="btn btn-sm btn-outline-secondary" onclick="twMerge()">Merge…</button>' : '')
-    + (t.status !== 'Closed' ? '<button class="btn btn-sm btn-success" onclick="twPatch(\'status\', \'Closed\')">Close ticket</button>' : '')
+    + (!collab && t.status !== 'Closed' ? '<button class="btn btn-sm btn-success" onclick="twPatch(\'status\', \'Closed\')">Close ticket</button>' : '')
     + '</div></div></div>'
     + (crmWs.merged_into ? '<div class="alert alert-warning py-2 px-3 d-flex flex-wrap justify-content-between align-items-center gap-2"><span>⤵ This ticket was merged into <strong>' + escapeHtml(crmWs.merged_into.ticket_number || ('#' + crmWs.merged_into.id)) + '</strong> and closed — its comments and tasks live there now.</span><button class="btn btn-sm btn-primary" onclick="openTicketWorkspace(' + crmWs.merged_into.id + ')">Open ' + escapeHtml(crmWs.merged_into.ticket_number || 'the ticket') + '</button></div>' : '')
     + '<div class="row g-2"><div class="col-lg-8">'
@@ -5736,7 +5738,7 @@ function renderTicketWorkspace() {
     + '<button class="btn btn-sm rounded-pill' + (crmWsFilter === 'all' ? ' btn-primary' : ' btn-outline-secondary') + '" onclick="twSetFilter(\'all\')">All</button>'
     + '<button class="btn btn-sm rounded-pill' + (crmWsFilter === 'internal' ? ' btn-primary' : ' btn-outline-secondary') + '" onclick="twSetFilter(\'internal\')">Internal notes</button>'
     + '<button class="btn btn-sm rounded-pill' + (crmWsFilter === 'customer' ? ' btn-primary' : ' btn-outline-secondary') + '" onclick="twSetFilter(\'customer\')">Customer contact</button></div>'
-    + '<div class="d-flex gap-2 mb-2"><select id="tw-kind" class="form-select form-select-sm" style="width:auto"><option value="internal">Internal note</option><option value="customer">Customer contact</option></select>'
+    + '<div class="d-flex gap-2 mb-2"><select id="tw-kind" class="form-select form-select-sm" style="width:auto"><option value="internal">Internal note</option>' + (collab ? '' : '<option value="customer">Customer contact</option>') + '</select>'
     + '<select class="form-select form-select-sm" style="width:auto" onchange="twApplyTemplate(this)">' + tplOpts + '</select>'
     + '<button class="btn btn-sm btn-outline-secondary" onclick="twSaveTemplate()">Save text as template</button></div>'
     + '<textarea id="tw-text" class="form-control" rows="2" placeholder="Write a note for the team, or log what you told the customer…"></textarea>'
@@ -5762,7 +5764,7 @@ function renderTicketWorkspace() {
     + (t.wa_ref ? '<div class="d-flex justify-content-between py-1"><span class="text-muted">WhatsApp ref</span><span>' + escapeHtml(t.wa_ref) + '</span></div>' : '')
     + '</div>' + slaBar + '</div></div>'
     + '<div class="card mb-2"><div class="card-body py-3"><div class="fw-bold mb-1">Tasks on this ticket</div>' + tasksHtml
-    + '<div class="d-flex gap-1 mt-2"><input id="tw-task-title" class="form-control form-control-sm" placeholder="New task title…"><input id="tw-task-due" type="date" class="form-control form-control-sm" style="width:140px;flex:none"><button class="btn btn-sm btn-primary" onclick="twAddTask()">Add</button></div>'
+    + (collab ? '' : '<div class="d-flex gap-1 mt-2"><input id="tw-task-title" class="form-control form-control-sm" placeholder="New task title…"><input id="tw-task-due" type="date" class="form-control form-control-sm" style="width:140px;flex:none"><button class="btn btn-sm btn-primary" onclick="twAddTask()">Add</button></div>')
     + '</div></div>'
     + '</div></div>';
   twApplyFilter();
@@ -6722,6 +6724,7 @@ const CRM_PERM_LABELS = {
   'customers.assign': 'Change a customer owner',
   'customers.claim': 'Claim an unowned customer',
   'tickets.edit': 'Edit / comment on a ticket',
+  'tickets.collaborate': 'Collaborate on a ticket (note & status only)',
   'tickets.claim': 'Claim a ticket',
   'tickets.bulk': 'Bulk actions on tickets',
   'tickets.transfer': 'Transfer a ticket',

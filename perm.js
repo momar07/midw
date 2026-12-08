@@ -36,6 +36,7 @@ const DATA_LABELS = {
     'customers.assign': 'Change a customer owner',
     'customers.claim': 'Claim an unowned customer',
     'tickets.edit': 'Edit / comment on a ticket',
+    'tickets.collaborate': 'Collaborate on a ticket (note & status only)',
     'tickets.claim': 'Claim a ticket',
     'tickets.bulk': 'Bulk actions on tickets',
     'tickets.transfer': 'Transfer a ticket',
