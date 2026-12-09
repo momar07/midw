@@ -1860,6 +1860,15 @@ app.post('/api/crm/phonebar/wrapup', async (req, res) => {
             ref_type: 'interaction', ref_id: ins.insertId,
             actor_label: agentName || null,
         });
+        // This branch races ahead of the 60s scanner, so it creates
+        // the timeline row itself — but the plain title above carries
+        // no outcome. The refresh rewrites it with the disposition
+        // label and the notes as detail, exactly like the update
+        // path; without it the 360 showed the call with no
+        // disposition (his live report, 2026-12-09 23:10).
+        await crmRefreshCallTimeline(
+            { id: ins.insertId, customer_id: cust.id, direction, agent_name: agentName, agent_ext: agentExt, cdr_uniqueid: uid },
+            disposition, notes);
         await crmdb.markFirstContact(cust.id);
         await applyRules(ins.insertId, cust.id);
         return res.json({ ok: true, stored: true, interaction_id: ins.insertId, customer_id: cust.id });
@@ -2424,9 +2433,20 @@ async function crmRefreshCallTimeline(interaction, dispositionCode, notes) {
             + (interaction.agent_name ? ' · ' + interaction.agent_name : interaction.agent_ext ? ' · ext ' + interaction.agent_ext : '')
             + durTxt
             + (label ? ' · ' + label : '');
-        await crmdb.pool.execute(
+        const [upd] = await crmdb.pool.execute(
             "UPDATE crm_timeline SET title = ?, detail = ? WHERE ref_type = 'interaction' AND ref_id = ?",
             [title, notes ? String(notes) : null, interaction.id]);
+        if (!upd.affectedRows && interaction.customer_id) {
+            // No timeline row existed (the producing flow's write was
+            // lost): recreate it, or the call — and its outcome —
+            // never shows in the 360 at all.
+            await crmdb.timeline({
+                customer_id: interaction.customer_id, kind: 'call', title,
+                detail: notes ? String(notes) : null,
+                ref_type: 'interaction', ref_id: interaction.id,
+                actor_label: interaction.agent_name || null,
+            });
+        }
     } catch (e) { console.warn('crm timeline refresh: ' + e.message); }
 }
 
