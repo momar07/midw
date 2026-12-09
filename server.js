@@ -756,6 +756,7 @@ app.post('/api/login', async (req, res) => {
     const loginSettings = await crmdb.getSettings().catch(() => null);
     res.json({
         whatsapp_enabled: loginSettings && !Number(loginSettings.phonebar_whatsapp_enabled) ? 0 : 1,
+        team_enabled: loginSettings && loginSettings.team_chat_enabled != null && !Number(loginSettings.team_chat_enabled) ? 0 : 1,
         sip_extension: agent.sip_extension,
         sip_password: secret,
         sip_server_ip: config.sip.serverIp,
@@ -3135,6 +3136,9 @@ app.put('/api/crm/settings', capGuard('settings.manage'), async (req, res) => {
         }
         if (b.phonebar_whatsapp_enabled !== undefined) {
             await crmdb.setSetting('phonebar_whatsapp_enabled', b.phonebar_whatsapp_enabled ? 1 : 0);
+        }
+        if (b.team_chat_enabled !== undefined) {
+            await crmdb.setSetting('team_chat_enabled', b.team_chat_enabled ? 1 : 0);
         }
         if (b.quo_tax_enabled !== undefined) {
             await crmdb.setSetting('quo_tax_enabled', b.quo_tax_enabled ? 1 : 0);
@@ -9744,6 +9748,27 @@ if (config.ami.user) {
     ami.on('error', (e) => console.error('the ami failed: ' + e.message));
     ami.on('event', onAmiEvent);
 }
+
+// Team Chat (2026-12-09): internal agent chat — channels, DMs,
+// orders — living in teamchat.js; pushes ride the agent websocket
+// sessions (extension-keyed), reads/writes are agent-token HTTP.
+function pushTeamToAgents(agentIds, payload) {
+    for (const id of agentIds || []) {
+        db.findAgentById(id).then((agent) => {
+            if (!agent || agent.sip_extension == null) return;
+            const entry = sessions.get(String(agent.sip_extension));
+            if (entry && entry.ws && entry.ws.readyState === 1) {
+                try { entry.ws.send(JSON.stringify(payload)); } catch (_) { /* a dead socket drops the push */ }
+            }
+        }).catch(() => {});
+    }
+}
+require('./teamchat').registerTeamChat(app, {
+    db,
+    crmdb,
+    pushToAgents: pushTeamToAgents,
+    onlineExts: () => new Set([...sessions.keys()].map((k) => String(k))),
+});
 
 server.listen(config.port, () => {
     console.log('the call center middleware listens on http://0.0.0.0:' + config.port);

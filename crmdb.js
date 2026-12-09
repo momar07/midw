@@ -746,6 +746,7 @@ const SETTINGS_DEFAULTS = {
     // phonebar, no relayed updates, and no bridge traffic. The flag
     // rides the /api/login response into the agent state.
     phonebar_whatsapp_enabled: 1,
+    team_chat_enabled: 1,
     // Quotations: tax, validity and follow-up defaults plus the
     // company block printed on the document — all Settings options.
     quo_tax_enabled: 0,

@@ -975,6 +975,14 @@
             <div class="form-text">Off = companies that do not use WhatsApp: no WhatsApp button in the agents' phonebar, no chat updates, no bridge traffic. Agents pick the change up at their next login.</div>
           </div>
           <div class="col-md-6">
+            <label class="form-label fw-semibold">Team chat (agent to agent)</label>
+            <div class="form-check form-switch d-flex align-items-center gap-2">
+              <input class="form-check-input" type="checkbox" id="crm-set-team-chat">
+              <label class="form-check-label" for="crm-set-team-chat">Enabled</label>
+            </div>
+            <div class="form-text">The internal chat between agents in the phonebar (channels, direct messages, orders). Off = no Team icon in the bar. Agents pick the change up at their next login.</div>
+          </div>
+          <div class="col-md-6">
             <label class="form-label fw-semibold">Lead pool</label>
             <div class="d-flex gap-2 align-items-center">
               <span class="badge bg-secondary" id="crm-set-pool-count">…</span>
@@ -7085,6 +7093,7 @@ async function initCrmSettings() {
     if (el('crm-set-sla-minutes')) el('crm-set-sla-minutes').value = s.first_contact_sla_minutes || 120;
     if (el('crm-set-ring-seconds')) el('crm-set-ring-seconds').value = s.owner_ring_seconds || 20;
     if (el('crm-set-wa-phonebar')) el('crm-set-wa-phonebar').checked = s.phonebar_whatsapp_enabled == null ? true : !!Number(s.phonebar_whatsapp_enabled);
+    if (el('crm-set-team-chat')) el('crm-set-team-chat').checked = s.team_chat_enabled == null ? true : !!Number(s.team_chat_enabled);
     if (el('crm-set-w-results')) el('crm-set-w-results').value = s.kpi_w_results != null ? s.kpi_w_results : 30;
     if (el('crm-set-w-activity')) el('crm-set-w-activity').value = s.kpi_w_activity != null ? s.kpi_w_activity : 20;
     if (el('crm-set-w-pipeline')) el('crm-set-w-pipeline').value = s.kpi_w_pipeline != null ? s.kpi_w_pipeline : 20;
@@ -7201,6 +7210,7 @@ async function saveCrmSettings() {
       first_contact_sla_minutes: Number(el('crm-set-sla-minutes') ? el('crm-set-sla-minutes').value : 120),
       owner_ring_seconds: Number(el('crm-set-ring-seconds') ? el('crm-set-ring-seconds').value : 20),
       phonebar_whatsapp_enabled: el('crm-set-wa-phonebar') ? el('crm-set-wa-phonebar').checked : true,
+      team_chat_enabled: el('crm-set-team-chat') ? el('crm-set-team-chat').checked : true,
       kpi_w_results: Number(el('crm-set-w-results') ? el('crm-set-w-results').value : 30),
       kpi_w_activity: Number(el('crm-set-w-activity') ? el('crm-set-w-activity').value : 20),
       kpi_w_pipeline: Number(el('crm-set-w-pipeline') ? el('crm-set-w-pipeline').value : 20),
