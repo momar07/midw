@@ -1509,7 +1509,7 @@ async function crmCustomerHistoryByPhone(phone) {
     if (!customer) return null;
     const cid = customer.id;
     const [tickets] = await crmdb.pool.query(
-        'SELECT ticket_number, subject, status, priority, created_at, assigned_agent_id '
+        'SELECT id, ticket_number, subject, status, priority, created_at, assigned_agent_id '
         + 'FROM crm_tickets WHERE customer_id = ? ORDER BY created_at DESC LIMIT 10', [cid]);
     const [deals] = await crmdb.pool.query(
         'SELECT title, stage, value, expected_close, created_at, owner_agent_id '
@@ -1536,6 +1536,7 @@ async function crmCustomerHistoryByPhone(phone) {
             owner_name: customer.assigned_agent_id ? (nameById[customer.assigned_agent_id] || null) : null,
         },
         tickets: tickets.map((t) => ({
+            id: t.id,
             number: t.ticket_number, subject: t.subject, status: t.status,
             priority: t.priority, at: t.created_at,
             assignee: t.assigned_agent_id ? (nameById[t.assigned_agent_id] || null) : null,

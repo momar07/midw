@@ -1537,6 +1537,16 @@ function normalizeViewName(name) {
   if (name === 'crm-reports') return 'crm-reports';
   return name || 'monitor';
 }
+// Deep link from the phonebar history panel: #crm-tickets&ticket=<id>
+// opens that ticket's workspace once per page load.
+function applyCrmTicketDeepLink() {
+  const m = (location.hash || '').match(/[?&]ticket=(\d+)/);
+  if (!m || window.__crmDeepTicketDone) return;
+  window.__crmDeepTicketDone = true;
+  const id = parseInt(m[1], 10);
+  setTimeout(function () { try { openTicketWorkspace(id); } catch (e) {} }, 400);
+}
+
 function applyCrmDeepLinkLayout() {
   const h = (location.hash||'').replace(/^#/,'').split(/[?&]/)[0];
   const deep = (h === 'crm-customers' || h === 'crm-tickets' || h === 'crm-sales' || h === 'crm-reports');
@@ -1569,7 +1579,7 @@ function showView(name) {
     if (name === 'report-builder' && (authMode !== 'agent' || window.crmIsSupervisor)) { initReportBuilderView(); loadCustomReportsList(); }
     if (name === 'recordings' && (authMode !== 'agent' || window.crmIsSupervisor)) { initRecordingsView(); }
     if (name === 'crm') { initCrmView(); applyCrmDeepLinkLayout(); }
-    if (name === 'crm-tickets') { initCrmTicketsQueueView(); applyCrmDeepLinkLayout(); }
+    if (name === 'crm-tickets') { initCrmTicketsQueueView(); applyCrmDeepLinkLayout(); applyCrmTicketDeepLink(); }
     if (name === 'crm-ticket' && crmWsTicketId) { loadTicketWorkspace(); }
     if (name === 'crm-companies') { loadCrmCompanies(); }
     if (name === 'crm-my-tasks') { initTasksPage(); }
