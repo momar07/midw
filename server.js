@@ -1599,6 +1599,22 @@ app.get('/api/crm/phonebar/whatsapp-outcomes', async (req, res) => {
     }
 });
 
+// The phonebar's wrap-up pull (2026-12-09): when a finished call
+// reached the bar without its Asterisk uniqueid (the screen-pop push
+// was missed — outbound calls get no pop at all), the bar asks here
+// at hangup and gets the id from the AMI-fed tracker, so its save
+// can match the CDR exactly. Claimed records are handed out once.
+app.get('/api/crm/phonebar/call-id', async (req, res) => {
+    try {
+        const auth = req.crmAuth || {};
+        const agentExt = String(auth.agent_ext || '');
+        if (!auth.agent_id || !agentExt) return res.status(403).json({ error: 'agent session required' });
+        const rec = takeCallId(agentExt, String(req.query.number || ''));
+        if (!rec) return res.json({ ok: false });
+        return res.json({ ok: true, uniqueid: rec.uid, linkedid: rec.linkedid || null });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 app.get('/api/crm/phonebar/wrapup', async (req, res) => {
     try {
         const settings = await crmdb.getSettings();
@@ -1649,6 +1665,19 @@ app.post('/api/crm/phonebar/wrapup', async (req, res) => {
         }
         const durationSec = Number.isFinite(Number(b.duration_sec)) && Number(b.duration_sec) > 0
             ? Math.round(Number(b.duration_sec)) : null;
+        // Exact identity (2026-12-09, his design call): when the bar
+        // knows the call's Asterisk uniqueid — pushed with the screen
+        // pop, or pulled from the AMI-fed tracker at hangup — the CDR
+        // match is an exact family lookup (uniqueid/linkedid), and the
+        // time/duration scoring below remains only as the fallback
+        // for calls whose id never reached the bar.
+        const uidParam = /^[A-Za-z0-9._-]{1,64}$/.test(String(b.uniqueid || '')) ? String(b.uniqueid) : null;
+        if (uidParam) {
+            // Consume the tracker record so a later pull cannot hand
+            // this call out to a different wrap-up item.
+            const tList = recentCallIdsByExt.get(agentExt) || [];
+            for (const r of tList) if (r.uid === uidParam) r.claimed = true;
+        }
         const disposition = b.disposition_code ? String(b.disposition_code) : null;
         if (Number(settings.dispositions_required) && !disposition) {
             return res.status(400).json({ error: 'a disposition is required' });
@@ -1671,12 +1700,24 @@ app.post('/api/crm/phonebar/wrapup', async (req, res) => {
         // clock disagreed (live case: bar said the call ended 20:18,
         // the CDR said 21:14). Precision comes from the scoring
         // below, not from the window.
-        const winFrom = Math.min(endedAt.getTime(), targetEnd.getTime()) - 360 * 60000;
-        const winTo = Math.max(endedAt.getTime(), targetEnd.getTime()) + 120 * 60000;
-        const [legs] = await db.pool.execute(
-            'SELECT calldate, src, cnum, dst, channel, dstchannel, dcontext, billsec, uniqueid, linkedid '
-            + 'FROM asteriskcdrdb.cdr WHERE billsec > 0 AND calldate >= ? AND calldate <= ? ORDER BY calldate ASC',
-            [local(new Date(winFrom)), local(new Date(winTo))]);
+        const LEG_COLS = 'calldate, src, cnum, dst, channel, dstchannel, dcontext, billsec, uniqueid, linkedid ';
+        const loadWindowLegs = async () => {
+            const winFrom = Math.min(endedAt.getTime(), targetEnd.getTime()) - 360 * 60000;
+            const winTo = Math.max(endedAt.getTime(), targetEnd.getTime()) + 120 * 60000;
+            const [rows] = await db.pool.execute(
+                'SELECT ' + LEG_COLS + 'FROM asteriskcdrdb.cdr WHERE billsec > 0 AND calldate >= ? AND calldate <= ? ORDER BY calldate ASC',
+                [local(new Date(winFrom)), local(new Date(winTo))]);
+            return rows;
+        };
+        let legs = null;
+        if (uidParam) {
+            // The exact family of the named call: every leg sharing
+            // its linkedid. One call, no neighbours to confuse it with.
+            const [idRows] = await db.pool.execute(
+                'SELECT ' + LEG_COLS + 'FROM asteriskcdrdb.cdr WHERE uniqueid = ? OR linkedid = ?', [uidParam, uidParam]);
+            if (idRows.length) legs = idRows;
+        }
+        if (!legs) legs = await loadWindowLegs();
         const digitsOf = (v) => String(v || '').replace(/\D+/g, '');
         const numMatch = (v) => {
             const d = digitsOf(v);
@@ -1689,17 +1730,29 @@ app.post('/api/crm/phonebar/wrapup', async (req, res) => {
         // the phonebar handled. Grouped by linked call; the group whose
         // end lands closest to the age-anchored target end wins,
         // with the talk duration as a tie-breaking fingerprint.
-        const groups = new Map();
-        for (const r of legs) {
-            const ext = crmExtFromChannel(r.dstchannel) || crmExtFromChannel(r.channel);
-            if (ext !== agentExt) continue;
-            const agentIsCaller = String(r.cnum || r.src || '') === agentExt;
-            const other = agentIsCaller ? String(r.dst || '') : String(r.cnum || r.src || '');
-            if (!numMatch(other)) continue;
-            const key = String(r.linkedid || r.uniqueid || '');
-            if (!key) continue;
-            if (!groups.has(key)) groups.set(key, []);
-            groups.get(key).push(r);
+        const collectGroups = (legRows) => {
+            const g = new Map();
+            for (const r of legRows) {
+                const ext = crmExtFromChannel(r.dstchannel) || crmExtFromChannel(r.channel);
+                if (ext !== agentExt) continue;
+                const agentIsCaller = String(r.cnum || r.src || '') === agentExt;
+                const other = agentIsCaller ? String(r.dst || '') : String(r.cnum || r.src || '');
+                if (!numMatch(other)) continue;
+                const key = String(r.linkedid || r.uniqueid || '');
+                if (!key) continue;
+                if (!g.has(key)) g.set(key, []);
+                g.get(key).push(r);
+            }
+            return g;
+        };
+        let groups = collectGroups(legs);
+        if (uidParam && legs.length && groups.size === 0) {
+            // The named id resolved to legs that are not this agent's
+            // call with this number (stale or foreign id): fall back
+            // to the scored window search rather than stranding the
+            // save on a bad id.
+            legs = await loadWindowLegs();
+            groups = collectGroups(legs);
         }
         let best = null, bestGroup = null, bestEndDelta = Infinity, bestDurDiff = null, bestScore = Infinity;
         for (const g of groups.values()) {
@@ -8850,6 +8903,7 @@ function onAmiEvent(name, fields) {
                 });
             }
             crmHandleScreenPop(entry.session.extension, caller, uid).catch(() => {});
+            trackCallId(entry.session.extension, caller, uid, fields.Linkedid, 'inbound');
             applyEventKpis();
             broadcastSupervisor();
         }
@@ -8865,6 +8919,7 @@ function onAmiEvent(name, fields) {
                 const caller = String(fields.CallerIDNum || fields.ConnectedLineNum || fields.CallerID || fields.CallerIDName || '').trim();
                 const uid = String(fields.Uniqueid || fields.Linkedid || fields.DestUniqueid || '');
                 crmHandleScreenPop(ext, caller, uid).catch(() => {});
+                trackCallId(ext, caller, uid, fields.Linkedid, 'inbound');
             }
         }
         // #Made: an outbound call PLACED by a logged-in agent. The
@@ -8887,6 +8942,7 @@ function onAmiEvent(name, fields) {
                     const key = String(fields.Linkedid || fields.Uniqueid || '');
                     if (key && !countedMadeCalls.has(key)) {
                         countedMadeCalls.add(key);
+                        trackCallId(ext, destNum, fields.Uniqueid, fields.Linkedid, 'outbound');
                         entry.session.callsMade = (entry.session.callsMade || 0) + 1;
                         const ast = todayAgentStatsByKey.get(ext) || { callsTaken: 0, callsMade: 0, pauseCount: 0 };
                         ast.callsMade = entry.session.callsMade;
@@ -8912,6 +8968,7 @@ function onAmiEvent(name, fields) {
             if (connCh) entry.session.activeChannel = connCh;
             entry.session.activeQueue = q || entry.session.activeQueue || '';
             entry.session.activeCallUid = uid || entry.session.activeCallUid || '';
+            trackCallId(entry.session.extension, caller, uid, fields.Linkedid, 'inbound');
             entry.session.statusSince = now();
             const holdSec = Number(fields.HoldTime || 0);
             if (Number.isFinite(holdSec)) {
@@ -9015,6 +9072,7 @@ function onAmiEvent(name, fields) {
         return;
     }
     if (name === 'Hangup') {
+        markCallIdEnded(fields.Uniqueid, fields.Linkedid);
         const ch = String(fields.Channel || '');
         let attempt = ringAttemptsByDestChannel.get(ch);
         if (!attempt) {
@@ -9355,6 +9413,59 @@ function broadcastCrmToAdminsAndAgents(payload, agentExts) {
 }
 
 const recentScreenPops = new Map(); // key -> ts
+// Recently identified calls per agent extension (2026-12-09): the
+// AMI events that drive the screen pop also name the call's Asterisk
+// uniqueid. The tracker keeps two hours of them so the phonebar's
+// wrap-up can carry the exact id — pushed with the pop when it
+// arrives, pulled from here at hangup when it did not. A record is
+// handed out once (claimed): by a pull, or by a save that names it.
+const recentCallIdsByExt = new Map(); // ext -> [{uid, linkedid, number, direction, at, endedAt, claimed}]
+function trackCallId(ext, number, uid, linkedid, direction) {
+    const e = String(ext || '').replace(/\D+/g, '');
+    const u = String(uid || '');
+    if (!e || !u) return;
+    const nowMs = Date.now();
+    let list = (recentCallIdsByExt.get(e) || []).filter((r) => nowMs - r.at < 2 * 3600000);
+    const digits = String(number || '').replace(/\D+/g, '');
+    const existing = list.find((r) => r.uid === u);
+    if (existing) {
+        if (digits) existing.number = digits;
+        if (linkedid) existing.linkedid = String(linkedid);
+    } else {
+        list.push({ uid: u, linkedid: String(linkedid || ''), number: digits, direction: direction || 'inbound', at: nowMs, endedAt: 0, claimed: false });
+    }
+    if (list.length > 50) list = list.slice(list.length - 50);
+    recentCallIdsByExt.set(e, list);
+}
+function markCallIdEnded(uid, linkedid) {
+    const keys = [String(uid || ''), String(linkedid || '')].filter(Boolean);
+    if (!keys.length) return;
+    for (const list of recentCallIdsByExt.values()) {
+        for (const r of list) {
+            if (keys.indexOf(r.uid) >= 0 || (r.linkedid && keys.indexOf(r.linkedid) >= 0)) r.endedAt = Date.now();
+        }
+    }
+}
+function takeCallId(ext, number) {
+    const e = String(ext || '').replace(/\D+/g, '');
+    const list = recentCallIdsByExt.get(e) || [];
+    const tail = (s) => (s.length >= 10 ? s.slice(-10) : s);
+    const want = tail(String(number || '').replace(/\D+/g, ''));
+    if (!want) return null;
+    const nowMs = Date.now();
+    const matches = list.filter((r) => !r.claimed && r.number && tail(r.number) === want);
+    if (!matches.length) return null;
+    // The bar pulls at hangup: prefer calls that ended in the last
+    // ten minutes (the freshest end first); fall back to the latest
+    // record overall when nothing is fresh.
+    const stamp = (r) => r.endedAt || r.at;
+    const fresh = matches.filter((r) => nowMs - stamp(r) < 10 * 60000);
+    const pool = fresh.length ? fresh : matches;
+    pool.sort((a, b) => stamp(b) - stamp(a));
+    pool[0].claimed = true;
+    return pool[0];
+}
+
 function shouldEmitScreenPop(agentExt, callerId, uniqueid) {
     const key = String(agentExt || '') + '|' + String(uniqueid || '') + '|' + normalizePhone(callerId);
     const nowTs = Date.now();
