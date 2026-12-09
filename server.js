@@ -1649,10 +1649,19 @@ app.post('/api/crm/phonebar/wrapup', async (req, res) => {
         const p2 = (n) => String(n).padStart(2, '0');
         const local = (dt) => dt.getFullYear() + '-' + p2(dt.getMonth() + 1) + '-' + p2(dt.getDate())
             + ' ' + p2(dt.getHours()) + ':' + p2(dt.getMinutes()) + ':' + p2(dt.getSeconds());
+        // The window is deliberately HOURS wide (2026-12-09 fix): the
+        // phonebar's ended_at rides the PC/helper clock while the CDR
+        // calldate rides the PBX clock, and the two frames can sit an
+        // hour or more apart (live case: bar said the call ended
+        // 20:18, the CDR said 21:14 — a 25-minute window found zero
+        // legs and every save 404'd). Precision comes from the
+        // closest-end scoring below, which is shift-invariant: every
+        // candidate shifts by the same offset, so the true call still
+        // ends closest to the claimed end.
         const [legs] = await db.pool.execute(
             'SELECT calldate, src, cnum, dst, channel, dstchannel, dcontext, billsec, uniqueid, linkedid '
             + 'FROM asteriskcdrdb.cdr WHERE billsec > 0 AND calldate >= ? AND calldate <= ? ORDER BY calldate ASC',
-            [local(new Date(endedAt.getTime() - 25 * 60000)), local(new Date(endedAt.getTime() + 5 * 60000))]);
+            [local(new Date(endedAt.getTime() - 360 * 60000)), local(new Date(endedAt.getTime() + 120 * 60000))]);
         const digitsOf = (v) => String(v || '').replace(/\D+/g, '');
         const numMatch = (v) => {
             const d = digitsOf(v);
@@ -1699,6 +1708,13 @@ app.post('/api/crm/phonebar/wrapup', async (req, res) => {
             // the agent can save it again in a moment.
             console.log('[crm] phonebar wrap-up: no CDR match for ext ' + agentExt + ' number ' + number + ' ended ' + endedAt.toISOString() + ' (' + legs.length + ' legs in window)');
             return res.status(404).json({ error: 'call record not found yet', retry: true });
+        }
+        if (bestEndDelta > 10 * 60000) {
+            // A big end delta means the phonebar clock and the PBX
+            // clock disagree; the save still lands on the closest
+            // call, but the offset is worth seeing in the journal.
+            console.log('[crm] phonebar wrap-up: matched ext ' + agentExt + ' number ' + number
+                + ' with end delta ' + Math.round(bestEndDelta / 1000) + 's (phonebar/PBX clock offset?)');
         }
         const uid = String(best.uniqueid || '');
         const lid = String(best.linkedid || '');
