@@ -1498,6 +1498,89 @@ app.get('/api/crm/dispositions', async (req, res) => {
 // the close picker — or never show it, in off mode / when the company
 // WhatsApp switch is off. Fail-soft to 'off': a WhatsApp outage must
 // never block closing a chat from the bar.
+// Customer history for the WhatsApp surfaces (owner's ask,
+// 2026-12-09): the customer's CRM tickets, deals and recorded
+// notes, looked up by phone. Built for on-demand reads only —
+// capped lists, indexed by customer; nothing polls it. Shared by
+// the internal endpoint (the WA web inbox, via the WA service)
+// and the phonebar endpoint below.
+async function crmCustomerHistoryByPhone(phone) {
+    const customer = await crmdb.findCustomerByPhone(phone);
+    if (!customer) return null;
+    const cid = customer.id;
+    const [tickets] = await crmdb.pool.query(
+        'SELECT ticket_number, subject, status, priority, created_at, assigned_agent_id '
+        + 'FROM crm_tickets WHERE customer_id = ? ORDER BY created_at DESC LIMIT 10', [cid]);
+    const [deals] = await crmdb.pool.query(
+        'SELECT title, stage, value, expected_close, created_at, owner_agent_id '
+        + 'FROM crm_deals WHERE customer_id = ? ORDER BY created_at DESC LIMIT 10', [cid]);
+    const [notes] = await crmdb.pool.query(
+        "SELECT channel, agent_name, notes, disposition_code, created_at FROM crm_interactions "
+        + "WHERE customer_id = ? AND notes IS NOT NULL AND notes <> '' ORDER BY created_at DESC LIMIT 15", [cid]);
+    const agentIds = [...new Set([
+        customer.assigned_agent_id,
+        ...tickets.map((t) => t.assigned_agent_id),
+        ...deals.map((d) => d.owner_agent_id),
+    ].filter(Boolean).map(Number))];
+    const nameById = {};
+    if (agentIds.length) {
+        const [agents] = await db.pool.query(
+            'SELECT id, agent_name, username FROM cc_agents WHERE id IN (?)', [agentIds]);
+        for (const a of agents) nameById[a.id] = a.agent_name || a.username;
+    }
+    return {
+        customer: {
+            id: cid,
+            name: customer.name || '',
+            phone: customer.phone || '',
+            owner_name: customer.assigned_agent_id ? (nameById[customer.assigned_agent_id] || null) : null,
+        },
+        tickets: tickets.map((t) => ({
+            number: t.ticket_number, subject: t.subject, status: t.status,
+            priority: t.priority, at: t.created_at,
+            assignee: t.assigned_agent_id ? (nameById[t.assigned_agent_id] || null) : null,
+        })),
+        deals: deals.map((d) => ({
+            title: d.title, stage: d.stage, value: Number(d.value || 0),
+            expected_close: d.expected_close, at: d.created_at,
+            owner: d.owner_agent_id ? (nameById[d.owner_agent_id] || null) : null,
+        })),
+        notes: notes.map((n) => ({
+            channel: n.channel, agent_name: n.agent_name || null,
+            text: n.notes, disposition: n.disposition_code || null, at: n.created_at,
+        })),
+    };
+}
+
+app.get('/internal/crm/customer-history', async (req, res) => {
+    if (!config.adminToken) return res.status(404).json({ error: 'the admin hook is off' });
+    const header = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    if (header !== config.adminToken) return res.status(401).json({ error: 'unauthorized' });
+    try {
+        const history = await crmCustomerHistoryByPhone(String(req.query.phone || ''));
+        return res.json({ ok: true, found: !!history, crm: history });
+    } catch (e) {
+        console.warn('[crm] customer-history failed:', e && e.message);
+        return res.json({ ok: true, found: false, crm: null });
+    }
+});
+
+// The phonebar's merged history: the CRM payload above plus the
+// customer's WhatsApp conversations from the WA service.
+app.get('/api/crm/phonebar/customer-history', async (req, res) => {
+    if (!req.crmAuth || !req.crmAuth.agent_id) return res.status(403).json({ ok: false, error: 'agent session required' });
+    const phone = String(req.query.phone || '');
+    if (!phone) return res.status(400).json({ ok: false, error: 'phone is required' });
+    let crm = null;
+    try { crm = await crmCustomerHistoryByPhone(phone); } catch (e) { crm = null; }
+    let waTickets = [];
+    try {
+        const wa = await waInternalGet('/internal/phonebar/contact-history?phone=' + encodeURIComponent(phone), 5000);
+        if (wa && wa.ok && Array.isArray(wa.tickets)) waTickets = wa.tickets;
+    } catch (e) { /* the CRM half still answers */ }
+    return res.json({ ok: true, found: !!(crm || waTickets.length), crm, wa_tickets: waTickets });
+});
+
 app.get('/api/crm/phonebar/whatsapp-outcomes', async (req, res) => {
     try {
         const settings = await crmdb.getSettings();
@@ -1506,9 +1589,9 @@ app.get('/api/crm/phonebar/whatsapp-outcomes', async (req, res) => {
         }
         const r = await waInternalGet('/internal/phonebar/outcomes', 5000);
         if (r.ok && r.json && r.json.ok) {
-            return res.json({ mode: r.json.mode || 'off', outcomes: r.json.outcomes || [] });
+            return res.json({ mode: r.json.mode || 'off', outcomes: r.json.outcomes || [], sla: r.json.sla || null });
         }
-        return res.json({ mode: 'off', outcomes: [] });
+        return res.json({ mode: 'off', outcomes: [], sla: null });
     } catch (e) {
         return res.json({ mode: 'off', outcomes: [] });
     }
@@ -2588,12 +2671,23 @@ app.get('/internal/permissions', async (req, res) => {
         const eff = await perm.resolveEffective(uid);
         if (!eff) return res.json({ ok: true, mode: 'legacy' });
         const matrix = await perm.loadMatrix();
+        const waCaps = [...perm.WA_PAGE_CAPS, ...perm.WA_ACTION_CAPS, 'wa_tickets.view'];
         const configured = Object.values(matrix).some((g) =>
-            perm.WA_PAGE_CAPS.some((cap) => g && g[cap] !== undefined && g[cap] !== ''));
+            waCaps.some((cap) => g && g[cap] !== undefined && g[cap] !== ''));
         if (!configured) return res.json({ ok: true, mode: 'legacy' });
         const pages = {};
         for (const cap of perm.WA_PAGE_CAPS) pages[cap] = !!(eff.caps && eff.caps[cap]);
-        return res.json({ ok: true, mode: 'matrix', pages, groups: eff.groups, bypass: !!eff.bypass });
+        // Matrix completion (2026-12-09): the WA action caps and
+        // the wa_tickets.view data scope, resolved to the concrete
+        // owner set the WhatsApp service enforces.
+        const actions = {};
+        for (const cap of perm.WA_ACTION_CAPS) actions[cap] = !!(eff.caps && eff.caps[cap]);
+        let scope = { kind: 'any' };
+        if (!eff.bypass) {
+            const snap = await perm.snapshot();
+            scope = perm.waScopeFromValue(eff.caps && eff.caps['wa_tickets.view'], uid, snap.groupMembers);
+        }
+        return res.json({ ok: true, mode: 'matrix', pages, actions, scope, groups: eff.groups, bypass: !!eff.bypass });
     } catch (e) {
         console.warn('[perm] /internal/permissions failed, answering legacy:', e && e.message);
         return res.json({ ok: true, mode: 'legacy' });

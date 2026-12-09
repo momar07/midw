@@ -48,6 +48,7 @@ const DATA_LABELS = {
     'quotations.catalog': 'Manage the product catalog',
     'campaigns.edit': 'Create / run campaigns',
     'calls.view': 'View call-center data (monitor, recordings, reports)',
+    'wa_tickets.view': 'View WhatsApp chats (whose records)',
 };
 const PAGE_LABELS = {
     'pages.monitor': 'Live Monitor page',
@@ -88,6 +89,12 @@ const ACTION_LABELS = {
     'recordings.download': 'Download a call recording',
     'agents.provision': 'Provision agents (one-click wizard)',
     'settings.manage': 'Edit CRM Settings (incl. this tab)',
+    'wa.send_template': 'WhatsApp — Send a template message',
+    'wa.transfer': 'WhatsApp — Transfer a chat',
+    'wa.unassign': 'WhatsApp — Unassign a chat (back to the queue)',
+    'wa.escalate': 'WhatsApp — Escalate to a CRM ticket',
+    'wa.edit_contact': 'WhatsApp — Save / edit contact details',
+    'wa.close_chat': 'WhatsApp — Close / reopen a chat',
 };
 const CATALOG = [
     ...Object.keys(PAGE_LABELS).map((key) => ({ key, label: PAGE_LABELS[key], layer: 'page' })),
@@ -450,7 +457,32 @@ async function backfillPageSeed() {
         written += await backfillCallsView();
         await metaSet('calls_view_seed_v1', new Date().toISOString());
     }
+    // Stage 7: the WhatsApp matrix completion (2026-12-09) — the
+    // six action caps and the wa_tickets.view data scope, seeded to
+    // today's behaviour (see the planners above).
+    if (!(await metaGet('wa_actions_seed_v1'))) {
+        written += await backfillWaActions();
+        await metaSet('wa_actions_seed_v1', new Date().toISOString());
+    }
     return written;
+}
+
+// Apply the stage-7 planners: WA action caps + the WA data scope.
+// Idempotent; only absent cells are written.
+async function backfillWaActions() {
+    const matrix = await loadMatrix();
+    const flags = await loadGroupFlags();
+    const snap = await snapshot();
+    const st = await seedState();
+    const memberCounts = {};
+    for (const [gid, members] of snap.groupMembers) memberCounts[gid] = members.size;
+    const supSeed = Number(st.supervisor_group) || 0;
+    const changes = [
+        ...planWaPageBackfill(matrix, flags, memberCounts, supSeed, WA_ACTION_CAPS, WA_ACTION_CAPS),
+        ...planWaScopeBackfill(matrix, flags, memberCounts, supSeed),
+    ];
+    if (!changes.length) return 0;
+    return (await saveChanges({ id: 0, name: 'system (seed backfill)' }, changes)).length;
 }
 
 // calls.view = 'any' wherever a group has any matrix presence and
@@ -485,7 +517,7 @@ const WA_PAGE_CAPS = [
 // register-menu.sh extra-group grant); empty groups get nothing;
 // group 1 is skipped (bypass needs no cells); a cell that already
 // holds a value is never touched. Exported for the self-test.
-function planWaPageBackfill(matrix, flags, memberCounts, supSeed) {
+function planWaPageBackfill(matrix, flags, memberCounts, supSeed, supCaps, memberCaps) {
     const gids = new Set();
     for (const gid of Object.keys(matrix || {})) gids.add(Number(gid));
     for (const gid of Object.keys(flags || {})) gids.add(Number(gid));
@@ -495,14 +527,65 @@ function planWaPageBackfill(matrix, flags, memberCounts, supSeed) {
     for (const gid of gids) {
         if (!gid || gid === BYPASS_GROUP) continue;
         const isWaSup = !!((flags || {})[gid] || {}).wa_supervisor || gid === Number(supSeed);
-        const caps = isWaSup ? WA_PAGE_CAPS
-            : ((memberCounts || {})[gid] > 0 ? ['pages.wa_tickets', 'pages.wa_dashboard'] : []);
+        const caps = isWaSup ? (supCaps || WA_PAGE_CAPS)
+            : ((memberCounts || {})[gid] > 0 ? (memberCaps || ['pages.wa_tickets', 'pages.wa_dashboard']) : []);
         for (const cap of caps) {
             const cur = ((matrix || {})[gid] || {})[cap];
             if (cur === undefined || cur === '') changes.push({ group: gid, capability: cap, value: 'allow' });
         }
     }
     return changes;
+}
+
+// The WhatsApp action caps (matrix completion, 2026-12-09):
+// buttons & operations inside the module. Every agent can do all
+// of these today, so the backfill grants them to every group the
+// page backfill touched (supervisor-flagged, seed, or membered).
+const WA_ACTION_CAPS = [
+    'wa.send_template', 'wa.transfer', 'wa.unassign',
+    'wa.escalate', 'wa.edit_contact', 'wa.close_chat',
+];
+
+// The WhatsApp data-scope seed: wa_tickets.view starts at 'any'
+// for WhatsApp-supervisor groups and 'own' for membered groups —
+// exactly today's visibility (supervisors see everything, agents
+// see their own + the pool). Pure planner; exported for tests.
+function planWaScopeBackfill(matrix, flags, memberCounts, supSeed) {
+    const gids = new Set();
+    for (const gid of Object.keys(matrix || {})) gids.add(Number(gid));
+    for (const gid of Object.keys(flags || {})) gids.add(Number(gid));
+    for (const gid of Object.keys(memberCounts || {})) gids.add(Number(gid));
+    if (supSeed) gids.add(Number(supSeed));
+    const changes = [];
+    for (const gid of gids) {
+        if (!gid || gid === BYPASS_GROUP) continue;
+        const cur = ((matrix || {})[gid] || {})['wa_tickets.view'];
+        if (cur !== undefined && cur !== '') continue;
+        const isWaSup = !!((flags || {})[gid] || {}).wa_supervisor || gid === Number(supSeed);
+        if (isWaSup) changes.push({ group: gid, capability: 'wa_tickets.view', value: 'any' });
+        else if ((memberCounts || {})[gid] > 0) changes.push({ group: gid, capability: 'wa_tickets.view', value: 'own' });
+    }
+    return changes;
+}
+
+// Resolve a wa_tickets.view scope VALUE into the concrete owner
+// set the WhatsApp service enforces: { kind:'any' } or
+// { kind:'set', user_ids, pool }. groupMembers is the membership
+// snapshot's Map(gid -> Set of issabel user ids). Pure; exported.
+function waScopeFromValue(value, uid, groupMembers) {
+    const v = String(value || 'none');
+    if (v === 'any') return { kind: 'any' };
+    if (v === 'own') return { kind: 'set', user_ids: [Number(uid)], pool: true };
+    if (v.startsWith('groups:')) {
+        const ids = new Set([Number(uid)]);
+        for (const part of v.slice(7).split(',')) {
+            const gid = Number(part);
+            if (!gid || !groupMembers || !groupMembers.get(gid)) continue;
+            for (const member of groupMembers.get(gid)) ids.add(Number(member));
+        }
+        return { kind: 'set', user_ids: [...ids], pool: false };
+    }
+    return { kind: 'set', user_ids: [], pool: false };
 }
 
 // Fill the WhatsApp page cells to today's behaviour (see stage 5
@@ -976,6 +1059,10 @@ module.exports = {
     planWaPageBackfill,
     backfillWaPages,
     backfillCallsView,
+    WA_ACTION_CAPS,
+    planWaScopeBackfill,
+    waScopeFromValue,
+    backfillWaActions,
     isSeeded,
     resolveEffective,
     actionAllowed,

@@ -180,7 +180,7 @@ const FG2 = 990002;
             // The WhatsApp module entered the matrix (2026-12-09):
             // six page caps, each mapped to its Issabel menu resource
             // for the reachability warnings.
-            check('the catalog holds 53 capabilities', perm.CATALOG.length === 53, 'got ' + perm.CATALOG.length);
+            check('the catalog holds 60 capabilities', perm.CATALOG.length === 60, 'got ' + perm.CATALOG.length);
             check('six whatsapp page caps, all in the page layer',
                 perm.WA_PAGE_CAPS.length === 6
                 && perm.WA_PAGE_CAPS.every((k) => perm.CATALOG_BY_KEY[k] && perm.CATALOG_BY_KEY[k].layer === 'page'));
@@ -212,6 +212,55 @@ const FG2 = 990002;
                 again === 0, 'second run wrote ' + again);
             await perm.saveGroupFlags(actor, [{ group: FG1, flag: 'wa_supervisor', value: false }]);
             await perm.saveChanges(actor, perm.WA_PAGE_CAPS.map((k) => ({ group: FG1, capability: k, value: '' })));
+        }
+
+        // ------------------------------------------------ whatsapp actions + scope
+        console.log('· whatsapp actions + scope');
+        {
+            // Matrix completion (2026-12-09): six WA action caps and
+            // the wa_tickets.view data scope join the catalog.
+            check('six whatsapp action caps, all in the action layer',
+                perm.WA_ACTION_CAPS.length === 6
+                && perm.WA_ACTION_CAPS.every((k) => perm.CATALOG_BY_KEY[k] && perm.CATALOG_BY_KEY[k].layer === 'action'));
+            check('wa_tickets.view is a data capability',
+                perm.CATALOG.some((c) => c.key === 'wa_tickets.view' && c.layer === 'data'));
+            // the scope seed: a flagged group starts at any, a
+            // membered group at own, an empty group gets nothing.
+            const scopePlan = perm.planWaScopeBackfill(
+                {}, { [FG1]: { cc_supervisor: false, wa_supervisor: true } }, { [FG2]: 2 }, 0);
+            check('the wa scope seed gives a flagged group any',
+                scopePlan.some((c) => c.group === FG1 && c.capability === 'wa_tickets.view' && c.value === 'any'),
+                JSON.stringify(scopePlan));
+            check('the wa scope seed gives a membered group own',
+                scopePlan.some((c) => c.group === FG2 && c.capability === 'wa_tickets.view' && c.value === 'own'),
+                JSON.stringify(scopePlan));
+            // the scope resolver the WA service consumes
+            const members = new Map([[FG1, new Set([11, 12])], [FG2, new Set([13])]]);
+            check('scope any resolves to any', perm.waScopeFromValue('any', 11, members).kind === 'any');
+            const ownScope = perm.waScopeFromValue('own', 11, members);
+            check('scope own = self + pool',
+                ownScope.kind === 'set' && ownScope.pool === true && JSON.stringify(ownScope.user_ids) === '[11]');
+            const groupScope = perm.waScopeFromValue('groups:' + FG1, 99, members);
+            check('scope groups = the granted members + self, no pool',
+                groupScope.kind === 'set' && groupScope.pool === false
+                && JSON.stringify([...groupScope.user_ids].sort((a, b) => a - b)) === '[11,12,99]',
+                JSON.stringify(groupScope));
+            const noneScope = perm.waScopeFromValue('none', 11, members);
+            check('scope none = nobody', noneScope.kind === 'set' && noneScope.user_ids.length === 0 && noneScope.pool === false);
+            // end-to-end: the stage-7 backfill lands the cells
+            await perm.saveGroupFlags(actor, [{ group: FG1, flag: 'wa_supervisor', value: true }]);
+            await perm.backfillWaActions();
+            const mw2 = await perm.loadMatrix();
+            check('the wa actions backfill grants a flagged group all six actions',
+                perm.WA_ACTION_CAPS.every((k) => (mw2[FG1] || {})[k] === 'allow'),
+                JSON.stringify(mw2[FG1] || {}));
+            check('the wa actions backfill seeds the flagged group scope to any',
+                (mw2[FG1] || {})['wa_tickets.view'] === 'any', JSON.stringify(mw2[FG1] || {}));
+            await perm.saveGroupFlags(actor, [{ group: FG1, flag: 'wa_supervisor', value: false }]);
+            await perm.saveChanges(actor, [
+                ...perm.WA_ACTION_CAPS.map((k) => ({ group: FG1, capability: k, value: '' })),
+                { group: FG1, capability: 'wa_tickets.view', value: '' },
+            ]);
         }
 
         // ------------------------------------------------ call-center data cap
@@ -367,6 +416,8 @@ const FG2 = 990002;
             'POST /internal/crm/tickets': 'machine-to-machine, ADMIN_TOKEN-guarded',
             'POST /internal/crm/whatsapp-reply': 'machine-to-machine, ADMIN_TOKEN-guarded',
             'GET /internal/permissions': 'machine-to-machine, ADMIN_TOKEN-guarded',
+            'GET /internal/crm/customer-history': 'machine-to-machine, ADMIN_TOKEN-guarded',
+            'GET /api/crm/phonebar/customer-history': 'agent-token history read for the phonebar WhatsApp panel',
             'POST /internal/notifications/wa': 'machine-to-machine, ADMIN_TOKEN-guarded',
             'POST /internal/notifications/for-issabel-user': 'machine-to-machine, ADMIN_TOKEN-guarded',
             'POST /internal/notifications/mark-read': 'machine-to-machine, ADMIN_TOKEN-guarded',
