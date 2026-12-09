@@ -1633,6 +1633,22 @@ app.post('/api/crm/phonebar/wrapup', async (req, res) => {
         if (!number) return res.status(400).json({ error: 'number required' });
         const endedAt = b.ended_at ? new Date(b.ended_at) : null;
         if (!endedAt || isNaN(endedAt.getTime())) return res.status(400).json({ error: 'ended_at required' });
+        // Frame-free anchor (2026-12-09): ended_at rides the phonebar
+        // PC's clock, which can sit an hour away from the PBX clock, so
+        // an absolute end time cannot be trusted to name the call. The
+        // bar also sends saved_at (its clock at send time); the item's
+        // AGE (saved_at - ended_at) is a duration inside one clock
+        // frame, so the offset cancels and the call's end in server
+        // time is (now - age). Candidates are scored against that
+        // target end, with the talk duration as a second fingerprint.
+        const savedAt = b.saved_at ? new Date(b.saved_at) : null;
+        let targetEnd = endedAt;
+        if (savedAt && !isNaN(savedAt.getTime())) {
+            const ageMs = savedAt.getTime() - endedAt.getTime();
+            if (ageMs >= 0 && ageMs <= 24 * 3600000) targetEnd = new Date(Date.now() - ageMs);
+        }
+        const durationSec = Number.isFinite(Number(b.duration_sec)) && Number(b.duration_sec) > 0
+            ? Math.round(Number(b.duration_sec)) : null;
         const disposition = b.disposition_code ? String(b.disposition_code) : null;
         if (Number(settings.dispositions_required) && !disposition) {
             return res.status(400).json({ error: 'a disposition is required' });
@@ -1649,19 +1665,18 @@ app.post('/api/crm/phonebar/wrapup', async (req, res) => {
         const p2 = (n) => String(n).padStart(2, '0');
         const local = (dt) => dt.getFullYear() + '-' + p2(dt.getMonth() + 1) + '-' + p2(dt.getDate())
             + ' ' + p2(dt.getHours()) + ':' + p2(dt.getMinutes()) + ':' + p2(dt.getSeconds());
-        // The window is deliberately HOURS wide (2026-12-09 fix): the
-        // phonebar's ended_at rides the PC/helper clock while the CDR
-        // calldate rides the PBX clock, and the two frames can sit an
-        // hour or more apart (live case: bar said the call ended
-        // 20:18, the CDR said 21:14 — a 25-minute window found zero
-        // legs and every save 404'd). Precision comes from the
-        // closest-end scoring below, which is shift-invariant: every
-        // candidate shifts by the same offset, so the true call still
-        // ends closest to the claimed end.
+        // The window stays HOURS wide around BOTH anchors (the claimed
+        // end and the age-derived target end): the narrow original
+        // window found zero legs whenever the bar clock and the PBX
+        // clock disagreed (live case: bar said the call ended 20:18,
+        // the CDR said 21:14). Precision comes from the scoring
+        // below, not from the window.
+        const winFrom = Math.min(endedAt.getTime(), targetEnd.getTime()) - 360 * 60000;
+        const winTo = Math.max(endedAt.getTime(), targetEnd.getTime()) + 120 * 60000;
         const [legs] = await db.pool.execute(
             'SELECT calldate, src, cnum, dst, channel, dstchannel, dcontext, billsec, uniqueid, linkedid '
             + 'FROM asteriskcdrdb.cdr WHERE billsec > 0 AND calldate >= ? AND calldate <= ? ORDER BY calldate ASC',
-            [local(new Date(endedAt.getTime() - 360 * 60000)), local(new Date(endedAt.getTime() + 120 * 60000))]);
+            [local(new Date(winFrom)), local(new Date(winTo))]);
         const digitsOf = (v) => String(v || '').replace(/\D+/g, '');
         const numMatch = (v) => {
             const d = digitsOf(v);
@@ -1672,7 +1687,8 @@ app.post('/api/crm/phonebar/wrapup', async (req, res) => {
         };
         // Candidate legs: mine, with the other party matching the number
         // the phonebar handled. Grouped by linked call; the group whose
-        // end lands closest to the phonebar's hangup instant wins.
+        // end lands closest to the age-anchored target end wins,
+        // with the talk duration as a tie-breaking fingerprint.
         const groups = new Map();
         for (const r of legs) {
             const ext = crmExtFromChannel(r.dstchannel) || crmExtFromChannel(r.channel);
@@ -1685,7 +1701,7 @@ app.post('/api/crm/phonebar/wrapup', async (req, res) => {
             if (!groups.has(key)) groups.set(key, []);
             groups.get(key).push(r);
         }
-        let best = null, bestGroup = null, bestEndDelta = Infinity;
+        let best = null, bestGroup = null, bestEndDelta = Infinity, bestDurDiff = null, bestScore = Infinity;
         for (const g of groups.values()) {
             let cand = null;
             for (const r of g) {
@@ -1699,8 +1715,19 @@ app.post('/api/crm/phonebar/wrapup', async (req, res) => {
                 ? cand.calldate.getTime()
                 : new Date(String(cand.calldate).replace(' ', 'T')).getTime();
             const endMs = callMs + Number(cand.billsec || 0) * 1000;
-            const delta = Number.isFinite(endMs) ? Math.abs(endMs - endedAt.getTime()) : 0;
-            if (delta < bestEndDelta) { bestEndDelta = delta; best = cand; bestGroup = g; }
+            const delta = Number.isFinite(endMs) ? Math.abs(endMs - targetEnd.getTime()) : 0;
+            // Duration fingerprint: each second the candidate's
+            // billsec disagrees with the bar's talk duration costs a
+            // minute of end-time agreement, so two calls to the same
+            // number a minute apart (live case: 15s vs 56s) are told
+            // apart even when the end times are nearly tied.
+            const durDiff = durationSec != null ? Math.abs(Number(cand.billsec || 0) - durationSec) : 0;
+            const score = delta / 1000 + durDiff * 60;
+            if (score < bestScore) {
+                bestScore = score; bestEndDelta = delta;
+                bestDurDiff = durationSec != null ? durDiff : null;
+                best = cand; bestGroup = g;
+            }
         }
         if (!best) {
             // The CDR row is not written yet (or the call never hit the
@@ -1709,12 +1736,15 @@ app.post('/api/crm/phonebar/wrapup', async (req, res) => {
             console.log('[crm] phonebar wrap-up: no CDR match for ext ' + agentExt + ' number ' + number + ' ended ' + endedAt.toISOString() + ' (' + legs.length + ' legs in window)');
             return res.status(404).json({ error: 'call record not found yet', retry: true });
         }
-        if (bestEndDelta > 10 * 60000) {
-            // A big end delta means the phonebar clock and the PBX
-            // clock disagree; the save still lands on the closest
-            // call, but the offset is worth seeing in the journal.
+        if (bestEndDelta > 10 * 60000 || (bestDurDiff != null && bestDurDiff > 10)) {
+            // A big end delta (against the age-anchored target) or a
+            // duration mismatch means the match was hard; the save
+            // still lands on the best-scoring call, but it is worth
+            // seeing in the journal.
             console.log('[crm] phonebar wrap-up: matched ext ' + agentExt + ' number ' + number
-                + ' with end delta ' + Math.round(bestEndDelta / 1000) + 's (phonebar/PBX clock offset?)');
+                + ' with end delta ' + Math.round(bestEndDelta / 1000) + 's'
+                + (bestDurDiff != null ? ', duration diff ' + bestDurDiff + 's' : '')
+                + ' (phonebar/PBX clock offset?)');
         }
         const uid = String(best.uniqueid || '');
         const lid = String(best.linkedid || '');
