@@ -1663,6 +1663,54 @@ app.get('/api/crm/phonebar/whatsapp-outcomes', async (req, res) => {
     }
 });
 
+// Chat history segments + search relay (2026-12-11): the phonebar
+// chat window shows the customer's whole conversation as agent+day
+// groups, same model as the web inbox. Identity comes from the
+// agent session; the WhatsApp service authorizes by access to the
+// current ticket and shapes segments/messages/search results.
+async function waHistoryRelay(req, res, waPath, extra) {
+    try {
+        if (!req.crmAuth || !req.crmAuth.agent_id) return res.status(403).json({ ok: false, error: 'agent session required' });
+        const settings = await crmdb.getSettings();
+        if (!Number(settings.phonebar_whatsapp_enabled)) {
+            return res.status(403).json({ ok: false, error: 'whatsapp_disabled' });
+        }
+        const agent = await db.findAgentById(req.crmAuth.agent_id).catch(() => null);
+        if (!agent) return res.status(403).json({ ok: false, error: 'unknown_agent' });
+        const identity = {
+            username: agent.username,
+            issabel_username: agent.issabel_username || agent.username,
+        };
+        const r = await waInternalPost(waPath, Object.assign({}, identity, extra), 15000);
+        if (r.json) return res.status(r.ok ? 200 : (r.status || 502)).json(r.json);
+        return res.status(502).json({ ok: false, error: r.error || 'whatsapp service unreachable' });
+    } catch (e) {
+        return res.status(500).json({ ok: false, error: e.message });
+    }
+}
+
+app.get('/api/crm/phonebar/whatsapp-segments', async (req, res) => {
+    const ticketId = parseInt(req.query.ticket_id, 10);
+    if (!ticketId) return res.status(400).json({ ok: false, error: 'ticket_id is required' });
+    return waHistoryRelay(req, res, '/internal/phonebar/history-segments', { ticket_id: ticketId });
+});
+
+app.get('/api/crm/phonebar/whatsapp-segment-messages', async (req, res) => {
+    const ticketId = parseInt(req.query.ticket_id, 10);
+    const key = String(req.query.key || '');
+    if (!ticketId || !key) return res.status(400).json({ ok: false, error: 'ticket_id and key are required' });
+    return waHistoryRelay(req, res, '/internal/phonebar/history-segment-messages', { ticket_id: ticketId, key });
+});
+
+app.get('/api/crm/phonebar/whatsapp-search', async (req, res) => {
+    const ticketId = parseInt(req.query.ticket_id, 10);
+    const q = String(req.query.q || '');
+    if (!ticketId || q.trim().length < 2) return res.status(400).json({ ok: false, error: 'ticket_id and a 2+ character q are required' });
+    return waHistoryRelay(req, res, '/internal/phonebar/history-search', {
+        ticket_id: ticketId, q, fuzzy: String(req.query.fuzzy || '') === '1',
+    });
+});
+
 // The phonebar's wrap-up pull (2026-12-09): when a finished call
 // reached the bar without its Asterisk uniqueid (the screen-pop push
 // was missed — outbound calls get no pop at all), the bar asks here
