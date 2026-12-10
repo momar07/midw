@@ -309,6 +309,26 @@ const FG2 = 990002;
             const unflagged = perm.supervisorFromGroups([13], flagsMap);
             check('an unflagged group confers nothing', unflagged.cc === false && unflagged.wa === false);
 
+            // managed-membership guard planner (pure)
+            const managed = [
+                { issabel_user_id: 7, issabel_group_id: 11 },
+                { issabel_user_id: 7, issabel_group_id: 12 },
+                { issabel_user_id: 8, issabel_group_id: 11 },
+                { issabel_user_id: 9, issabel_group_id: 99 },
+            ];
+            const plan = perm.planMembershipReassert(managed,
+                [{ user_id: 7, group_id: 11 }],
+                [7, 8, 9], [11, 12]);
+            check('dropped managed memberships are planned for restore',
+                plan.restore.length === 2
+                && plan.restore.some((m) => m.issabel_user_id === 7 && m.issabel_group_id === 12)
+                && plan.restore.some((m) => m.issabel_user_id === 8 && m.issabel_group_id === 11),
+                JSON.stringify(plan.restore));
+            check('a present managed membership is left alone',
+                !plan.restore.some((m) => m.issabel_group_id === 11 && m.issabel_user_id === 7));
+            check('an orphaned managed membership is planned for forgetting',
+                plan.forget.length === 1 && plan.forget[0].issabel_group_id === 99, JSON.stringify(plan.forget));
+
             const fd1 = await perm.saveGroupFlags(actor, [{ group: FG1, flag: 'cc_supervisor', value: true }]);
             check('saving a group flag writes one change', fd1.length === 1, 'wrote ' + fd1.length);
             const fd2 = await perm.saveGroupFlags(actor, [{ group: FG1, flag: 'cc_supervisor', value: true }]);
@@ -359,6 +379,7 @@ const FG2 = 990002;
             'PUT /api/crm/permissions/groups': 'settings.manage',
             'POST /api/crm/permissions/seed': 'settings.manage',
             'POST /api/crm/permissions/overrides/clear': 'settings.manage',
+            'POST /api/crm/permissions/memberships': 'settings.manage',
             'POST /api/crm/sources': 'settings.manage',
             'PUT /api/crm/sources/:id': 'settings.manage',
             'POST /api/crm/dispositions': 'settings.manage',

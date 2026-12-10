@@ -7,8 +7,12 @@
 //
 // Three layers — page access, action visibility, data scope — defined
 // per Issabel ACL group. Issabel stays the identity/group authority:
-// groups and membership are READ from acl.db (through acl.js), never
-// written. The matrix lives here, keyed by acl_group.id.
+// groups are READ from acl.db (through acl.js), never written. The
+// one exception (owner's order 2026-12-10): extra group memberships
+// managed from the Permissions tab are written to acl_membership and
+// re-asserted, because Issabel's user screen keeps a single group
+// per user while the resolver unions several. The matrix lives here,
+// keyed by acl_group.id.
 //
 // Rules that govern everything below:
 //   * union — a user in several groups gets the most permissive grant;
@@ -168,6 +172,12 @@ function ensureSchema() {
             + 'issabel_group_id INT NOT NULL, '
             + 'flag VARCHAR(32) NOT NULL, '
             + 'PRIMARY KEY (issabel_group_id, flag))',
+            'CREATE TABLE IF NOT EXISTS perm_managed_memberships ('
+            + 'issabel_user_id INT NOT NULL, '
+            + 'issabel_group_id INT NOT NULL, '
+            + 'added_by VARCHAR(64) NULL, '
+            + 'created_at DATETIME NOT NULL, '
+            + 'PRIMARY KEY (issabel_user_id, issabel_group_id))',
             'CREATE TABLE IF NOT EXISTS perm_supervisor_overrides ('
             + 'issabel_user_id INT NOT NULL PRIMARY KEY, '
             + 'cc TINYINT NOT NULL DEFAULT 0, '
@@ -717,6 +727,81 @@ async function clearOverride(uid) {
     await crmdb.pool.execute('DELETE FROM perm_supervisor_overrides WHERE issabel_user_id = ?', [Number(uid)]);
 }
 
+//-----------------------------------------------------------------------------
+// Managed memberships: Issabel's user screen keeps ONE group per
+// user, but acl_membership accepts several rows and the resolver
+// unions them. Memberships added from the Permissions tab are
+// recorded here and re-asserted by housekeeping, so re-saving the
+// user in Issabel's screen (which resets him to the single group in
+// its dropdown) cannot silently drop the extra groups. Memberships
+// Issabel created itself are not managed and are never touched.
+//-----------------------------------------------------------------------------
+async function listManagedMemberships() {
+    await ensureSchema();
+    const [rows] = await crmdb.pool.execute(
+        'SELECT issabel_user_id, issabel_group_id FROM perm_managed_memberships ORDER BY issabel_user_id, issabel_group_id');
+    return rows.map((r) => ({ issabel_user_id: Number(r.issabel_user_id), issabel_group_id: Number(r.issabel_group_id) }));
+}
+
+async function recordManagedMembership(uid, gid, actorName) {
+    await ensureSchema();
+    await crmdb.pool.execute(
+        'INSERT INTO perm_managed_memberships (issabel_user_id, issabel_group_id, added_by, created_at) VALUES (?, ?, ?, NOW()) '
+        + 'ON DUPLICATE KEY UPDATE added_by = VALUES(added_by)',
+        [Number(uid), Number(gid), actorName || null]);
+}
+
+async function forgetManagedMembership(uid, gid) {
+    await ensureSchema();
+    await crmdb.pool.execute(
+        'DELETE FROM perm_managed_memberships WHERE issabel_user_id = ? AND issabel_group_id = ?',
+        [Number(uid), Number(gid)]);
+}
+
+async function auditMembership(actor, gid, capability, oldValue, newValue) {
+    await ensureSchema();
+    await crmdb.pool.execute(
+        'INSERT INTO perm_audit (actor_issabel_user_id, actor_name, issabel_group_id, capability, old_value, new_value, created_at) VALUES (?, ?, ?, ?, ?, ?, NOW())',
+        [actor && actor.id || 0, actor && actor.name || '', Number(gid), capability, oldValue || null, newValue || null]);
+}
+
+// Pure: which managed memberships need restoring into acl.db, and
+// which are orphans (user or group deleted in Issabel) to forget.
+function planMembershipReassert(managed, actualPairs, liveUserIds, liveGroupIds) {
+    const actual = new Set((actualPairs || []).map((p) => Number(p.user_id) + '|' + Number(p.group_id)));
+    const users = new Set((liveUserIds || []).map(Number));
+    const groups = new Set((liveGroupIds || []).map(Number));
+    const restore = [];
+    const forget = [];
+    for (const m of managed || []) {
+        const uid = Number(m.issabel_user_id);
+        const gid = Number(m.issabel_group_id);
+        if (!users.has(uid) || !groups.has(gid)) { forget.push({ issabel_user_id: uid, issabel_group_id: gid }); continue; }
+        if (!actual.has(uid + '|' + gid)) restore.push({ issabel_user_id: uid, issabel_group_id: gid });
+    }
+    return { restore, forget };
+}
+
+// The membership guard, run by housekeeping: put back any managed
+// membership Issabel's user screen dropped, forget orphans.
+async function reassertManagedMemberships() {
+    await ensureSchema();
+    const managed = await listManagedMemberships();
+    if (!managed.length) return 0;
+    const [actual, users, groups] = await Promise.all([
+        acl.allMemberships(), acl.listUsers(), acl.listGroups(),
+    ]);
+    const plan = planMembershipReassert(managed, actual, users.map((u) => u.id), groups.map((g) => g.id));
+    const nameOf = new Map(users.map((u) => [Number(u.id), u.name]));
+    for (const m of plan.restore) {
+        await acl.addMembership(m.issabel_user_id, m.issabel_group_id);
+        await auditMembership({ id: 0, name: 'system (membership guard)' }, m.issabel_group_id,
+            'membership:reassert', null, nameOf.get(m.issabel_user_id) || String(m.issabel_user_id));
+    }
+    for (const m of plan.forget) await forgetManagedMembership(m.issabel_user_id, m.issabel_group_id);
+    return plan.restore.length;
+}
+
 // Pure: what supervision a set of group memberships confers.
 function supervisorFromGroups(groupIds, flagsByGroup) {
     const out = { cc: false, wa: false, viaCc: [], viaWa: [] };
@@ -1042,6 +1127,12 @@ module.exports = {
     PAGE_RESOURCE,
     ensureSchema,
     refreshMemberships,
+    listManagedMemberships,
+    recordManagedMembership,
+    forgetManagedMembership,
+    auditMembership,
+    planMembershipReassert,
+    reassertManagedMemberships,
     snapshot,
     parseScope,
     formatScope,

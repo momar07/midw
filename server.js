@@ -1059,6 +1059,9 @@ async function waDerivationSync(work) {
 // The permissions housekeeping cycle: membership refresh, then the
 // supervisor derivation sweep (cc_agents flags + WhatsApp re-syncs).
 async function permHousekeeping() {
+    // restore tab-managed memberships Issabel's user screen dropped,
+    // before the snapshot and derivation read membership
+    await perm.reassertManagedMemberships().catch(() => {});
     await perm.refreshMemberships();
     const sweep = await perm.deriveSupervisors().catch(() => null);
     if (sweep && sweep.waWork && sweep.waWork.length) await waDerivationSync(sweep.waWork);
@@ -1359,6 +1362,8 @@ app.get('/api/crm/permissions/groups', async (req, res) => {
             ok: true, active: seed.confirmed, bypass_group: perm.BYPASS_GROUP,
             groups, users, members, catalog: perm.CATALOG, matrix, seed, audit, warnings,
             flags: await perm.loadGroupFlags(), overrides: await perm.listOverrides(),
+            memberships: Object.fromEntries([...snap.userGroups].map(([u, gs]) => [u, [...gs].sort((a, b) => a - b)])),
+            managed_memberships: await perm.listManagedMemberships(),
         });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -1397,6 +1402,65 @@ app.post('/api/crm/permissions/overrides/clear', capGuard('settings.manage'), as
         const sweep = await perm.deriveSupervisors().catch(() => null);
         if (sweep && sweep.waWork && sweep.waWork.length) await waDerivationSync(sweep.waWork);
         res.json({ ok: true, overrides: await perm.listOverrides() });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Multi-group membership management (owner's order 2026-12-10):
+// Issabel's user screen keeps one group per user; the tab adds the
+// extra memberships directly to acl_membership and the module
+// re-asserts them (perm.reassertManagedMemberships), so the union
+// the matrix was designed for is reachable in practice.
+// Administrator (group 1) membership stays Issabel-managed, and a
+// user must always keep at least one group.
+app.post('/api/crm/permissions/memberships', capGuard('settings.manage'), async (req, res) => {
+    if (crmSupervisorDenied(req)) return res.status(403).json({ error: 'supervisors only' });
+    try {
+        const b = req.body || {};
+        const uid = Number(b.issabel_user_id);
+        const gid = Number(b.issabel_group_id);
+        const action = String(b.action || '');
+        if (!Number.isInteger(uid) || uid <= 0 || !Number.isInteger(gid) || gid <= 0 || (action !== 'add' && action !== 'remove')) {
+            return res.status(400).json({ error: 'issabel_user_id, issabel_group_id and action (add|remove) are required' });
+        }
+        if (gid === perm.BYPASS_GROUP) {
+            return res.status(400).json({ error: 'administrator membership is managed in Issabel, not here' });
+        }
+        const [users, groups, actual] = await Promise.all([acl.listUsers(), acl.listGroups(), acl.allMemberships()]);
+        const user = users.find((u) => Number(u.id) === uid);
+        const group = groups.find((g) => Number(g.id) === gid);
+        if (!user) return res.status(404).json({ error: 'user not found in Issabel' });
+        if (!group) return res.status(404).json({ error: 'group not found in Issabel' });
+        const mine = actual.filter((m) => m.user_id === uid).map((m) => m.group_id);
+        const actor = await permActor(req);
+        if (action === 'add') {
+            if (!mine.includes(gid)) {
+                await acl.addMembership(uid, gid);
+                await perm.auditMembership(actor, gid, 'membership:add', null, user.name);
+            }
+            await perm.recordManagedMembership(uid, gid, actor && actor.name);
+        } else {
+            if (mine.includes(gid) && mine.length <= 1) {
+                return res.status(400).json({ error: 'a user must keep at least one group — add another group first' });
+            }
+            if (mine.includes(gid)) {
+                await acl.removeMembership(uid, gid);
+                await perm.auditMembership(actor, gid, 'membership:remove', user.name, null);
+            }
+            await perm.forgetManagedMembership(uid, gid);
+        }
+        // membership drives caps and supervisor derivation: apply now
+        await perm.refreshMemberships();
+        const sweep = await perm.deriveSupervisors().catch(() => null);
+        if (sweep && sweep.waWork && sweep.waWork.length) await waDerivationSync(sweep.waWork);
+        const snap = await perm.snapshot();
+        const members = {};
+        for (const g of groups) members[g.id] = snap.groupMembers.has(g.id) ? snap.groupMembers.get(g.id).size : 0;
+        res.json({
+            ok: true, members,
+            memberships: Object.fromEntries([...snap.userGroups].map(([u, gs]) => [u, [...gs].sort((a, b2) => a - b2)])),
+            managed_memberships: await perm.listManagedMemberships(),
+            audit: await perm.listAudit(50),
+        });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 

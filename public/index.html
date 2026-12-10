@@ -1184,6 +1184,12 @@
             <div class="small text-muted mb-2">An agent is a supervisor because his Issabel group is flagged as one (the two toggles under each group name above) — the agent forms no longer ask. Membership changes apply within ~15 minutes. Agents who were supervisors before this existed keep the status through a grandfathered override until you clear it here; clearing re-derives the agent from his groups at once.</div>
             <div id="crm-permx-overrides" class="small"><div class="text-muted">Loading…</div></div>
           </div>
+          <div class="border rounded p-2 mt-3">
+            <div class="fw-semibold mb-1">Group memberships — one user, several groups</div>
+            <div class="small text-muted mb-2">Issabel's user screen keeps a single group per user, but the matrix unions every group a user belongs to. Add the extra groups here — an agent can sit in the calls group and the WhatsApp group at once, a supervisor in both supervisor groups. Memberships added here are kept by NELO: if the user is later re-saved in Issabel's screen, the extra groups are restored automatically. The administrator group stays managed in Issabel.</div>
+            <input type="search" class="form-control form-control-sm mb-2" style="max-width:280px" placeholder="Search user…" oninput="crmPermxMemberFilter = this.value; renderCrmPermxMemberships()">
+            <div id="crm-permx-memberships" class="small"><div class="text-muted">Loading…</div></div>
+          </div>
         </div>
       </div>
     </div>
@@ -6777,7 +6783,8 @@ const CRM_PERM_LABELS = {
 // The server enforces; this UI only edits. `pending` holds unsaved
 // cell edits keyed "<groupId>|<capability>"; a cell's shown value is
 // the pending edit when present, else the stored matrix value.
-let crmPermx = { groups: [], users: [], members: {}, catalog: [], matrix: {}, pending: {}, flags: {}, pendingFlags: {}, overrides: [], active: false, seed: null, warnings: [], audit: [] };
+let crmPermx = { groups: [], users: [], members: {}, catalog: [], matrix: {}, pending: {}, flags: {}, pendingFlags: {}, overrides: [], memberships: {}, managedMemberships: [], active: false, seed: null, warnings: [], audit: [] };
+let crmPermxMemberFilter = '';
 let crmPermxGe = null; // group-scope editor state { gid, cap, selected:Set }
 
 function crmSettingsTab(name) {
@@ -6833,6 +6840,8 @@ async function loadCrmPermGroups() {
   crmPermx.audit = data.audit || [];
   crmPermx.flags = data.flags || {};
   crmPermx.overrides = data.overrides || [];
+  crmPermx.memberships = data.memberships || {};
+  crmPermx.managedMemberships = data.managed_memberships || [];
   crmPermx.pending = {};
   crmPermx.pendingFlags = {};
   renderCrmPermxSeed();
@@ -6847,6 +6856,7 @@ async function loadCrmPermGroups() {
     renderCrmPermx();
     renderCrmPermxAudit();
     renderCrmPermxOverrides();
+    renderCrmPermxMemberships();
   }
 }
 function crmPermxFlagValue(gid, flag) {
@@ -6879,6 +6889,49 @@ function renderCrmPermxOverrides() {
       + ' (calls ' + (o.cc ? '✓' : '—') + ' · WhatsApp ' + (o.wa ? '✓' : '—') + ')</span>'
       + '<button type="button" class="btn btn-sm btn-outline-danger" onclick="crmPermxClearOverride(' + o.issabel_user_id + ')">Clear override</button></div>';
   }).join('');
+}
+function renderCrmPermxMemberships() {
+  const wrap = el('crm-permx-memberships');
+  if (!wrap) return;
+  const managed = new Set((crmPermx.managedMemberships || []).map(m => m.issabel_user_id + '|' + m.issabel_group_id));
+  const q = String(crmPermxMemberFilter || '').trim().toLowerCase();
+  const users = (crmPermx.users || []).filter(u => !q || u.name.toLowerCase().indexOf(q) !== -1);
+  if (!users.length) { wrap.innerHTML = '<div class="text-muted">No users match.</div>'; return; }
+  wrap.innerHTML = users.map(u => {
+    const mine = (crmPermx.memberships[u.id] || []).map(Number);
+    const chips = mine.map(gid => {
+      const isManaged = managed.has(u.id + '|' + gid);
+      const removable = gid !== 1 && mine.length > 1;
+      return '<span class="badge rounded-pill ' + (isManaged ? 'text-bg-primary' : 'text-bg-secondary') + ' me-1"'
+        + (isManaged ? ' title="Kept by NELO — restored automatically if Issabel drops it"' : ' title="Set in Issabel"') + '>'
+        + escapeHtml(crmPermxGroupName(gid))
+        + (removable ? ' <a href="#" class="text-white text-decoration-none" title="Remove" onclick="crmPermxMembership(' + u.id + ',' + gid + ',\'remove\');return false">×</a>' : '')
+        + '</span>';
+    }).join('');
+    const addable = crmPermx.groups.filter(g => Number(g.id) !== 1 && mine.indexOf(Number(g.id)) === -1);
+    const addCtl = addable.length
+      ? '<select class="form-select form-select-sm d-inline-block" style="width:auto" id="crm-permx-addgroup-' + u.id + '">'
+        + addable.map(g => '<option value="' + g.id + '">' + escapeHtml(g.name) + '</option>').join('') + '</select>'
+        + ' <button type="button" class="btn btn-sm btn-outline-primary" onclick="crmPermxMembership(' + u.id + ', Number(el(\'crm-permx-addgroup-' + u.id + '\').value), \'add\')">Add group</button>'
+      : '';
+    return '<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 border-bottom py-1">'
+      + '<span><strong>' + escapeHtml(u.name) + '</strong> <span class="text-muted">#' + u.id + '</span> ' + (chips || '<span class="text-danger">no groups</span>') + '</span>'
+      + '<span>' + addCtl + '</span></div>';
+  }).join('');
+}
+async function crmPermxMembership(uid, gid, action) {
+  if (action === 'remove' && !confirm('Remove this user from ' + crmPermxGroupName(gid) + '?')) return;
+  const r = await apiJson('/api/crm/permissions/memberships', { method: 'POST', body: JSON.stringify({ issabel_user_id: uid, issabel_group_id: gid, action }) }).catch(e => ({ __err: e.message }));
+  if (r && r.__err) { showCrmToast(r.__err, 'danger'); return; }
+  if (!r || !r.ok) { showCrmToast((r && r.error) || 'Membership change failed', 'danger'); return; }
+  crmPermx.memberships = r.memberships || crmPermx.memberships;
+  crmPermx.managedMemberships = r.managed_memberships || [];
+  crmPermx.members = r.members || crmPermx.members;
+  crmPermx.audit = r.audit || crmPermx.audit;
+  renderCrmPermxMemberships();
+  renderCrmPermx();
+  renderCrmPermxAudit();
+  showCrmToast(action === 'add' ? 'Membership added — permissions union both groups now' : 'Membership removed', 'success');
 }
 async function crmPermxClearOverride(uid) {
   const r = await apiJson('/api/crm/permissions/overrides/clear', { method: 'POST', body: JSON.stringify({ issabel_user_id: uid }) }).catch(e => ({ __err: e.message }));
@@ -7017,10 +7070,14 @@ function crmPermxAuditLabel(a) {
   if (a.capability === 'flag:cc_supervisor') return 'Calls supervisor flag';
   if (a.capability === 'flag:wa_supervisor') return 'WhatsApp supervisor flag';
   if (a.capability === 'derived:cc_supervisor') return 'Derived calls supervisor';
+  if (a.capability === 'membership:add') return 'Membership added';
+  if (a.capability === 'membership:remove') return 'Membership removed';
+  if (a.capability === 'membership:reassert') return 'Membership restored';
   return crmPermxCapLabel(a.capability);
 }
 function crmPermxAuditVal(a, v) {
   if (String(a.capability).indexOf('flag:') === 0 || String(a.capability).indexOf('derived:') === 0) return v === '1' ? 'Yes' : 'No';
+  if (String(a.capability).indexOf('membership:') === 0) return v || '—';
   return crmPermxFmtVal(a.capability, v || '');
 }
 function renderCrmPermxAudit() {

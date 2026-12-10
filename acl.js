@@ -191,4 +191,33 @@ async function deleteUser(id) {
         'COMMIT;');
 }
 
-module.exports = { listGroups, findUserByName, usersWithExtension, listUsers, groupsForUser, allMemberships, groupResourceGrants, createUser, deleteUser, md5Hex };
+// Adds ONE membership row. Issabel's user screen keeps a single
+// group per user, but acl_membership itself accepts several rows
+// and the permissions module unions them — this is how the tab's
+// multi-group management writes. Idempotent.
+async function addMembership(userId, groupId) {
+    const uid = Number(userId);
+    const gid = Number(groupId);
+    if (!Number.isInteger(uid) || uid <= 0 || !Number.isInteger(gid) || gid <= 0) {
+        throw new Error('acl: numeric user and group ids are required');
+    }
+    await runSql(
+        'BEGIN IMMEDIATE;\n' +
+        'INSERT INTO acl_membership (id_user, id_group) SELECT ' + uid + ', ' + gid +
+        ' WHERE NOT EXISTS (SELECT 1 FROM acl_membership WHERE id_user = ' + uid + ' AND id_group = ' + gid + ');\n' +
+        'COMMIT;');
+}
+
+async function removeMembership(userId, groupId) {
+    const uid = Number(userId);
+    const gid = Number(groupId);
+    if (!Number.isInteger(uid) || uid <= 0 || !Number.isInteger(gid) || gid <= 0) {
+        throw new Error('acl: numeric user and group ids are required');
+    }
+    await runSql(
+        'BEGIN IMMEDIATE;\n' +
+        'DELETE FROM acl_membership WHERE id_user = ' + uid + ' AND id_group = ' + gid + ';\n' +
+        'COMMIT;');
+}
+
+module.exports = { listGroups, findUserByName, usersWithExtension, listUsers, groupsForUser, allMemberships, groupResourceGrants, createUser, deleteUser, addMembership, removeMembership, md5Hex };
