@@ -1496,7 +1496,15 @@ function detectAuthFromToken(tok) {
 }
 function token() { return authToken || (authMode === 'agent' ? localStorage.getItem(AGENT_TOKEN_KEY) : localStorage.getItem(TOKEN_KEY)) || localStorage.getItem(AGENT_TOKEN_KEY) || localStorage.getItem(TOKEN_KEY) || new URLSearchParams(location.search).get('token') || ''; }
 function basePath() { return location.pathname.replace(/[^/]*$/, ''); }
-function apiUrl(path) { return basePath() + path; }
+// Callers pass paths both with and without a leading slash. Join
+// with exactly one slash: at the server root (the phonebar opens
+// the dashboard directly on :8080) a leading-slash path used to
+// produce '//api/...', which the browser reads as protocol-relative
+// (host 'api') — every such fetch died as 'Failed to fetch' while
+// slash-less calls (session bootstrap) worked, so the page looked
+// alive with empty data. Under the /cc/ proxy the double slash was
+// silently tolerated, which hid this.
+function apiUrl(path) { return basePath().replace(/\/$/, '') + '/' + String(path).replace(/^\//, ''); }
 function wsUrl() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   let u = proto + '//' + location.host + basePath() + 'ws?';
