@@ -452,6 +452,7 @@ const FG2 = 990002;
             'GET /api/crm/phonebar/whatsapp-segments': 'phonebar chat-history segment headers: agent-token relay, WhatsApp service authorizes by current-ticket access',
             'GET /api/crm/phonebar/whatsapp-segment-messages': 'phonebar chat-history segment messages: agent-token relay, same authorization',
             'GET /api/crm/phonebar/whatsapp-search': 'phonebar chat-history search: agent-token relay, same authorization',
+            'GET /api/crm/phonebar/whatsapp-web-link': 'phonebar Web view SSO mint: agent-token relay, same authorization',
             'POST /api/crm/phonebar/wrapup': 'phonebar wrap-up save: agent-token only; the write follows the interactions wrap-up rules (same deliberate exception as POST /api/crm/interactions)',
             'POST /api/crm/customers/:id/notes': 'the deliberate interactions/notes exception family',
             'POST /api/crm/customers/:id/phones': 'customer sub-resource, record-level data caps in the handler',

@@ -1702,6 +1702,14 @@ app.get('/api/crm/phonebar/whatsapp-segment-messages', async (req, res) => {
     return waHistoryRelay(req, res, '/internal/phonebar/history-segment-messages', { ticket_id: ticketId, key });
 });
 
+// The phonebar's Web view (2026-12-11): mint a short-lived WhatsApp
+// SSO token for the logged-in agent so the bar can open the inbox in
+// the browser directly, no Issabel login. Same relay/authorization
+// as the chat-history endpoints; the token is the WA service's own.
+app.get('/api/crm/phonebar/whatsapp-web-link', async (req, res) => {
+    return waHistoryRelay(req, res, '/internal/phonebar/sso-link', {});
+});
+
 app.get('/api/crm/phonebar/whatsapp-search', async (req, res) => {
     const ticketId = parseInt(req.query.ticket_id, 10);
     const q = String(req.query.q || '');
