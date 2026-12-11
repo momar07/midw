@@ -6656,7 +6656,7 @@ async function loadDealsBoard() {
               + (dl.stage !== 'Won' && dl.stage !== 'Lost' ? '<button class="btn btn-sm btn-outline-danger py-0" onclick="crmDealSetStage(' + dl.id + ', \'Lost\')">Lost</button>' : '')
               + '<button class="btn btn-sm btn-outline-secondary py-0" onclick="crmDealDelete(' + dl.id + ')">✕</button>'
               + '</span></div>'
-              + '</div></div>';
+              + '</div>';
           }).join('') || '<div class="text-muted small text-center py-3">Drop deals here</div>') + crmDealMoreHtml(st)
         + '</div></div>'; }).join('')
       + '</div>';
