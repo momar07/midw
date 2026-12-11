@@ -149,6 +149,33 @@
   .crm360-side { display: flex; flex-direction: column; }
   .crm360-side > * { flex: 1 1 auto; min-height: 0; }
   .crm-list { flex: 1 1 0; min-height: 0; overflow:auto; }
+  /* Customers redesign B + full 360 (2026-12-11): table directory,
+     quick card, gradient 360 header. */
+  .crm-layout { grid-template-columns: minmax(0,1fr) 400px; }
+  #view-crm.crm-mode-360 .crm-layout { grid-template-columns: minmax(0,1fr); }
+  #view-crm.crm-mode-360 .crm-left-card { display:none; }
+  #view-crm:not(.crm-mode-360) .crm-profile-card, #view-crm:not(.crm-mode-360) #crm-profile-bottom { display:none; }
+  #view-crm.crm-mode-360 #crm-quick-wrap { display:none; }
+  .cust-table { width:100%; border-collapse:separate; border-spacing:0; }
+  .cust-table th { font-size:.72rem; text-transform:uppercase; letter-spacing:.04em; color:#64748b; text-align:left; padding:.55rem .75rem; background:#f8fafc; position:sticky; top:0; z-index:1; }
+  .cust-table td { padding:.65rem .75rem; border-bottom:1px solid #eef2f7; vertical-align:middle; }
+  .cust-row { cursor:pointer; }
+  .cust-row:hover td { background:#f8fafc; }
+  .cust-row.active td { background:#eff6ff; }
+  .cust-av { width:40px; height:40px; border-radius:50%; color:#fff; font-weight:700; display:inline-flex; align-items:center; justify-content:center; flex:none; }
+  .cust-chip { display:inline-block; padding:.14rem .6rem; border-radius:999px; font-size:.74rem; font-weight:700; }
+  .cust-chip-normal { background:#e0f2fe; color:#0369a1; } .cust-chip-lead { background:#fef3c7; color:#92400e; }
+  .cust-chip-prospect { background:#ffe4e6; color:#9f1239; } .cust-chip-vip { background:#fef3c7; color:#92400e; }
+  .cust-chip-wa { background:#d1fae5; color:#047857; } .cust-chip-other { background:#f1f5f9; color:#475569; }
+  .cust-quick-head { background:linear-gradient(135deg,#0a2a43,#0f766e); color:#fff; border-radius:14px 14px 0 0; padding:1.1rem 1.2rem; }
+  .cust-kv { display:flex; justify-content:space-between; gap:1rem; padding:.55rem 0; border-bottom:1px solid #eef2f7; font-size:.9rem; }
+  .cust-kv span { color:#64748b; }
+  .c360-head { background:linear-gradient(120deg,#0a2a43,#0f766e); color:#fff; border-radius:14px; padding:1.2rem 1.4rem; }
+  .c360-head .cust-chip-ghost { background:rgba(255,255,255,.18); color:#fff; }
+  .c360-stat { border:1px solid #e2e8f0; border-radius:14px; padding:.8rem .5rem; text-align:center; height:100%; background:#fff; }
+  .c360-stat.active { border-color:#2563eb; box-shadow:0 0 0 2px rgba(37,99,235,.15); }
+  .c360-stat .v { font-size:1.45rem; font-weight:700; line-height:1.15; }
+  .c360-stat .l { font-size:.78rem; color:#64748b; }
   .crm-item { cursor:pointer; border-left: 3px solid transparent; }
   .crm-item.active { background:#eff6ff; border-left:3px solid #2563eb; }
   .crm-item .crm-name { color:#1f2937; font-weight:600; }
@@ -605,7 +632,7 @@
           <strong>Customer Directory</strong>
           <span class="d-flex gap-1">
             <button class="btn btn-sm btn-outline-secondary" onclick="showView('crm-companies')">🏢 Companies</button>
-            <button class="btn btn-sm btn-primary" id="crm-new-btn">+ New</button>
+            <button class="btn btn-sm btn-success" id="crm-new-btn">+ New</button>
           </span>
         </div>
         <div class="card-body pb-2" style="flex:0 0 auto;">
@@ -638,7 +665,7 @@
             </div>
           </div>
         </div>
-        <div class="list-group list-group-flush crm-list" id="crm-customer-list"></div>
+        <div class="crm-list" id="crm-customer-list"></div>
         <div class="card-footer d-flex justify-content-between align-items-center gap-2" style="flex:0 0 auto;">
           <span class="small text-muted" id="crm-page-info">0 customers</span>
           <div class="btn-group"><button class="btn btn-sm btn-outline-secondary" id="crm-prev">Previous</button><button class="btn btn-sm btn-outline-secondary" id="crm-next">Next</button></div>
@@ -646,9 +673,10 @@
       </div>
 
       <div class="d-flex flex-column crm-right-col">
+        <div id="crm-quick-wrap" class="card" style="flex:1 1 auto;min-height:0;overflow-y:auto"></div>
         <div class="card crm-profile-card">
           <div class="card-header d-flex justify-content-between align-items-center gap-2 flex-wrap">
-            <strong id="crm-profile-title">New Customer Profile</strong>
+            <span class="d-flex align-items-center gap-2"><button type="button" class="btn btn-sm btn-outline-secondary" onclick="crmBackToDirectory()">← Customers</button><strong id="crm-profile-title">New Customer Profile</strong></span>
             <div class="d-flex gap-2 flex-wrap align-items-center">
               <button class="btn btn-sm btn-outline-secondary admin-only" id="crm-simulate-btn">Simulate Call Pop</button>
               <button class="btn btn-sm btn-outline-secondary" id="crm-edit-toggle" onclick="crmToggleEditForm(true)">✎ Edit profile</button>
@@ -3750,11 +3778,11 @@ async function initCrmView() {
   const m = (location.hash || '').match(/[?&]customer=(\d+)/);
   if (m && !window.__crmDeepCustomerDone) {
     window.__crmDeepCustomerDone = true;
-    popSelect = selectCrmCustomer(parseInt(m[1], 10));
+    popSelect = selectCrmCustomer(parseInt(m[1], 10), null, { full: true });
   } else if (window.__crmPopPhone && !window.__crmPopPhoneDone) {
     window.__crmPopPhoneDone = true;
     popSelect = apiJson('api/crm/customers/by-phone?phone=' + encodeURIComponent(window.__crmPopPhone))
-      .then(function (d) { if (d && d.customer && d.customer.id) return selectCrmCustomer(d.customer.id, d); })
+      .then(function (d) { if (d && d.customer && d.customer.id) return selectCrmCustomer(d.customer.id, d, { full: true }); })
       .catch(function () {});
   }
   if (!crmCustomers.length) loadCrmCustomers();
@@ -3836,47 +3864,117 @@ async function loadCrmCustomers() {
   crmTotal = data.total || 0;
   crmPage = data.page || crmPage;
   renderCrmCustomerList();
+  const qw = el('crm-quick-wrap');
+  if (qw && !crmSelectedId && !qw.innerHTML) renderCrmQuick(null);
+}
+
+// Customers redesign B (2026-12-11): table directory + quick card;
+// the full 360 opens as its own mode (back button returns here).
+const CUST_AV_COLORS = ['#0d9488','#2563eb','#d97706','#7c3aed','#059669','#e11d48','#0891b2','#4f46e5'];
+function custAvatar(name, size) {
+  const n = String(name || '?');
+  let h = 0; for (let i = 0; i < n.length; i++) h = (h * 31 + n.charCodeAt(i)) >>> 0;
+  const sz = size || 40;
+  return '<span class="cust-av" style="width:' + sz + 'px;height:' + sz + 'px;background:' + CUST_AV_COLORS[h % CUST_AV_COLORS.length] + '">' + escapeHtml(crm360Initials(n)) + '</span>';
+}
+function custCatChip(cat) {
+  const k = String(cat || 'NORMAL').toUpperCase();
+  const cls = k === 'LEAD' ? 'cust-chip-lead' : k === 'PROSPECT' ? 'cust-chip-prospect' : k === 'VIP' ? 'cust-chip-vip' : k === 'NORMAL' || k === 'ACTIVE_CLIENT' ? 'cust-chip-normal' : 'cust-chip-other';
+  return '<span class="cust-chip ' + cls + '">' + escapeHtml(crmCategoryLabel(cat)) + '</span>';
+}
+function crmSetMode360(on) {
+  const v = el('view-crm'); if (v) v.classList.toggle('crm-mode-360', !!on);
+}
+function crmBackToDirectory() { crmSetMode360(false); renderCrmCustomerList(); }
+function crmOpenFull360() {
+  if (!crmSelectedId) return;
+  crmSetMode360(true);
+  crm360Kind = '';
+  renderCrm360(crmSelectedId);
 }
 
 function renderCrmCustomerList() {
   const list = el('crm-customer-list');
   if (!list) return;
   if (!crmCustomers.length) {
-    list.innerHTML = '<div class="list-group-item text-muted">No customers found.</div>';
+    list.innerHTML = '<div class="text-muted p-3">No customers found.</div>';
   } else {
-    list.innerHTML = crmCustomers.map(c => {
+    const rows = crmCustomers.map(c => {
       const active = String(c.id) === String(crmSelectedId) ? ' active' : '';
       const cat = c.category_code || c.tag || 'Normal';
-      const owner = c.assigned_agent_name ? (' · ' + escapeHtml(c.assigned_agent_name)) : '';
-      const head = '<div class="d-flex justify-content-between align-items-start gap-2"><div><div class="crm-name">'+escapeHtml(c.full_name||'')+'</div>'
-        + '<div class="small text-muted mono">'+escapeHtml(c.primary_phone||'')+'</div>'
-        + '<div class="small text-muted">'+escapeHtml(c.company||'')+owner+'</div></div>'
-        + '<span class="badge '+crmTagClass(cat)+'">'+escapeHtml(crmCategoryLabel(cat))+'</span></div>';
+      const wa = String(c.source || '').toLowerCase() === 'whatsapp' ? ' <span class="cust-chip cust-chip-wa">WhatsApp</span>' : '';
+      let row = '<tr class="cust-row' + active + '" onclick="selectCrmCustomer(' + c.id + ')">'
+        + '<td><div class="d-flex align-items-center gap-2">' + custAvatar(c.full_name)
+        + '<div><div class="fw-semibold">' + escapeHtml(c.full_name || '') + wa + '</div>'
+        + (c.company ? '<div class="small text-muted">' + escapeHtml(c.company) + '</div>' : '') + '</div></div></td>'
+        + '<td class="mono small">' + escapeHtml(c.primary_phone || '') + '</td>'
+        + '<td>' + escapeHtml(c.assigned_agent_name || '—') + '</td>'
+        + '<td>' + custCatChip(cat) + '</td>'
+        + '<td class="small text-muted">' + crm360Fmt(c.updated_at) + '</td></tr>';
       if (crmOwnerFilter === 'unassigned') {
         if (authMode === 'agent' && !window.crmIsSupervisor) {
-          // Plain agents claim for themselves — assigning to others
-          // is a supervisor act (the server enforces both).
           const canClaim = crmPerm('customers.claim') !== 'none';
-          return '<div class="list-group-item crm-item' + active + '"><div role="button" onclick="selectCrmCustomer(' + c.id + ')">' + head + '</div>'
-            + (canClaim ? '<div class="mt-2"><button type="button" class="btn btn-sm btn-primary" onclick="crmPoolClaim(' + c.id + ')">✋ Claim for me</button></div>' : '') + '</div>';
+          if (canClaim) row += '<tr><td colspan="5"><button type="button" class="btn btn-sm btn-primary" onclick="crmPoolClaim(' + c.id + ')">✋ Claim for me</button></td></tr>';
+        } else {
+          const opts = (crmAgentsList || []).map(a => '<option value="' + a.id + '">' + escapeHtml(a.agent_name || a.username || ('#' + a.id)) + '</option>').join('');
+          row += '<tr><td colspan="5"><div class="d-flex gap-1"><select class="form-select form-select-sm" id="crm-pool-agent-' + c.id + '"><option value="">Assign to…</option>' + opts + '</select>'
+            + '<button type="button" class="btn btn-sm btn-primary" onclick="crmPoolAssign(' + c.id + ', \'crm-pool-agent-' + c.id + '\')">Assign</button></div></td></tr>';
         }
-        // Lead pool rows carry their own assign control.
-        const opts = (crmAgentsList || []).map(a => '<option value="' + a.id + '">' + escapeHtml(a.agent_name || a.username || ('#' + a.id)) + '</option>').join('');
-        return '<div class="list-group-item crm-item' + active + '"><div role="button" onclick="selectCrmCustomer(' + c.id + ')">' + head + '</div>'
-          + '<div class="d-flex gap-1 mt-2"><select class="form-select form-select-sm" id="crm-pool-agent-' + c.id + '"><option value="">Assign to…</option>' + opts + '</select>'
-          + '<button type="button" class="btn btn-sm btn-primary" onclick="crmPoolAssign(' + c.id + ', \'crm-pool-agent-' + c.id + '\')">Assign</button></div></div>';
       }
-      return '<button type="button" class="list-group-item list-group-item-action crm-item'+active+'" onclick="selectCrmCustomer('+c.id+')">' + head + '</button>';
+      return row;
     }).join('');
+    list.innerHTML = '<table class="cust-table"><thead><tr><th>Customer</th><th>Phone</th><th>Owner</th><th>Category</th><th>Last activity</th></tr></thead><tbody>' + rows + '</tbody></table>';
   }
   const info = el('crm-page-info');
   if (info) {
     const start = crmTotal ? ((crmPage - 1) * crmLimit + 1) : 0;
     const end = Math.min(crmPage * crmLimit, crmTotal);
-    info.textContent = crmTotal ? (start + '-' + end + ' of ' + crmTotal) : '0 customers';
+    info.textContent = crmTotal ? ('Showing ' + start + '-' + end + ' of ' + crmTotal) : '0 customers';
   }
   if (el('crm-prev')) el('crm-prev').disabled = crmPage <= 1;
   if (el('crm-next')) el('crm-next').disabled = crmPage * crmLimit >= crmTotal;
+}
+
+// Quick card (design B right column): identity, actions, key facts,
+// open work — full detail lives one click away in the 360.
+async function renderCrmQuick(id) {
+  const wrap = el('crm-quick-wrap');
+  if (!wrap) return;
+  if (!id) {
+    wrap.innerHTML = '<div class="p-4 text-muted">Select a customer from the table to see his quick card here.</div>';
+    return;
+  }
+  wrap.innerHTML = '<div class="p-4 text-muted">Loading…</div>';
+  const data = await apiJson('api/crm/customers/' + id + '/profile').catch(() => null);
+  if (!data || !data.customer || String(crmSelectedId) !== String(id)) return;
+  const c = data.customer; const st = data.stats || {};
+  const cat = (c.category_code || 'NORMAL').toUpperCase();
+  const kv = (l, v) => '<div class="cust-kv"><span>' + l + '</span><strong>' + v + '</strong></div>';
+  const recent = []
+    .concat((data.open_tasks || []).slice(0, 2).map(t => ['#d97706', 'Task — ' + escapeHtml(t.title || ''), (t.due_at ? 'due ' + escapeHtml(String(t.due_at).slice(0, 16).replace('T', ' ')) : escapeHtml(t.priority || ''))]))
+    .concat((data.open_tickets || []).slice(0, 2).map(t => ['#2563eb', escapeHtml(t.ticket_number || ('#' + t.id)) + ' · ' + escapeHtml(t.subject || ''), escapeHtml(t.status || '')]))
+    .concat((data.deals || []).filter(dl => dl.stage !== 'Won' && dl.stage !== 'Lost').slice(0, 1).map(dl => ['#059669', 'Deal — ' + escapeHtml(dl.title || ''), escapeHtml(dl.stage || '') + ' · ' + crmMoney(dl.value)]));
+  wrap.innerHTML =
+    '<div class="cust-quick-head"><div class="d-flex align-items-center gap-3">' + custAvatar(c.full_name, 56)
+    + '<div><div class="fs-5 fw-bold">' + escapeHtml(c.full_name || '') + '</div>'
+    + '<div class="small" style="color:#bfe3db">' + escapeHtml(c.primary_phone || '') + '</div>'
+    + '<div class="mt-1">' + custCatChip(cat) + (String(c.source || '').toLowerCase() === 'whatsapp' ? ' <span class="cust-chip cust-chip-wa">WhatsApp</span>' : '') + '</div></div></div>'
+    + '<div class="d-flex gap-2 mt-3">'
+    + (!c.assigned_agent_id && authMode === 'agent' && crmPerm('customers.claim') !== 'none' ? '<button type="button" class="btn btn-light flex-fill" onclick="crmPoolClaim(' + c.id + ')">✋ Claim</button>' : '')
+    + '<button type="button" class="btn btn-success flex-fill" onclick="crm360Call()">📞 Call</button>'
+    + '<button type="button" class="btn btn-light flex-fill" onclick="crm360OpenWhatsapp()">💬 WhatsApp</button>'
+    + '<button type="button" class="btn btn-primary flex-fill" onclick="crmOpenFull360();setTimeout(crm360NewTicket,300)">🎫 Ticket</button></div></div>'
+    + '<div class="p-3">'
+    + kv('Owner', escapeHtml(c.owner_name || c.assigned_agent_name || '—'))
+    + kv('Source', escapeHtml(c.source || '—'))
+    + kv('Open tasks', st.open_tasks || 0)
+    + kv('Open tickets', st.open_tickets || 0)
+    + kv('Open deals', st.open_deals || 0)
+    + kv('Last interaction', crm360Fmt(st.last_interaction))
+    + '<div class="fw-semibold mt-3 mb-1">Recent activity</div>'
+    + (recent.length ? recent.map(r => '<div class="d-flex gap-2 py-1 border-bottom"><span style="width:10px;height:10px;border-radius:50%;background:' + r[0] + ';margin-top:6px;flex:none"></span><div><div class="small fw-semibold">' + r[1] + '</div><div class="small text-muted">' + r[2] + '</div></div></div>').join('') : '<div class="small text-muted">Nothing open right now.</div>')
+    + '<button type="button" class="btn w-100 mt-3" style="background:#eff6ff;color:#2563eb;font-weight:700" onclick="crmOpenFull360()">Open full profile 360</button>'
+    + '</div>';
 }
 
 function setCrmOwnerFilter(owner) {
@@ -3964,6 +4062,7 @@ function crmToggleLogCall(force) {
 
 function clearCrmProfile(prefillPhone) {
   crmSelectedId = null; crmCustomerTickets = [];
+  crmSetMode360(false); renderCrmQuick(null);
   if (el('crm-360-wrap')) el('crm-360-wrap').innerHTML = '';
   if (el('crm-customer-id')) el('crm-customer-id').value = '';
   ['crm-full-name','crm-primary-phone','crm-secondary-phone','crm-email','crm-address'].forEach(id => { if (el(id)) el(id).value = ''; });
@@ -4082,7 +4181,7 @@ async function renderCrm360(id) {
   const cfBadges = (crmFieldDefs || []).filter(d => Number(d.is_active) === 1 && cfVals[d.field_key] !== undefined && cfVals[d.field_key] !== '' && cfVals[d.field_key] !== null)
     .map(d => '<span class="badge bg-light text-dark border me-1">' + escapeHtml(d.label) + ': ' + escapeHtml(String(cfVals[d.field_key])) + '</span>').join('');
   const cfRow = cfBadges ? '<div class="mt-1">' + cfBadges + '</div>' : '';
-  const stat = (label, val, kind) => '<div class="col"><div class="border rounded p-2 text-center h-100' + (kind && crm360Kind === kind ? ' border-primary' : '') + '"' + (kind ? ' role="button" title="Show ' + label + '" onclick="crm360SetKind(\'' + kind + '\')"' : '') + '><div class="fs-5 fw-semibold">' + (val == null ? 0 : val) + '</div><div class="small text-muted">' + label + '</div></div></div>';
+  const stat = (label, val, kind) => '<div class="col"><div class="c360-stat' + (kind && crm360Kind === kind ? ' active' : '') + '"' + (kind ? ' role="button" title="Show ' + label + '" onclick="crm360SetKind(\'' + kind + '\')"' : '') + '><div class="v">' + (val == null ? 0 : val) + '</div><div class="l">' + label + '</div></div></div>';
   const tickets = (data.open_tickets || []).map(t =>
     '<div class="d-flex justify-content-between align-items-center border-bottom py-1"><a href="#" class="small text-decoration-none" onclick="openTicketWorkspace(' + t.id + ');return false;"><span class="mono">' + escapeHtml(t.ticket_number || ('#' + t.id)) + '</span> · ' + escapeHtml(t.subject || '') + '</a>'
     + '<span class="badge bg-warning text-dark">' + escapeHtml(t.status || '') + '</span></div>').join('')
@@ -4144,7 +4243,7 @@ async function renderCrm360(id) {
     '<div class="small py-1 border-bottom"><span class="mono">' + escapeHtml(p.phone || '') + '</span> <span class="text-muted">' + escapeHtml(p.label || '') + (p.is_primary ? ' · primary' : '') + '</span></div>').join('')
     || '<div class="small text-muted py-1">No extra numbers.</div>';
   const chips = [['', 'All'], ['call', 'Calls'], ['whatsapp', 'WhatsApp'], ['ticket', 'Tickets'], ['note', 'Notes'], ['task', 'Tasks'], ['deal', 'Deals'], ['quotation', 'Quotations']]
-    .map(([k, label]) => '<button type="button" class="btn btn-sm ' + (crm360Kind === k ? 'btn-primary' : 'btn-outline-secondary') + ' me-1 mb-1" onclick="crm360SetKind(\'' + k + '\')">' + label + '</button>').join('');
+    .map(([k, label]) => '<button type="button" class="cust-chip border-0 me-1 mb-1" style="' + (crm360Kind === k ? 'background:#2563eb;color:#fff' : 'background:#f1f5f9;color:#64748b') + '" onclick="crm360SetKind(\'' + k + '\')">' + label + '</button>').join('');
   // Rescue AGAIN right before the wipe: a render that started earlier can
   // complete after a later render already moved the card into the slot —
   // without this, that innerHTML assignment destroys the card node for
@@ -4152,31 +4251,47 @@ async function renderCrm360(id) {
   const logCardEl2 = el('crm-log-card');
   const logHome2 = el('crm-profile-bottom');
   if (logCardEl2 && logHome2 && logCardEl2.parentNode !== logHome2) logHome2.insertBefore(logCardEl2, logHome2.firstChild);
+  const dkv = (l, v) => '<div class="cust-kv"><span>' + l + '</span><strong>' + (v || '—') + '</strong></div>';
+  const detailsHtml = '<div class="card h-100"><div class="card-body py-2"><div class="fw-semibold mb-1">Details</div>'
+    + dkv('Phone', escapeHtml(c.primary_phone || ''))
+    + dkv('Email', escapeHtml(c.email || ''))
+    + dkv('Company', escapeHtml(c.company_name || c.company || ''))
+    + dkv('Category', escapeHtml(crmCategoryLabel(cat)))
+    + dkv('Owner', escapeHtml(c.owner_name || ''))
+    + dkv('Source', escapeHtml(c.source || ''))
+    + dkv('City', escapeHtml(c.city || ''))
+    + dkv('Created', c.created_at ? crm360Fmt(c.created_at) : '')
+    + dkv('Last interaction', crm360Fmt(st.last_interaction))
+    + (tags ? '<div class="fw-semibold mt-2 mb-1">Tags</div><div>' + tags + '</div>' : '')
+    + '<div class="fw-semibold mt-2 mb-1">Phones</div>' + phones
+    + '<button type="button" class="btn btn-success w-100 mt-2" onclick="crm360OpenWhatsapp()">💬 Open his chat in WhatsApp</button>'
+    + '</div></div>';
   wrap.innerHTML =
-    '<div class="card mb-2"><div class="card-body py-2">'
-    + '<div class="d-flex flex-wrap align-items-center gap-3">'
-    + '<div class="rounded-circle d-flex align-items-center justify-content-center fw-bold text-white" style="width:52px;height:52px;background:#0e7490;font-size:20px">' + escapeHtml(crm360Initials(c.full_name)) + '</div>'
-    + '<div class="flex-grow-1"><div class="d-flex flex-wrap align-items-center gap-2"><span class="fs-5 fw-semibold">' + escapeHtml(c.full_name || '') + '</span>'
-    + '<span class="badge ' + crmTagClass(cat) + '">' + escapeHtml(crmCategoryLabel(cat)) + '</span>' + tags + '</div>'
-    + '<div class="small text-muted">' + meta + '</div>' + cfRow + '</div>'
-    + '<div class="d-flex gap-1">'
-    + (!c.assigned_agent_id && authMode === 'agent' && crmPerm('customers.claim') !== 'none' ? '<button type="button" class="btn btn-sm btn-primary" onclick="crmPoolClaim(' + c.id + ')">✋ Claim</button>' : '')
-    + '<button type="button" class="btn btn-sm btn-success" onclick="crm360Call()">📞 Call</button>'
-    + '<button type="button" class="btn btn-sm btn-outline-success" onclick="crm360OpenWhatsapp()">💬 WhatsApp</button>'
-    + '<button type="button" class="btn btn-sm btn-outline-primary" onclick="crm360NewTicket()">🎫 New Ticket</button>'
-    + '<button type="button" class="btn btn-sm btn-outline-secondary" onclick="crm360OpenTasks()">✔ Tasks</button>'
-    + '</div></div></div></div>'
+    '<div class="c360-head mb-2"><div class="d-flex flex-wrap align-items-center gap-3">'
+    + custAvatar(c.full_name, 64)
+    + '<div class="flex-grow-1"><div class="d-flex flex-wrap align-items-center gap-2"><span class="fs-4 fw-bold">' + escapeHtml(c.full_name || '') + '</span>'
+    + custCatChip(cat) + (String(c.source || '').toLowerCase() === 'whatsapp' ? '<span class="cust-chip cust-chip-wa">WhatsApp</span>' : '')
+    + '<span class="cust-chip cust-chip-ghost">#' + c.id + '</span>' + tags + '</div>'
+    + '<div class="small" style="color:#bfe3db">' + meta + '</div>' + cfRow + '</div>'
+    + '<div class="d-flex gap-2">'
+    + (!c.assigned_agent_id && authMode === 'agent' && crmPerm('customers.claim') !== 'none' ? '<button type="button" class="btn btn-light" onclick="crmPoolClaim(' + c.id + ')">✋ Claim</button>' : '')
+    + '<button type="button" class="btn btn-success" onclick="crm360Call()">📞 Call</button>'
+    + '<button type="button" class="btn btn-light" onclick="crm360OpenWhatsapp()">💬 WhatsApp</button>'
+    + '<button type="button" class="btn btn-primary" onclick="crm360NewTicket()">🎫 New Ticket</button>'
+    + '<button type="button" class="btn btn-outline-light" onclick="crm360OpenTasks()">✔ Tasks</button>'
+    + '<button type="button" class="btn btn-outline-light" onclick="crmToggleEditForm(true)">✎ Edit</button>'
+    + '</div></div></div>'
     + '<div class="row g-2 mb-2">'
     + stat('Calls', st.calls, 'call') + stat('WhatsApp events', st.whatsapp_events, 'whatsapp') + stat('Open tickets', st.open_tickets, 'ticket')
     + stat('Open tasks', st.open_tasks, 'task') + stat('Open deals', st.open_deals, 'deal')
-    + '<div class="col"><div class="border rounded p-2 text-center h-100"><div class="fw-semibold" style="font-size:15px;padding-top:4px">' + crm360Fmt(st.last_interaction) + '</div><div class="small text-muted">Last interaction</div></div></div>'
+    + '<div class="col"><div class="c360-stat"><div class="v" style="font-size:1.05rem;padding-top:6px">' + crm360Fmt(st.last_interaction) + '</div><div class="l">Last interaction</div></div></div>'
     + '</div>'
-    + '<div class="row g-2 crm360-mainrow"><div class="col-md-7"><div class="card h-100 crm360-tl-card"><div class="card-body py-2">'
+    + '<div class="row g-2 crm360-mainrow"><div class="col-md-3">' + detailsHtml + '</div><div class="col-md-5"><div class="card h-100 crm360-tl-card"><div class="card-body py-2">'
     + '<div class="fw-semibold mb-1">Activity timeline</div><div>' + chips + '</div>'
     + '<div id="crm360-events"><div class="text-muted small">Loading…</div></div>'
     + '<div class="d-flex justify-content-between align-items-center mt-1" id="crm360-pager"><button type="button" class="btn btn-sm btn-outline-secondary" id="crm360-prev-btn" onclick="crm360TlNav(-1)">← Previous</button><span class="small text-muted" id="crm360-page-label"></span><button type="button" class="btn btn-sm btn-outline-secondary" id="crm360-next-btn" onclick="crm360TlNav(1)">Next →</button></div>'
     + '</div></div></div>'
-    + '<div class="col-md-5 crm360-side">' + sideHtml + '</div></div>';
+    + '<div class="col-md-4 crm360-side">' + sideHtml + '</div></div>';
   // Phones & tags are editing tools now: they render into the edit extras,
   // visible only while Edit profile is open.
   const phonesSlot = el('crm-edit-phones');
@@ -4232,7 +4347,7 @@ function crm360RenderEvents() {
     const titleHtml = openFn
       ? '<a href="#" class="fw-semibold text-decoration-none" onclick="' + openFn + ';return false;">' + escapeHtml(ev.title || '') + '</a>'
       : '<span class="fw-semibold">' + escapeHtml(ev.title || '') + '</span>';
-    return '<div class="d-flex gap-2 border-bottom py-2"><div style="font-size:17px;line-height:1.2">' + meta[0] + '</div>'
+    return '<div class="d-flex gap-2 mb-2 p-2" style="background:#f8fafc;border:1px solid #eef2f7;border-radius:12px"><div style="font-size:17px;line-height:1.2">' + meta[0] + '</div>'
       + '<div class="flex-grow-1"><div class="small">' + titleHtml + ' '
       + '<span class="text-muted">· ' + meta[1] + (ev.actor_label ? ' · ' + escapeHtml(ev.actor_label) : '') + '</span></div>'
       + (ev.detail ? '<div class="small text-muted" style="white-space:pre-wrap">' + escapeHtml(ev.detail) + '</div>' : '')
@@ -4270,7 +4385,7 @@ function crm360TlNav(dir) {
   crm360TlPage = target;
   loadCrm360Timeline(crmSelectedId);
 }
-function crm360SetKind(k) { crm360Kind = k || ''; if (crmSelectedId) renderCrm360(crmSelectedId); }
+function crm360SetKind(k) { crm360Kind = k || ''; if (crmSelectedId) { crmSetMode360(true); renderCrm360(crmSelectedId); } }
 
 // WhatsApp tab: the customer's real conversations, pulled live from
 // the WhatsApp module through the middleware. Clicking one opens it
@@ -4381,7 +4496,7 @@ function setCrmLogContext(agentExt, uniqueid) {
   }
 }
 
-async function selectCrmCustomer(id, prefetched) {
+async function selectCrmCustomer(id, prefetched, opts) {
   if (!id) return;
   crmSelectedId = id;
   let data = prefetched || null;
@@ -4398,7 +4513,10 @@ async function selectCrmCustomer(id, prefetched) {
   crmCustomerTickets = data.tickets || [];
   renderCrmCustomerList();
   crm360Kind = '';
-  renderCrm360(id);
+  const view = el('view-crm');
+  const full = (opts && opts.full) || (view && view.classList.contains('crm-mode-360'));
+  crmSetMode360(!!full);
+  if (full) renderCrm360(id); else renderCrmQuick(id);
 }
 
 function fillCrmProfile(c) {
@@ -7752,7 +7870,7 @@ async function runFeSelftest() {
       feCheck('directory lists the fixture customer', true);
     });
     await feStep('360 renders + contextual column follows the tabs', async () => {
-      await selectCrmCustomer(fx.customerId);
+      await selectCrmCustomer(fx.customerId, null, { full: true });
       await feWaitFor('360 header', () => feText('crm-360-wrap').includes(TAG + ' Customer'));
       feCheck('360 opens on the fixture customer', true);
       crmToggleEditForm(true);

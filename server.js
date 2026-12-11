@@ -2171,7 +2171,7 @@ app.get('/api/crm/customers', async (req, res) => {
         const [countRows] = await crmdb.pool.execute('SELECT COUNT(*) AS total FROM crm_customers c' + whereSql, vals);
         const [rows] = await crmdb.pool.execute(
             'SELECT c.id, c.full_name, c.primary_phone, c.phone_normalized, c.secondary_phone, c.company, c.email, c.tag, c.category_code, c.assigned_agent_id, '
-            + 'a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext, c.address, c.custom_fields, c.created_at, c.updated_at '
+            + 'a.username AS assigned_agent_name, a.sip_extension AS assigned_agent_ext, c.address, c.custom_fields, c.source, c.created_at, c.updated_at '
             + 'FROM crm_customers c LEFT JOIN asterisk.cc_agents a ON a.id = c.assigned_agent_id'
             + whereSql + ' ORDER BY c.updated_at DESC, c.id DESC LIMIT ? OFFSET ?',
             vals.concat([limit, offset])
