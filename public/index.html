@@ -176,6 +176,12 @@
   .c360-stat.active { border-color:#2563eb; box-shadow:0 0 0 2px rgba(37,99,235,.15); }
   .c360-stat .v { font-size:1.45rem; font-weight:700; line-height:1.15; }
   .c360-stat .l { font-size:.78rem; color:#64748b; }
+  .tq-layout { display:grid; grid-template-columns: minmax(0,1fr) 400px; gap:16px; align-items:start; }
+  @media (max-width: 1100px){ .tq-layout { grid-template-columns: 1fr; } }
+  .tq-row { cursor:pointer; } .tq-row:hover td { background:#f8fafc; } .tq-row.active td { background:#eff6ff; }
+  .tw-head { background:linear-gradient(120deg,#0a2a43,#0f766e); color:#fff; border-radius:14px; padding:1.2rem 1.4rem; }
+  .tw-entry { background:#f8fafc; border:1px solid #eef2f7; border-radius:12px; padding:.7rem .9rem; margin-bottom:.6rem; }
+  .tw-entry.internal { background:#fffbeb; border-color:#fde68a; }
   .crm-item { cursor:pointer; border-left: 3px solid transparent; }
   .crm-item.active { background:#eff6ff; border-left:3px solid #2563eb; }
   .crm-item .crm-name { color:#1f2937; font-weight:600; }
@@ -1326,6 +1332,7 @@
 
   <!-- CRM tickets queue -->
   <div class="view" id="view-crm-tickets">
+    <div class="tq-layout">
     <div class="card">
       <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
         <strong>Tickets Queue</strong>
@@ -1356,12 +1363,14 @@
       </details>
       <div class="card-body p-0">
         <div class="table-responsive" style="max-height:calc(100vh - 215px);overflow:auto">
-          <table class="table table-hover align-middle mb-0">
-            <thead class="table-light"><tr><th style="width:30px"><input type="checkbox" id="crm-q-check-all"></th><th>Ticket</th><th>Customer</th><th>Subject</th><th>Priority</th><th>Status</th><th>Assignee</th><th>SLA</th><th>Due</th><th>Actions</th></tr></thead>
+          <table class="cust-table">
+            <thead><tr><th style="width:30px"><input type="checkbox" id="crm-q-check-all"></th><th>Ticket</th><th>Customer</th><th>Subject</th><th>Priority</th><th>Status</th><th>Assignee</th><th>SLA</th><th>Due</th><th>Actions</th></tr></thead>
             <tbody id="crm-q-rows"><tr><td colspan="10" class="text-center text-muted py-4">No tickets</td></tr></tbody>
           </table>
         </div>
       </div>
+    </div>
+    <div id="crm-q-quick" class="card" style="overflow:hidden"></div>
     </div>
   </div>
 
@@ -5834,22 +5843,17 @@ function renderTicketWorkspace() {
     .map(s => '<option' + (t.priority === s ? ' selected' : '') + '>' + s + '</option>').join('');
   const myId = (authMode === 'agent' && currentAgent && currentAgent.id) ? currentAgent.id : null;
   const showClaim = !!(!collab && myId && String(t.assigned_agent_id || '') !== String(myId) && t.status !== 'Closed');
-  const entries = [];
-  (crmWs.comments || []).forEach(cm => entries.push({ ts: cm.created_at, kind: cm.kind, html:
-    (cm.kind === 'internal'
-      ? '<div class="p-2 my-2 rounded" style="background:#fff3cd;border:1px solid #ffecb5"><div class="small"><strong>' + escapeHtml(cm.author_label || 'Agent') + '</strong> <span class="text-muted">· internal note · ' + escapeHtml(crmFmtDate(cm.created_at)) + '</span></div><div style="white-space:pre-wrap">' + escapeHtml(cm.body) + '</div></div>'
-      : '<div class="py-2 border-bottom"><div class="small"><strong>' + escapeHtml(cm.author_label || 'Agent') + ' → customer</strong> <span class="text-muted">· customer contact · ' + escapeHtml(crmFmtDate(cm.created_at)) + '</span></div><div style="white-space:pre-wrap">' + escapeHtml(cm.body) + '</div></div>')
-  }));
-  (crmWs.logs || []).forEach(l => {
+  const entries = (crmWs.comments || []).map(cm => ({ ts: cm.created_at, kind: cm.kind, html:
+    '<div class="tw-entry' + (cm.kind === 'internal' ? ' internal' : '') + '"><div class="small"><strong>' + escapeHtml(cm.author_label || 'Agent') + '</strong> <span class="text-muted">· ' + (cm.kind === 'internal' ? 'internal note' : 'customer contact') + ' · ' + escapeHtml(crmFmtDate(cm.created_at)) + '</span></div><div style="white-space:pre-wrap">' + escapeHtml(cm.body) + '</div></div>'
+  })).sort((a, b) => String(a.ts || '').localeCompare(String(b.ts || '')));
+  const threadHtml = entries.length ? entries.map(e => '<div data-kind="' + e.kind + '">' + e.html + '</div>').join('') : '<div class="text-muted small">No entries yet.</div>';
+  const historyHtml = (crmWs.logs || []).slice().sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || ''))).map(l => {
     const what = l.action_type === 'status_change' ? ('status ' + (l.old_status || '') + ' → ' + (l.new_status || ''))
       : l.action_type === 'transfer' ? ('transferred ' + (l.from_agent_name || '') + ' → ' + (l.to_agent_name || ''))
       : l.action_type === 'claim' ? ('claimed by ' + (l.to_agent_name || ''))
       : l.action_type === 'create' ? 'ticket created' : (l.action_type || '');
-    entries.push({ ts: l.created_at, kind: 'audit', html:
-      '<div class="py-1 small text-muted">⚙ ' + escapeHtml(crmFmtDate(l.created_at)) + ' — ' + escapeHtml(what) + (l.note ? ' · ' + escapeHtml(l.note) : '') + '</div>' });
-  });
-  entries.sort((a, b) => String(a.ts || '').localeCompare(String(b.ts || '')));
-  const threadHtml = entries.length ? entries.map(e => '<div data-kind="' + e.kind + '">' + e.html + '</div>').join('') : '<div class="text-muted small">No entries yet.</div>';
+    return '<div class="py-1 border-bottom"><div class="small fw-semibold">' + escapeHtml(what) + (l.note ? ' · ' + escapeHtml(l.note) : '') + '</div><div class="small text-muted">' + escapeHtml(crmFmtDate(l.created_at)) + '</div></div>';
+  }).join('') || '<div class="text-muted small">No history yet.</div>';
   const tplOpts = ['<option value="">Template: none</option>'].concat((crmWs.templates || []).map(x => '<option value="' + x.id + '">' + escapeHtml(x.name) + '</option>')).join('');
   const pol = crmWs.policy || null;
   let slaBar = '';
@@ -5870,69 +5874,70 @@ function renderTicketWorkspace() {
   }).join('') : '<div class="text-muted small">No tasks on this ticket yet.</div>';
   const initials = (c.full_name || '?').split(/\s+/).map(w => w.charAt(0)).slice(0, 2).join('').toUpperCase();
   const tagChips = (crmWs.tags || []).map(tg => '<span class="badge bg-light text-dark border">' + escapeHtml(tg.name) + '</span>').join(' ');
+  const kv = (l, v) => '<div class="cust-kv"><span>' + l + '</span><strong>' + v + '</strong></div>';
   body.innerHTML =
     (collab ? '<div class="alert alert-info py-2 px-3 small mb-2">🤝 You are collaborating on ' + escapeHtml(t.assigned_agent_name || 'a colleague') + '&rsquo;s ticket — you can add internal notes and change the status, but not close it or take it over.</div>' : '')
-    + '<div class="card mb-2"><div class="card-body py-3">'
-    + '<div class="d-flex flex-wrap gap-2 align-items-start"><div class="flex-grow-1" style="min-width:260px">'
-    + '<div class="fs-5 fw-bold">' + escapeHtml(t.ticket_number || ('#' + t.id)) + ' · ' + escapeHtml(t.subject || '(no subject)') + '</div>'
-    + '<div class="mt-1 d-flex flex-wrap gap-1"><span class="badge bg-info text-dark">' + escapeHtml(t.status || 'Open') + '</span> ' + twPriorityBadge(t.priority)
-    + (t.source === 'whatsapp' ? ' <span class="badge bg-success">WhatsApp escalation</span>' : '')
-    + ' <span class="badge bg-light text-dark border">' + escapeHtml(crmCategoryLabel(t.category)) + '</span></div>'
-    + '<div class="small text-muted mt-1">Opened ' + escapeHtml(crmFmtDate(t.created_at)) + ' · ' + escapeHtml(twRel(t.created_at)) + (t.created_by_agent_name ? ' · by ' + escapeHtml(t.created_by_agent_name) : '') + '</div>'
-    + '</div><div class="text-end"><div class="small text-muted">SLA</div><div class="mt-1">' + slaBadges + '</div>'
-    + '<div class="small text-muted mt-1">Assignee: <strong class="text-dark">' + escapeHtml(t.assigned_agent_name || '—') + '</strong></div></div></div>'
-    + '<div class="d-flex flex-wrap gap-2 mt-3 pt-2 border-top align-items-center">'
-    + '<select class="form-select form-select-sm" style="width:auto" onchange="twPatch(\'status\', this.value)"' + (collab && t.status === 'Closed' ? ' disabled' : '') + '>' + statusOpts + '</select>'
-    + '<select class="form-select form-select-sm" style="width:auto" onchange="twAssign(this.value)"' + (collab ? ' disabled' : '') + '>' + agentOpts + '</select>'
-    + '<select class="form-select form-select-sm" style="width:auto" onchange="twPatch(\'priority\', this.value)"' + (collab ? ' disabled' : '') + '>' + prioOpts + '</select>'
-    + '<input type="datetime-local" class="form-control form-control-sm" style="width:auto" value="' + escapeHtml(t.due_at ? String(t.due_at).replace(' ', 'T').slice(0, 16) : '') + '" onchange="twPatch(\'due_at\', this.value)"' + (collab ? ' disabled' : '') + '>'
+    + '<div class="tw-head mb-2"><div class="d-flex flex-wrap align-items-center gap-2">'
+    + '<span class="fs-4 fw-bold">' + escapeHtml(t.ticket_number || ('#' + t.id)) + '</span>'
+    + tqPrioChip(t.priority) + tqStatusChip(t.status)
+    + (t.source === 'whatsapp' ? '<span class="cust-chip cust-chip-wa">WhatsApp escalation</span>' : '')
     + '<span class="flex-grow-1"></span>'
-    + (showClaim ? '<button class="btn btn-sm btn-outline-primary" onclick="twClaim()">Claim</button>' : '')
-    + (collab ? '' : '<button class="btn btn-sm btn-outline-secondary" onclick="document.getElementById(\'tw-task-title\').focus()">+ Task</button>')
-    + ((authMode !== 'agent' || window.crmIsSupervisor) && t.status !== 'Closed' ? '<button class="btn btn-sm btn-outline-secondary" onclick="twMerge()">Merge…</button>' : '')
-    + (!collab && t.status !== 'Closed' ? '<button class="btn btn-sm btn-success" onclick="twPatch(\'status\', \'Closed\')">Close ticket</button>' : '')
-    + '</div></div></div>'
+    + (showClaim ? '<button class="btn btn-light" onclick="twClaim()">Claim</button>' : '')
+    + (collab ? '' : '<button class="btn btn-light" onclick="openTransferModal(' + t.id + ')">Transfer</button>')
+    + ((authMode !== 'agent' || window.crmIsSupervisor) && t.status !== 'Closed' ? '<button class="btn btn-outline-light" onclick="twMerge()">Merge…</button>' : '')
+    + (!collab && t.status !== 'Closed' ? '<button class="btn btn-danger" onclick="twPatch(\'status\', \'Closed\')">Close ticket</button>' : '')
+    + '</div><div class="fs-5 fw-semibold mt-2">' + escapeHtml(t.subject || '(no subject)') + '</div>'
+    + '<div class="d-flex align-items-center gap-2 mt-2">' + custAvatar(c.full_name, 40)
+    + '<span class="small" style="color:#bfe3db">' + escapeHtml(c.full_name || '—') + ' · ' + escapeHtml(c.primary_phone || '') + ' · Assignee: ' + escapeHtml(t.assigned_agent_name || 'Unassigned')
+    + ' · Opened ' + escapeHtml(crmFmtDate(t.created_at)) + ' (' + escapeHtml(twRel(t.created_at)) + ')' + (t.created_by_agent_name ? ' by ' + escapeHtml(t.created_by_agent_name) : '') + '</span></div></div>'
     + (crmWs.merged_into ? '<div class="alert alert-warning py-2 px-3 d-flex flex-wrap justify-content-between align-items-center gap-2"><span>⤵ This ticket was merged into <strong>' + escapeHtml(crmWs.merged_into.ticket_number || ('#' + crmWs.merged_into.id)) + '</strong> and closed — its comments and tasks live there now.</span><button class="btn btn-sm btn-primary" onclick="openTicketWorkspace(' + crmWs.merged_into.id + ')">Open ' + escapeHtml(crmWs.merged_into.ticket_number || 'the ticket') + '</button></div>' : '')
-    + '<div class="row g-2"><div class="col-lg-8">'
+    + '<div class="row g-2">'
+    // Left: details + controls + customer
+    + '<div class="col-lg-3"><div class="card mb-2"><div class="card-body py-3"><div class="fw-bold mb-1">Details</div>'
+    + '<label class="form-label small text-muted mb-0">Status</label><select class="form-select form-select-sm mb-2" onchange="twPatch(\'status\', this.value)"' + (collab && t.status === 'Closed' ? ' disabled' : '') + '>' + statusOpts + '</select>'
+    + '<label class="form-label small text-muted mb-0">Assignee</label><select class="form-select form-select-sm mb-2" onchange="twAssign(this.value)"' + (collab ? ' disabled' : '') + '>' + agentOpts + '</select>'
+    + '<label class="form-label small text-muted mb-0">Priority</label><select class="form-select form-select-sm mb-2" onchange="twPatch(\'priority\', this.value)"' + (collab ? ' disabled' : '') + '>' + prioOpts + '</select>'
+    + '<label class="form-label small text-muted mb-0">Due</label><input type="datetime-local" class="form-control form-control-sm mb-2" value="' + escapeHtml(t.due_at ? String(t.due_at).replace(' ', 'T').slice(0, 16) : '') + '" onchange="twPatch(\'due_at\', this.value)"' + (collab ? ' disabled' : '') + '>'
+    + kv('Category', escapeHtml(crmCategoryLabel(t.category)))
+    + kv('Source', escapeHtml(t.source === 'whatsapp' ? 'WhatsApp escalation' : (t.source || 'Manual')))
+    + kv('Created', escapeHtml(crmFmtDate(t.created_at)))
+    + (t.wa_ref ? kv('WhatsApp ref', escapeHtml(t.wa_ref)) : '')
+    + '<div class="fw-bold mt-3 mb-1">Customer</div>'
+    + '<div class="d-flex gap-2 align-items-center">' + custAvatar(c.full_name, 44)
+    + '<div><div class="fw-bold">' + escapeHtml(c.full_name || '—') + '</div><div class="small text-muted">' + escapeHtml(c.primary_phone || '') + (c.company_name ? ' · ' + escapeHtml(c.company_name) : '') + (tagChips ? ' · ' + tagChips : '') + '</div></div></div>'
+    + kv('Owner', escapeHtml(c.owner_name || '—'))
+    + kv('Open tickets', c.open_tickets != null ? c.open_tickets : '—')
+    + '<div class="d-flex gap-1 mt-2"><button class="btn btn-sm btn-success flex-grow-1" onclick="crmClickToDial(\'' + escapeHtml(c.primary_phone || '') + '\')">📞 Call</button>'
+    + '<button class="btn btn-sm btn-outline-success flex-grow-1" onclick="crmOpenWhatsapp()">💬 WhatsApp</button>'
+    + '<button class="btn btn-sm btn-outline-primary flex-grow-1" onclick="twOpen360()">Open 360</button></div>'
+    + '</div></div></div>'
+    // Center: description + conversation + composer
+    + '<div class="col-lg-5">'
     + '<div class="card mb-2"><div class="card-body py-3"><div class="fw-bold mb-1">Description</div><div style="white-space:pre-wrap">' + (t.description ? escapeHtml(t.description) : '<span class="text-muted">No description.</span>') + '</div></div></div>'
     + ((crmWs.merged_from && crmWs.merged_from.length) ? '<div class="card mb-2 border-info"><div class="card-body py-3"><div class="fw-bold mb-1">⤴ Merged into this ticket</div>'
-      + crmWs.merged_from.map(mf => '<div class="border-top py-2"><div class="d-flex flex-wrap justify-content-between align-items-center gap-2"><span><span class="mono fw-semibold">' + escapeHtml(mf.ticket_number || ('#' + mf.id)) + '</span> · ' + escapeHtml(mf.subject || '') + '</span><span class="d-flex gap-1 align-items-center"><span class="badge bg-light text-dark border">' + escapeHtml(mf.priority || '') + '</span><span class="badge bg-secondary">' + escapeHtml(mf.status || '') + '</span><button class="btn btn-sm btn-outline-primary" onclick="openTicketWorkspace(' + mf.id + ')">Open</button></span></div>'
+      + crmWs.merged_from.map(mf => '<div class="border-top py-2"><div class="d-flex flex-wrap justify-content-between align-items-center gap-2"><span><span class="mono fw-semibold">' + escapeHtml(mf.ticket_number || ('#' + mf.id)) + '</span> · ' + escapeHtml(mf.subject || '') + '</span><span class="d-flex gap-1 align-items-center">' + tqPrioChip(mf.priority) + tqStatusChip(mf.status) + '<button class="btn btn-sm btn-outline-primary" onclick="openTicketWorkspace(' + mf.id + ')">Open</button></span></div>'
         + '<div class="small text-muted">Opened ' + escapeHtml(crmFmtDate(mf.created_at)) + '</div>'
         + (mf.description ? '<div class="small mt-1" style="white-space:pre-wrap">' + escapeHtml(mf.description) + '</div>' : '')
         + '</div>').join('') + '</div></div>' : '')
     + '<div class="card mb-2"><div class="card-body py-3">'
-    + '<div class="d-flex flex-wrap gap-1 align-items-center mb-2"><span class="fw-bold me-2">Conversation &amp; notes</span>'
-    + '<button class="btn btn-sm rounded-pill' + (crmWsFilter === 'all' ? ' btn-primary' : ' btn-outline-secondary') + '" onclick="twSetFilter(\'all\')">All</button>'
-    + '<button class="btn btn-sm rounded-pill' + (crmWsFilter === 'internal' ? ' btn-primary' : ' btn-outline-secondary') + '" onclick="twSetFilter(\'internal\')">Internal notes</button>'
-    + '<button class="btn btn-sm rounded-pill' + (crmWsFilter === 'customer' ? ' btn-primary' : ' btn-outline-secondary') + '" onclick="twSetFilter(\'customer\')">Customer contact</button></div>'
-    + '<div class="d-flex gap-2 mb-2"><select id="tw-kind" class="form-select form-select-sm" style="width:auto"><option value="internal">Internal note</option>' + (collab ? '' : '<option value="customer">Customer contact</option>') + '</select>'
+    + '<div class="d-flex flex-wrap gap-1 align-items-center mb-2"><span class="fw-bold me-2">Conversation</span>'
+    + '<button class="cust-chip border-0" style="' + (crmWsFilter === 'all' ? 'background:#2563eb;color:#fff' : 'background:#f1f5f9;color:#64748b') + '" onclick="twSetFilter(\'all\')">All</button>'
+    + '<button class="cust-chip border-0" style="' + (crmWsFilter === 'internal' ? 'background:#2563eb;color:#fff' : 'background:#f1f5f9;color:#64748b') + '" onclick="twSetFilter(\'internal\')">Internal notes</button>'
+    + '<button class="cust-chip border-0" style="' + (crmWsFilter === 'customer' ? 'background:#2563eb;color:#fff' : 'background:#f1f5f9;color:#64748b') + '" onclick="twSetFilter(\'customer\')">Customer contact</button></div>'
+    + '<div id="tw-thread">' + threadHtml + '</div>'
+    + '<div class="border-top pt-2 mt-2"><div class="d-flex gap-2 mb-2"><select id="tw-kind" class="form-select form-select-sm" style="width:auto"><option value="internal">Internal note</option>' + (collab ? '' : '<option value="customer">Customer contact</option>') + '</select>'
     + '<select class="form-select form-select-sm" style="width:auto" onchange="twApplyTemplate(this)">' + tplOpts + '</select>'
     + '<button class="btn btn-sm btn-outline-secondary" onclick="twSaveTemplate()">Save text as template</button></div>'
     + '<textarea id="tw-text" class="form-control" rows="2" placeholder="Write a note for the team, or log what you told the customer…"></textarea>'
-    + '<div class="text-end mt-2"><button class="btn btn-sm btn-primary" onclick="twAddComment()">Add to ticket</button></div>'
-    + '<div id="tw-thread">' + threadHtml + '</div>'
+    + '<div class="text-end mt-2"><button class="btn btn-success" onclick="twAddComment()">Send</button></div></div>'
     + '</div></div></div>'
+    // Right: SLA + tasks + history
     + '<div class="col-lg-4">'
-    + '<div class="card mb-2"><div class="card-body py-3"><div class="d-flex gap-2 align-items-center">'
-    + '<div class="rounded-circle bg-primary text-white d-flex align-items-center justify-content-center fw-bold" style="width:46px;height:46px;font-size:17px;flex:none">' + escapeHtml(initials) + '</div>'
-    + '<div><div class="fw-bold">' + escapeHtml(c.full_name || '—') + '</div><div class="small text-muted">' + escapeHtml(c.company_name || '') + (tagChips ? ' · ' + tagChips : '') + '</div></div></div>'
-    + '<div class="small mt-2"><div class="d-flex justify-content-between border-bottom py-1"><span class="text-muted">Phone</span><strong>' + escapeHtml(c.primary_phone || '—') + '</strong></div>'
-    + '<div class="d-flex justify-content-between border-bottom py-1"><span class="text-muted">Owner</span><span>' + escapeHtml(c.owner_name || '—') + '</span></div>'
-    + '<div class="d-flex justify-content-between py-1"><span class="text-muted">Open tickets</span><span>' + (c.open_tickets != null ? c.open_tickets : '—') + '</span></div></div>'
-    + '<div class="d-flex gap-1 mt-2"><button class="btn btn-sm btn-success flex-grow-1" onclick="crmClickToDial(\'' + escapeHtml(c.primary_phone || '') + '\')">📞 Call</button>'
-    + '<button class="btn btn-sm btn-outline-secondary flex-grow-1" onclick="crmOpenWhatsapp()">💬 WhatsApp</button>'
-    + '<button class="btn btn-sm btn-outline-secondary flex-grow-1" onclick="twOpen360()">Open 360</button></div>'
-    + '</div></div>'
-    + '<div class="card mb-2"><div class="card-body py-3"><div class="fw-bold mb-1">Ticket details</div>'
-    + '<div class="small"><div class="d-flex justify-content-between border-bottom py-1"><span class="text-muted">Source</span><span>' + escapeHtml(t.source === 'whatsapp' ? 'WhatsApp escalation' : (t.source || 'Manual')) + '</span></div>'
-    + '<div class="d-flex justify-content-between border-bottom py-1"><span class="text-muted">Category</span><span>' + escapeHtml(crmCategoryLabel(t.category)) + '</span></div>'
-    + '<div class="d-flex justify-content-between border-bottom py-1"><span class="text-muted">Created</span><span>' + escapeHtml(crmFmtDate(t.created_at)) + '</span></div>'
-    + '<div class="d-flex justify-content-between border-bottom py-1"><span class="text-muted">Due</span><span>' + escapeHtml(t.due_at ? crmFmtDate(t.due_at) : '—') + '</span></div>'
-    + (t.wa_ref ? '<div class="d-flex justify-content-between py-1"><span class="text-muted">WhatsApp ref</span><span>' + escapeHtml(t.wa_ref) + '</span></div>' : '')
-    + '</div>' + slaBar + '</div></div>'
+    + '<div class="card mb-2"><div class="card-body py-3"><div class="fw-bold mb-1">SLA</div><div>' + slaBadges + '</div>' + slaBar + '</div></div>'
     + '<div class="card mb-2"><div class="card-body py-3"><div class="fw-bold mb-1">Tasks on this ticket</div>' + tasksHtml
     + (collab ? '' : '<div class="d-flex gap-1 mt-2"><input id="tw-task-title" class="form-control form-control-sm" placeholder="New task title…"><input id="tw-task-due" type="date" class="form-control form-control-sm" style="width:140px;flex:none"><button class="btn btn-sm btn-primary" onclick="twAddTask()">Add</button></div>')
     + '</div></div>'
+    + '<div class="card mb-2"><div class="card-body py-3"><div class="fw-bold mb-1">History</div>' + historyHtml + '</div></div>'
     + '</div></div>';
   twApplyFilter();
 }
@@ -6733,31 +6738,99 @@ function renderTicketReport(d) {
     + '</tbody></table></div></div></div></div></div>';
 }
 
+// Tickets redesign A (2026-12-11): table + side quick card, same
+// language as the Customers page. Row click previews; Open goes to
+// the workspace. Bulk selection and row actions are untouched.
+let crmQSelectedId = null;
+function tqPrioChip(p) {
+  const cls = p === 'Urgent' ? 'cust-chip-prospect' : p === 'High' ? 'cust-chip-lead' : 'cust-chip-other';
+  return '<span class="cust-chip ' + cls + '">' + escapeHtml(p || 'Medium') + '</span>';
+}
+function tqStatusChip(st) {
+  const cls = st === 'Closed' ? 'cust-chip-other' : st === 'Waiting Customer' ? 'cust-chip-lead' : 'cust-chip-normal';
+  return '<span class="cust-chip ' + cls + '">' + escapeHtml(st || 'Open') + '</span>';
+}
 function renderTicketsQueue(rows) {
   const tbody = el('crm-q-rows');
   if (!tbody) return;
   if (el('crm-q-check-all')) el('crm-q-check-all').checked = false;
   crmQUpdateBulkCount();
-  if (!rows || !rows.length) { tbody.innerHTML = '<tr><td colspan="10" class="text-center text-muted py-4">No tickets</td></tr>'; return; }
+  if (!rows || !rows.length) {
+    tbody.innerHTML = '<tr><td colspan="10" class="text-center text-muted py-4">No tickets</td></tr>';
+    const q = el('crm-q-quick');
+    if (q) q.innerHTML = '<div class="p-4 text-muted">No tickets match — adjust the filters above.</div>';
+    return;
+  }
   const myId = (authMode === 'agent' && currentAgent && currentAgent.id) ? String(currentAgent.id) : '';
   tbody.innerHTML = rows.map(t => {
     const due = t.due_at ? crmFmtDate(t.due_at) : '—';
     const sla = t.sla ? (crmSlaBadge(t.sla.response, 'Resp') + ' ' + crmSlaBadge(t.sla.resolve, 'Resolve')) : '<span class="text-muted small">—</span>';
     const claim = (myId && String(t.assigned_agent_id || '') !== myId)
       ? '<button class="btn btn-sm btn-outline-success me-1" onclick="crmQClaim(' + t.id + ')">Claim</button>' : '';
-    return '<tr class="'+dueClass(t.due_at)+'">'
+    return '<tr class="tq-row' + (String(t.id) === String(crmQSelectedId) ? ' active' : '') + ' ' + dueClass(t.due_at) + '" onclick="tqSelect(event,' + t.id + ')">'
       + '<td><input type="checkbox" class="crm-q-check" value="' + t.id + '" onchange="crmQUpdateBulkCount()"></td>'
-      + '<td class="mono">'+escapeHtml(t.ticket_number||('#'+t.id))+'</td>'
-      + '<td><a href="#" onclick="event.preventDefault();openTicketCustomer('+t.customer_id+','+t.id+')">'+escapeHtml(t.customer_name||'')+'</a><div class="small text-muted mono">'+escapeHtml(t.customer_phone||'')+'</div></td>'
-      + '<td>'+escapeHtml(t.subject||'')+(t.source === 'whatsapp' ? ' <span class="badge bg-success">WhatsApp</span>' : '')+'</td>'
-      + '<td><span class="badge bg-light text-dark border">'+escapeHtml(t.priority||'')+'</span></td>'
-      + '<td><span class="badge crm-status-badge">'+escapeHtml(t.status||'')+'</span></td>'
-      + '<td>'+escapeHtml(t.assigned_agent_name||'Unassigned')+'</td>'
+      + '<td class="mono fw-semibold" style="color:#2563eb">' + escapeHtml(t.ticket_number || ('#' + t.id)) + '</td>'
+      + '<td><div class="d-flex align-items-center gap-2">' + custAvatar(t.customer_name, 36)
+      + '<div><a href="#" class="fw-semibold text-decoration-none" onclick="event.preventDefault();openTicketCustomer(' + t.customer_id + ',' + t.id + ')">' + escapeHtml(t.customer_name || '') + '</a>'
+      + '<div class="small text-muted mono">' + escapeHtml(t.customer_phone || '') + '</div></div></div></td>'
+      + '<td>' + escapeHtml(t.subject || '') + (t.source === 'whatsapp' ? ' <span class="cust-chip cust-chip-wa">WhatsApp</span>' : '') + '</td>'
+      + '<td>' + tqPrioChip(t.priority) + '</td>'
+      + '<td>' + tqStatusChip(t.status) + '</td>'
+      + '<td>' + escapeHtml(t.assigned_agent_name || 'Unassigned') + '</td>'
       + '<td class="text-nowrap">' + sla + '</td>'
-      + '<td class="small">'+escapeHtml(due)+'</td>'
-      + '<td class="text-nowrap">' + claim + '<button class="btn btn-sm btn-outline-primary me-1" onclick="openTransferModal('+t.id+')">Transfer</button><button class="btn btn-sm btn-outline-secondary" onclick="openTicketWorkspace('+t.id+')">Open</button></td>'
+      + '<td class="small">' + escapeHtml(due) + '</td>'
+      + '<td class="text-nowrap">' + claim + '<button class="btn btn-sm btn-outline-primary me-1" onclick="openTransferModal(' + t.id + ')">Transfer</button><button class="btn btn-sm btn-outline-secondary" onclick="openTicketWorkspace(' + t.id + ')">Open</button></td>'
       + '</tr>';
   }).join('');
+  const sel = rows.find(r => String(r.id) === String(crmQSelectedId)) || rows[0];
+  if (sel) tqRenderQuick(sel, false);
+}
+function tqSelect(ev, id) {
+  if (ev && ev.target && ev.target.closest('button,input,a,select')) return;
+  const t = (crmQueueTickets || []).find(r => String(r.id) === String(id));
+  if (t) tqRenderQuick(t, true);
+}
+async function tqRenderQuick(t, markActive) {
+  crmQSelectedId = t.id;
+  if (markActive) document.querySelectorAll('.tq-row').forEach(r => r.classList.toggle('active', r.getAttribute('onclick') === 'tqSelect(event,' + t.id + ')'));
+  const wrap = el('crm-q-quick');
+  if (!wrap) return;
+  const myId = (authMode === 'agent' && currentAgent && currentAgent.id) ? String(currentAgent.id) : '';
+  const kv = (l, v) => '<div class="cust-kv"><span>' + l + '</span><strong>' + v + '</strong></div>';
+  const sla = t.sla ? (crmSlaBadge(t.sla.response, 'Resp') + ' ' + crmSlaBadge(t.sla.resolve, 'Resolve')) : '—';
+  wrap.innerHTML =
+    '<div class="cust-quick-head"><div class="d-flex align-items-center gap-2 flex-wrap"><span class="fs-5 fw-bold">' + escapeHtml(t.ticket_number || ('#' + t.id)) + '</span>'
+    + tqPrioChip(t.priority) + tqStatusChip(t.status) + '</div>'
+    + '<div class="mt-2 fw-semibold">' + escapeHtml(t.subject || '(no subject)') + '</div>'
+    + '<div class="d-flex align-items-center gap-2 mt-2">' + custAvatar(t.customer_name, 36)
+    + '<span class="small" style="color:#bfe3db">' + escapeHtml(t.customer_name || '') + ' · ' + escapeHtml(t.customer_phone || '') + '</span></div>'
+    + '<div class="d-flex gap-2 mt-3"><button type="button" class="btn btn-primary flex-fill" onclick="openTicketWorkspace(' + t.id + ')">Open</button>'
+    + (myId && String(t.assigned_agent_id || '') !== myId ? '<button type="button" class="btn btn-light flex-fill" onclick="crmQClaim(' + t.id + ')">Claim</button>' : '')
+    + '<button type="button" class="btn btn-light flex-fill" onclick="openTransferModal(' + t.id + ')">Transfer</button></div></div>'
+    + '<div class="p-3">'
+    + kv('Assignee', escapeHtml(t.assigned_agent_name || 'Unassigned'))
+    + kv('Priority', escapeHtml(t.priority || 'Medium'))
+    + kv('Source', escapeHtml(t.source === 'whatsapp' ? 'WhatsApp escalation' : (t.source || 'Manual')))
+    + kv('Created', escapeHtml(crmFmtDate(t.created_at)))
+    + kv('Due', escapeHtml(t.due_at ? crmFmtDate(t.due_at) : '—'))
+    + '<div class="fw-semibold mt-3 mb-1">SLA</div><div>' + sla + '</div>'
+    + '<div class="fw-semibold mt-3 mb-1">Last updates</div><div id="tq-quick-updates" class="small text-muted">Loading…</div>'
+    + '<button type="button" class="btn w-100 mt-3" style="background:#eff6ff;color:#2563eb;font-weight:700" onclick="openTicketWorkspace(' + t.id + ')">Open ticket workspace</button>'
+    + '</div>';
+  const data = await apiJson('/api/crm/tickets/' + t.id + '/workspace').catch(() => null);
+  const box = el('tq-quick-updates');
+  if (!box || String(crmQSelectedId) !== String(t.id)) return;
+  if (!data || !data.ok) { box.textContent = '—'; return; }
+  const items = []
+    .concat((data.comments || []).map(cm => ({ ts: cm.created_at, title: (cm.author_label || 'Agent') + (cm.kind === 'internal' ? ' · internal note' : ' → customer'), body: cm.body || '', color: cm.kind === 'internal' ? '#d97706' : '#2563eb' })))
+    .concat((data.logs || []).map(l => ({ ts: l.created_at, title: 'System', body: (l.action_type || '') + (l.note ? ' · ' + l.note : ''), color: '#64748b' })))
+    .sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || ''))).slice(0, 3);
+  box.innerHTML = items.length ? items.map(i =>
+    '<div class="d-flex gap-2 py-1 border-bottom"><span style="width:10px;height:10px;border-radius:50%;background:' + i.color + ';margin-top:6px;flex:none"></span>'
+    + '<div><div class="fw-semibold text-dark">' + escapeHtml(i.title) + '</div>'
+    + '<div style="white-space:pre-wrap">' + escapeHtml(String(i.body).slice(0, 140)) + '</div>'
+    + '<div>' + escapeHtml(crmFmtDate(i.ts)) + '</div></div></div>').join('')
+    : 'No updates yet.';
 }
 
 function crmQSelectedIds() {
