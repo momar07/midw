@@ -187,6 +187,15 @@
   .tw-head { background:linear-gradient(120deg,#0a2a43,#0f766e); color:#fff; border-radius:14px; padding:1.2rem 1.4rem; }
   .tw-entry { background:#f8fafc; border:1px solid #eef2f7; border-radius:12px; padding:.7rem .9rem; margin-bottom:.6rem; }
   .tw-entry.internal { background:#fffbeb; border-color:#fde68a; }
+  #view-crm-my-tasks.active { display:flex; flex-direction:column; height:calc(100vh - 78px); min-height:560px; overflow:hidden; }
+  .sticky-wall { flex:1 1 0; min-height:0; overflow-y:auto; background:#fafaf9; padding:26px; }
+  .sticky-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(238px,1fr)); gap:24px; }
+  .sticky-note { position:relative; aspect-ratio:1/1; padding:34px 18px 44px; box-shadow:0 10px 18px rgba(15,23,42,.16); display:flex; flex-direction:column; }
+  .sticky-note:hover { transform:rotate(0deg) scale(1.02) !important; z-index:2; }
+  .sticky-pin { position:absolute; top:10px; left:50%; transform:translateX(-50%); width:20px; height:20px; border-radius:50%; background:#2563eb; box-shadow:inset -3px -3px 5px rgba(0,0,0,.25), 0 2px 3px rgba(0,0,0,.3); }
+  .sticky-pin.overdue { background:#dc2626; }
+  .sticky-title { font-weight:700; font-size:1.02rem; line-height:1.35; color:#3c3214; }
+  .sticky-foot { position:absolute; left:0; right:0; bottom:0; padding:8px 14px; display:flex; justify-content:space-between; align-items:center; font-size:.8rem; font-weight:700; color:#5a4e2d; background:rgba(0,0,0,.06); }
   .crm-item { cursor:pointer; border-left: 3px solid transparent; }
   .crm-item.active { background:#eff6ff; border-left:3px solid #2563eb; }
   .crm-item .crm-name { color:#1f2937; font-weight:600; }
@@ -1269,26 +1278,25 @@
   </aside>
 
   <div class="view" id="view-crm-my-tasks">
-    <div class="card mb-2">
-      <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
-        <strong>Tasks</strong>
-        <span class="small text-muted" id="crm-tasks-summary"></span>
-      </div>
-      <div class="card-body py-2">
-        <div class="d-flex flex-wrap gap-2 align-items-center">
-          <select class="form-select form-select-sm" id="crm-tasks-status" style="width:auto" onchange="loadTasksPage()"><option value="Open">Open</option><option value="all">All statuses</option><option value="Done">Done</option><option value="Cancelled">Cancelled</option></select>
-          <select class="form-select form-select-sm" id="crm-tasks-assignee" style="width:auto;min-width:150px" onchange="loadTasksPage()"><option value="">All assignees</option><option value="mine">Mine</option><option value="unassigned">Unassigned</option></select>
-          <select class="form-select form-select-sm" id="crm-tasks-priority" style="width:auto" onchange="loadTasksPage()"><option value="">Any priority</option><option>High</option><option>Medium</option><option>Low</option></select>
-          <label class="small mb-0"><input type="checkbox" id="crm-tasks-overdue" onchange="loadTasksPage()"> Overdue only</label>
-          <input type="search" class="form-control form-control-sm" id="crm-tasks-q" placeholder="Search title or customer…" style="width:210px" oninput="crmTasksSearchDebounced()">
-          <button class="btn btn-sm btn-outline-secondary" onclick="loadTasksPage()">Refresh</button>
-          <span class="badge bg-primary d-none" id="crm-tasks-customer-chip"></span>
-        </div>
-      </div>
+    <div class="position-relative mb-2" style="max-width:660px">
+      <input type="search" class="form-control" id="crm-global-search-k" placeholder="🔍 Search everything — customer, phone, ticket number, company…" autocomplete="off">
+      <div id="crm-global-results-k" class="card shadow position-absolute w-100" style="z-index:60;display:none;max-height:430px;overflow:auto"></div>
     </div>
-    <div class="card mb-2">
-      <div class="card-header py-2"><strong>New task</strong></div>
-      <div class="card-body py-2">
+    <div class="card d-flex flex-column" style="flex:1 1 0;min-height:0;overflow:hidden">
+      <div class="card-body py-2 border-bottom d-flex flex-wrap align-items-center gap-2" style="flex:0 0 auto">
+        <strong class="fs-5">Tasks wall</strong>
+        <span class="small text-muted" id="crm-tasks-summary"></span>
+        <span class="flex-grow-1"></span>
+        <select class="form-select form-select-sm" id="crm-tasks-status" style="width:auto" onchange="loadTasksPage()"><option value="Open">Open</option><option value="all">All statuses</option><option value="Done">Done</option><option value="Cancelled">Cancelled</option></select>
+        <select class="form-select form-select-sm" id="crm-tasks-assignee" style="width:auto;min-width:150px" onchange="loadTasksPage()"><option value="">All assignees</option><option value="mine">Mine</option><option value="unassigned">Unassigned</option></select>
+        <select class="form-select form-select-sm" id="crm-tasks-priority" style="width:auto" onchange="loadTasksPage()"><option value="">Any priority</option><option>High</option><option>Medium</option><option>Low</option></select>
+        <label class="small mb-0"><input type="checkbox" id="crm-tasks-overdue" onchange="loadTasksPage()"> Overdue only</label>
+        <input type="search" class="form-control form-control-sm" id="crm-tasks-q" placeholder="Search title or customer…" style="width:210px" oninput="crmTasksSearchDebounced()">
+        <button class="btn btn-sm btn-outline-secondary" onclick="loadTasksPage()">Refresh</button>
+        <span class="badge bg-primary d-none" id="crm-tasks-customer-chip"></span>
+        <button class="btn btn-sm btn-success" type="button" onclick="document.getElementById('crm-tasks-new-wrap').style.display=document.getElementById('crm-tasks-new-wrap').style.display==='none'?'':'none'">＋ New note</button>
+      </div>
+      <div id="crm-tasks-new-wrap" class="card-body py-2 border-bottom" style="flex:0 0 auto;display:none">
         <div class="d-flex flex-wrap gap-1 mb-1">
           <input class="form-control form-control-sm" id="crm-tasks-new-title" placeholder="Task title…" style="flex:2;min-width:200px">
           <select class="form-select form-select-sm" id="crm-tasks-new-customer" style="flex:1;min-width:170px"><option value="">— Customer (optional) —</option></select>
@@ -1299,8 +1307,12 @@
         </div>
         <input class="form-control form-control-sm" id="crm-tasks-new-notes" placeholder="Details / notes (optional)">
       </div>
+      <div class="sticky-wall" id="crm-mytasks-list"><div class="text-muted small">Loading…</div></div>
+      <div class="card-footer d-flex justify-content-between align-items-center gap-2" style="flex:0 0 auto;">
+        <span class="small text-muted" id="crm-tasks-page-info">0 tasks</span>
+        <div class="btn-group"><button class="btn btn-sm btn-outline-secondary" id="crm-tasks-prev" type="button" onclick="crmTasksPageMove(-1)">Previous</button><button class="btn btn-sm btn-outline-secondary" id="crm-tasks-next" type="button" onclick="crmTasksPageMove(1)">Next</button></div>
+      </div>
     </div>
-    <div class="card"><div class="card-body p-0"><div id="crm-mytasks-list" style="max-height:calc(100vh - 185px);min-height:120px;overflow-y:auto"><div class="text-muted small p-3">Loading…</div></div></div></div>
   </div>
 
   <div class="view" id="view-crm-companies">
@@ -1643,7 +1655,7 @@ function showView(name) {
     for (const view of document.querySelectorAll('.view')) {
       const on = view.id === 'view-' + name;
       view.classList.toggle('active', on);
-      view.style.display = on ? ((view.id === 'view-report-builder' || view.id === 'view-crm' || view.id === 'view-crm-tickets') ? 'flex' : 'block') : 'none';
+      view.style.display = on ? ((view.id === 'view-report-builder' || view.id === 'view-crm' || view.id === 'view-crm-tickets' || view.id === 'view-crm-my-tasks') ? 'flex' : 'block') : 'none';
     }
     document.querySelectorAll('.crm-nav .nav-link').forEach(a => a.classList.toggle('active', a.getAttribute('data-view') === name || a.getAttribute('data-view') === raw));
     if (name === 'agents' && (authMode !== 'agent' || window.crmIsSupervisor)) { loadAgents(); try { loadProvPanel(); } catch (e) {} }
@@ -6282,7 +6294,7 @@ let crmGlobalTimer = null;
 function crmWireGlobalSearch() {
   if (window.__crmGlobalSearchWired) return;
   window.__crmGlobalSearchWired = true;
-  [['crm-global-search', 'crm-global-results'], ['crm-global-search-t', 'crm-global-results-t']].forEach(([inputId, panelId]) => {
+  [['crm-global-search', 'crm-global-results'], ['crm-global-search-t', 'crm-global-results-t'], ['crm-global-search-k', 'crm-global-results-k']].forEach(([inputId, panelId]) => {
     const input = el(inputId);
     if (!input) return;
     input.addEventListener('input', () => {
@@ -6296,7 +6308,7 @@ function crmWireGlobalSearch() {
     });
   });
 }
-function crmHideGlobalResults() { ['crm-global-results', 'crm-global-results-t'].forEach(id => { const p = el(id); if (p) p.style.display = 'none'; }); }
+function crmHideGlobalResults() { ['crm-global-results', 'crm-global-results-t', 'crm-global-results-k'].forEach(id => { const p = el(id); if (p) p.style.display = 'none'; }); }
 async function crmRunGlobalSearch(q, panelId) {
   const panel = el(panelId || 'crm-global-results');
   if (!panel) return;
@@ -6466,7 +6478,48 @@ async function initTasksPage() {
   }
   loadTasksPage();
 }
+let crmTasksRows = [];
+let crmTasksPage = 1;
+const STICKY_COLORS = ['#fde047', '#f9a8d4', '#7dd3fc', '#86efac', '#fdba74', '#c4b5fd', '#fca5a5', '#5eead4'];
+function crmTasksPageMove(d) { crmTasksPage = Math.max(1, crmTasksPage + d); renderStickyTasks(); }
+function renderStickyTasks() {
+  const wrap = el('crm-mytasks-list');
+  if (!wrap) return;
+  const rows = crmTasksRows || [];
+  const PAGE = 12;
+  const totalPages = Math.max(1, Math.ceil(rows.length / PAGE));
+  if (crmTasksPage > totalPages) crmTasksPage = totalPages;
+  const pageRows = rows.slice((crmTasksPage - 1) * PAGE, crmTasksPage * PAGE);
+  const info = el('crm-tasks-page-info');
+  if (info) info.textContent = rows.length ? ('Showing ' + ((crmTasksPage - 1) * PAGE + 1) + '-' + ((crmTasksPage - 1) * PAGE + pageRows.length) + ' of ' + rows.length) : '0 tasks';
+  if (el('crm-tasks-prev')) el('crm-tasks-prev').disabled = crmTasksPage <= 1;
+  if (el('crm-tasks-next')) el('crm-tasks-next').disabled = crmTasksPage >= totalPages;
+  if (!rows.length) { wrap.innerHTML = '<div class="text-muted small">No tasks match — pin the first note with ＋ New note.</div>'; return; }
+  wrap.innerHTML = '<div class="sticky-grid">' + pageRows.map(tk => {
+    const overdue = tk.status === 'Open' && tk.due_at && new Date(String(tk.due_at).replace(' ', 'T')).getTime() < Date.now();
+    const color = STICKY_COLORS[Math.abs(Number(tk.id) || 0) % STICKY_COLORS.length];
+    const rot = (((Number(tk.id) || 0) * 37) % 41 - 20) / 10;
+    const done = tk.status === 'Done';
+    return '<div class="sticky-note" style="background:' + color + ';transform:rotate(' + rot + 'deg)' + (done ? ';opacity:.55' : '') + '">'
+      + '<span class="sticky-pin' + (overdue ? ' overdue' : '') + '"></span>'
+      + '<div class="sticky-title">' + (done ? '☑ ' : '') + escapeHtml(tk.title || '') + '</div>'
+      + (tk.customer_id ? '<a href="#" class="small fw-semibold text-decoration-none" style="color:#6e5f3c" onclick="crmGoCustomer(' + tk.customer_id + ');return false;">' + escapeHtml(tk.customer_name || ('Customer #' + tk.customer_id)) + '</a>' : '')
+      + (tk.ticket_id ? '<div><a href="#" class="small fw-semibold text-decoration-none" style="color:#6e5f3c" onclick="crmGoTicket(' + tk.ticket_id + ');return false;">' + escapeHtml(tk.ticket_number || ('Ticket #' + tk.ticket_id)) + '</a></div>' : '')
+      + (tk.notes ? '<div class="small mt-1" style="color:#6e5f3c;overflow:hidden">' + escapeHtml(tk.notes) + '</div>' : '')
+      + (overdue ? '<div class="small fw-bold text-danger mt-1">OVERDUE</div>' : '')
+      + '<div class="d-flex gap-1 mt-auto pt-2">'
+      + (tk.status === 'Open' ? '<button class="btn btn-sm btn-success py-0" onclick="crmTaskPatch(' + tk.id + ', {status: \'Done\'})">Done</button>' : '')
+      + (done ? '<button class="btn btn-sm btn-outline-secondary py-0" onclick="crmTaskPatch(' + tk.id + ', {status: \'Open\'})">Reopen</button>' : '')
+      + '<select class="form-select form-select-sm py-0" style="width:auto" onchange="crmTaskPatch(' + tk.id + ', {priority: this.value})">'
+      + ['High', 'Medium', 'Low'].map(p => '<option' + (tk.priority === p ? ' selected' : '') + '>' + p + '</option>').join('') + '</select>'
+      + '<button class="btn btn-sm btn-outline-danger py-0 ms-auto" onclick="crmTaskDelete(' + tk.id + ')">✕</button></div>'
+      + '<div class="sticky-foot"><span>' + escapeHtml(tk.assigned_agent_name || 'Unassigned') + '</span><span style="' + (overdue ? 'color:#be1e1e' : '') + '">' + (tk.due_at ? escapeHtml(crm360Fmt(tk.due_at)) : 'No due date') + '</span></div>'
+      + '</div>';
+  }).join('') + '</div>';
+}
 async function loadTasksPage() {
+  crmTasksPage = 1;
+  crmWireGlobalSearch();
   const wrap = el('crm-mytasks-list');
   if (!wrap) return;
   const status = (el('crm-tasks-status') || {}).value || 'Open';
@@ -6490,29 +6543,8 @@ async function loadTasksPage() {
       const od = rows.filter(tk => tk.status === 'Open' && tk.due_at && new Date(String(tk.due_at).replace(' ', 'T')).getTime() < Date.now()).length;
       sum.textContent = rows.length + ' tasks' + (od ? ' · ' + od + ' overdue' : '');
     }
-    if (!rows.length) { wrap.innerHTML = '<div class="text-muted small p-3">No tasks match.</div>'; return; }
-    wrap.innerHTML = rows.map(tk => {
-      const overdue = tk.status === 'Open' && tk.due_at && new Date(String(tk.due_at).replace(' ', 'T')).getTime() < Date.now();
-      return '<div class="px-3 py-2 border-bottom">'
-        + '<div class="d-flex flex-wrap align-items-center gap-2">'
-        + '<span>' + (tk.status === 'Done' ? '☑' : (tk.status === 'Cancelled' ? '⊘' : '☐')) + '</span>'
-        + '<span class="fw-semibold">' + escapeHtml(tk.title || '') + '</span>'
-        + '<select class="form-select form-select-sm" style="width:auto" onchange="crmTaskPatch(' + tk.id + ', {priority: this.value})">'
-        + ['High', 'Medium', 'Low'].map(p => '<option' + (tk.priority === p ? ' selected' : '') + '>' + p + '</option>').join('') + '</select>'
-        + (tk.customer_id ? '<a href="#" class="small" onclick="crmGoCustomer(' + tk.customer_id + ');return false;">' + escapeHtml(tk.customer_name || ('Customer #' + tk.customer_id)) + '</a>' : '')
-        + (tk.ticket_id ? '<a href="#" class="badge bg-info text-dark text-decoration-none" onclick="crmGoTicket(' + tk.ticket_id + ');return false;">' + escapeHtml(tk.ticket_number || ('Ticket #' + tk.ticket_id)) + '</a>' : '')
-        + '<span class="flex-grow-1"></span>'
-        + (tk.status === 'Open' ? '<button class="btn btn-sm btn-outline-success" onclick="crmTaskPatch(' + tk.id + ', {status: \'Done\'})">Done</button>' : '')
-        + (tk.status === 'Done' ? '<button class="btn btn-sm btn-outline-secondary" onclick="crmTaskPatch(' + tk.id + ', {status: \'Open\'})">Reopen</button>' : '')
-        + '<button class="btn btn-sm btn-outline-danger" onclick="crmTaskDelete(' + tk.id + ')">Delete</button>'
-        + '</div>'
-        + (tk.notes ? '<div class="small text-muted mt-1">' + escapeHtml(tk.notes) + '</div>' : '')
-        + '<div class="d-flex flex-wrap align-items-center gap-2 mt-1 small text-muted">'
-        + '<span>Assignee:</span><select class="form-select form-select-sm" style="width:auto" onchange="crmTaskPatch(' + tk.id + ', {assigned_agent_id: this.value === \'\' ? null : Number(this.value)})">' + crmTaskAgentOptions(tk.assigned_agent_id, true) + '</select>'
-        + '<span class="' + (overdue ? 'text-danger fw-bold' : '') + '">Due: <input type="datetime-local" class="form-control form-control-sm d-inline-block" style="width:190px" value="' + (tk.due_at ? escapeHtml(String(tk.due_at).replace(' ', 'T').slice(0, 16)) : '') + '" onchange="crmTaskPatch(' + tk.id + ', {due_at: this.value || null})">' + (overdue ? ' · overdue' : '') + '</span>'
-        + '<span>Created ' + escapeHtml(crmFmtDate(tk.created_at)) + (tk.completed_at ? ' · Done ' + escapeHtml(crmFmtDate(tk.completed_at)) : '') + '</span>'
-        + '</div></div>';
-    }).join('');
+    crmTasksRows = rows;
+    renderStickyTasks();
   } catch (e) {
     wrap.innerHTML = '<div class="text-danger small p-3">' + escapeHtml(e.message || 'load failed') + '</div>';
   }
