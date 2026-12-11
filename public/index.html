@@ -1364,7 +1364,7 @@
       <div class="card-body p-0">
         <div class="table-responsive" style="max-height:calc(100vh - 215px);overflow:auto">
           <table class="cust-table">
-            <thead><tr><th style="width:30px"><input type="checkbox" id="crm-q-check-all"></th><th>Ticket</th><th>Customer</th><th>Subject</th><th>Priority</th><th>Status</th><th>Assignee</th><th>SLA</th><th>Due</th><th>Actions</th></tr></thead>
+            <thead><tr><th style="width:30px"><input type="checkbox" id="crm-q-check-all"></th><th>Ticket</th><th>Customer</th><th>Subject</th><th>Assignee</th><th>SLA</th></tr></thead>
             <tbody id="crm-q-rows"><tr><td colspan="10" class="text-center text-muted py-4">No tickets</td></tr></tbody>
           </table>
         </div>
@@ -5899,8 +5899,8 @@ function renderTicketWorkspace() {
     + '<label class="form-label small text-muted mb-0">Priority</label><select class="form-select form-select-sm mb-2" onchange="twPatch(\'priority\', this.value)"' + (collab ? ' disabled' : '') + '>' + prioOpts + '</select>'
     + '<label class="form-label small text-muted mb-0">Due</label><input type="datetime-local" class="form-control form-control-sm mb-2" value="' + escapeHtml(t.due_at ? String(t.due_at).replace(' ', 'T').slice(0, 16) : '') + '" onchange="twPatch(\'due_at\', this.value)"' + (collab ? ' disabled' : '') + '>'
     + kv('Category', escapeHtml(crmCategoryLabel(t.category)))
-    + kv('Source', escapeHtml(t.source === 'whatsapp' ? 'WhatsApp escalation' : (t.source || 'Manual')))
-    + kv('Created', escapeHtml(crmFmtDate(t.created_at)))
+    + kv('Source', escapeHtml(t.source === 'whatsapp' ? 'WhatsApp escalation' : t.source === 'rule' ? 'Automation rule' : (t.source || 'Manual')))
+    + kv('Created', crm360Fmt(t.created_at))
     + (t.wa_ref ? kv('WhatsApp ref', escapeHtml(t.wa_ref)) : '')
     + '<div class="fw-bold mt-3 mb-1">Customer</div>'
     + '<div class="d-flex gap-2 align-items-center">' + custAvatar(c.full_name, 44)
@@ -6756,7 +6756,7 @@ function renderTicketsQueue(rows) {
   if (el('crm-q-check-all')) el('crm-q-check-all').checked = false;
   crmQUpdateBulkCount();
   if (!rows || !rows.length) {
-    tbody.innerHTML = '<tr><td colspan="10" class="text-center text-muted py-4">No tickets</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-4">No tickets</td></tr>';
     const q = el('crm-q-quick');
     if (q) q.innerHTML = '<div class="p-4 text-muted">No tickets match — adjust the filters above.</div>';
     return;
@@ -6771,15 +6771,12 @@ function renderTicketsQueue(rows) {
       + '<td><input type="checkbox" class="crm-q-check" value="' + t.id + '" onchange="crmQUpdateBulkCount()"></td>'
       + '<td class="mono fw-semibold" style="color:#2563eb">' + escapeHtml(t.ticket_number || ('#' + t.id)) + '</td>'
       + '<td><div class="d-flex align-items-center gap-2">' + custAvatar(t.customer_name, 36)
-      + '<div><a href="#" class="fw-semibold text-decoration-none" onclick="event.preventDefault();openTicketCustomer(' + t.customer_id + ',' + t.id + ')">' + escapeHtml(t.customer_name || '') + '</a>'
+      + '<div style="white-space:nowrap"><a href="#" class="fw-semibold text-decoration-none" onclick="event.preventDefault();openTicketCustomer(' + t.customer_id + ',' + t.id + ')">' + escapeHtml(t.customer_name || '') + '</a>'
       + '<div class="small text-muted mono">' + escapeHtml(t.customer_phone || '') + '</div></div></div></td>'
-      + '<td>' + escapeHtml(t.subject || '') + (t.source === 'whatsapp' ? ' <span class="cust-chip cust-chip-wa">WhatsApp</span>' : '') + '</td>'
-      + '<td>' + tqPrioChip(t.priority) + '</td>'
-      + '<td>' + tqStatusChip(t.status) + '</td>'
-      + '<td>' + escapeHtml(t.assigned_agent_name || 'Unassigned') + '</td>'
+      + '<td><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:340px">' + escapeHtml(t.subject || '') + '</div>'
+      + '<div class="mt-1">' + tqPrioChip(t.priority) + ' ' + tqStatusChip(t.status) + (t.source === 'whatsapp' ? ' <span class="cust-chip cust-chip-wa">WhatsApp</span>' : '') + (t.due_at ? ' <span class="small text-muted">due ' + escapeHtml(due) + '</span>' : '') + '</div></td>'
+      + '<td class="text-nowrap">' + escapeHtml(t.assigned_agent_name || 'Unassigned') + '</td>'
       + '<td class="text-nowrap">' + sla + '</td>'
-      + '<td class="small">' + escapeHtml(due) + '</td>'
-      + '<td class="text-nowrap">' + claim + '<button class="btn btn-sm btn-outline-primary me-1" onclick="openTransferModal(' + t.id + ')">Transfer</button><button class="btn btn-sm btn-outline-secondary" onclick="openTicketWorkspace(' + t.id + ')">Open</button></td>'
       + '</tr>';
   }).join('');
   const sel = rows.find(r => String(r.id) === String(crmQSelectedId)) || rows[0];
@@ -6810,9 +6807,9 @@ async function tqRenderQuick(t, markActive) {
     + '<div class="p-3">'
     + kv('Assignee', escapeHtml(t.assigned_agent_name || 'Unassigned'))
     + kv('Priority', escapeHtml(t.priority || 'Medium'))
-    + kv('Source', escapeHtml(t.source === 'whatsapp' ? 'WhatsApp escalation' : (t.source || 'Manual')))
-    + kv('Created', escapeHtml(crmFmtDate(t.created_at)))
-    + kv('Due', escapeHtml(t.due_at ? crmFmtDate(t.due_at) : '—'))
+    + kv('Source', escapeHtml(t.source === 'whatsapp' ? 'WhatsApp escalation' : t.source === 'rule' ? 'Automation rule' : (t.source || 'Manual')))
+    + kv('Created', crm360Fmt(t.created_at))
+    + kv('Due', t.due_at ? crm360Fmt(t.due_at) : '—')
     + '<div class="fw-semibold mt-3 mb-1">SLA</div><div>' + sla + '</div>'
     + '<div class="fw-semibold mt-3 mb-1">Last updates</div><div id="tq-quick-updates" class="small text-muted">Loading…</div>'
     + '<button type="button" class="btn w-100 mt-3" style="background:#eff6ff;color:#2563eb;font-weight:700" onclick="openTicketWorkspace(' + t.id + ')">Open ticket workspace</button>'
@@ -6823,13 +6820,13 @@ async function tqRenderQuick(t, markActive) {
   if (!data || !data.ok) { box.textContent = '—'; return; }
   const items = []
     .concat((data.comments || []).map(cm => ({ ts: cm.created_at, title: (cm.author_label || 'Agent') + (cm.kind === 'internal' ? ' · internal note' : ' → customer'), body: cm.body || '', color: cm.kind === 'internal' ? '#d97706' : '#2563eb' })))
-    .concat((data.logs || []).map(l => ({ ts: l.created_at, title: 'System', body: (l.action_type || '') + (l.note ? ' · ' + l.note : ''), color: '#64748b' })))
+    .concat((data.logs || []).map(l => ({ ts: l.created_at, title: 'System', body: (l.action_type === 'status_change' ? ('status ' + (l.old_status || '') + ' → ' + (l.new_status || '')) : l.action_type === 'transfer' ? ('transferred ' + (l.from_agent_name || '') + ' → ' + (l.to_agent_name || '')) : l.action_type === 'claim' ? ('claimed by ' + (l.to_agent_name || '')) : l.action_type === 'create' ? 'ticket created' : l.action_type === 'rule' ? 'automation rule' : (l.action_type || '')) + (l.note ? ' · ' + l.note : ''), color: '#64748b' })))
     .sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || ''))).slice(0, 3);
   box.innerHTML = items.length ? items.map(i =>
     '<div class="d-flex gap-2 py-1 border-bottom"><span style="width:10px;height:10px;border-radius:50%;background:' + i.color + ';margin-top:6px;flex:none"></span>'
     + '<div><div class="fw-semibold text-dark">' + escapeHtml(i.title) + '</div>'
     + '<div style="white-space:pre-wrap">' + escapeHtml(String(i.body).slice(0, 140)) + '</div>'
-    + '<div>' + escapeHtml(crmFmtDate(i.ts)) + '</div></div></div>').join('')
+    + '<div>' + crm360Fmt(i.ts) + '</div></div></div>').join('')
     : 'No updates yet.';
 }
 
