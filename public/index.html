@@ -200,6 +200,10 @@
   .deal-col { flex:1; min-width:230px; display:flex; flex-direction:column; min-height:0; background:#f1f5f9; border-radius:16px; overflow:hidden; }
   .deal-card { background:#fff; border:1px solid #e2e8f0; border-radius:13px; padding:.7rem .8rem; margin-bottom:.6rem; cursor:grab; }
   .deal-card:hover { box-shadow:0 6px 14px rgba(15,23,42,.10); }
+  #view-crm-quotations.active { display:flex; flex-direction:column; height:calc(100vh - 78px); min-height:560px; overflow:hidden; }
+  .quo-row { padding:.65rem .8rem; border-radius:12px; cursor:pointer; }
+  .quo-row:hover { background:#f8fafc; }
+  .quo-row.selected { background:#eff6ff; }
   .crm-item { cursor:pointer; border-left: 3px solid transparent; }
   .crm-item.active { background:#eff6ff; border-left:3px solid #2563eb; }
   .crm-item .crm-name { color:#1f2937; font-weight:600; }
@@ -933,7 +937,11 @@
   </div>
 
   <div class="view" id="view-crm-quotations">
-    <div class="card">
+    <div class="position-relative mb-2" style="max-width:660px">
+      <input type="search" class="form-control" id="crm-global-search-q" placeholder="🔍 Search everything — customer, phone, ticket number, company…" autocomplete="off">
+      <div id="crm-global-results-q" class="card shadow position-absolute w-100" style="z-index:60;display:none;max-height:430px;overflow:auto"></div>
+    </div>
+    <div class="card mb-2" style="flex:0 0 auto">
       <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
         <strong>Quotations</strong>
         <div class="d-flex flex-wrap gap-2 align-items-center">
@@ -943,13 +951,14 @@
           <button class="btn btn-sm btn-primary" type="button" onclick="crmNewQuotation()">＋ New Quotation</button>
         </div>
       </div>
-      <div class="card-body p-0">
-        <div class="table-responsive" style="max-height:calc(100vh - 150px);overflow:auto">
-          <table class="table table-hover align-middle mb-0">
-            <thead class="table-light"><tr><th>Number</th><th>Customer</th><th>Total</th><th>Status</th><th>Valid until</th><th>Created</th><th></th></tr></thead>
-            <tbody id="crm-quo-rows"><tr><td colspan="7" class="text-center text-muted py-4">Loading…</td></tr></tbody>
-          </table>
-        </div>
+    </div>
+    <div style="display:grid;grid-template-columns:minmax(300px,1fr) 1.6fr;gap:1rem;flex:1 1 0;min-height:0">
+      <div class="card" style="min-height:0;overflow:hidden;display:flex;flex-direction:column">
+        <div id="crm-quo-list" style="overflow-y:auto;min-height:0;flex:1 1 0;padding:.6rem"><div class="text-muted small p-2">Loading…</div></div>
+        <div class="card-footer small text-muted" style="flex:0 0 auto" id="crm-quo-count"></div>
+      </div>
+      <div class="card" style="min-height:0;overflow:hidden;display:flex;flex-direction:column">
+        <div id="crm-quo-preview" style="overflow-y:auto;min-height:0;flex:1 1 0;padding:1.6rem 2rem"><div class="text-muted small">Pick a quotation to preview it here.</div></div>
       </div>
     </div>
   </div>
@@ -1663,7 +1672,7 @@ function showView(name) {
     for (const view of document.querySelectorAll('.view')) {
       const on = view.id === 'view-' + name;
       view.classList.toggle('active', on);
-      view.style.display = on ? ((view.id === 'view-report-builder' || view.id === 'view-crm' || view.id === 'view-crm-tickets' || view.id === 'view-crm-my-tasks' || view.id === 'view-crm-sales') ? 'flex' : 'block') : 'none';
+      view.style.display = on ? ((view.id === 'view-report-builder' || view.id === 'view-crm' || view.id === 'view-crm-tickets' || view.id === 'view-crm-my-tasks' || view.id === 'view-crm-sales' || view.id === 'view-crm-quotations') ? 'flex' : 'block') : 'none';
     }
     document.querySelectorAll('.crm-nav .nav-link').forEach(a => a.classList.toggle('active', a.getAttribute('data-view') === name || a.getAttribute('data-view') === raw));
     if (name === 'agents' && (authMode !== 'agent' || window.crmIsSupervisor)) { loadAgents(); try { loadProvPanel(); } catch (e) {} }
@@ -4814,32 +4823,69 @@ function crmQuoStatusBadge(st) {
   const m = CRM_QUO_STATUS[st] || [st || '', 'bg-secondary'];
   return '<span class="badge ' + m[1] + '">' + m[0] + '</span>';
 }
+let crmQuoRows = [];
+let crmQuoSelectedId = null;
 async function loadQuotationsPage() {
-  const tbody = el('crm-quo-rows');
-  if (!tbody) return;
+  crmWireGlobalSearch();
+  const list = el('crm-quo-list');
+  if (!list) return;
   const qs = [];
   const st = el('crm-quo-status') ? el('crm-quo-status').value : '';
   const q = ((el('crm-quo-search') && el('crm-quo-search').value) || '').trim();
   if (st) qs.push('status=' + encodeURIComponent(st));
   if (q) qs.push('q=' + encodeURIComponent(q));
   const d = await apiJson('/api/crm/quotations' + (qs.length ? '?' + qs.join('&') : '')).catch(() => null);
-  const rows = (d && d.quotations) || [];
-  tbody.innerHTML = rows.length ? rows.map(r => {
-    let menu = '<li><button class="dropdown-item" type="button" onclick="crmOpenQuotationEditor(' + r.id + ')">Open</button></li>'
-      + '<li><button class="dropdown-item" type="button" onclick="crmQuoDocFor(' + r.id + ',\'print\')">🖨 Print</button></li>'
-      + '<li><button class="dropdown-item" type="button" onclick="crmQuoDocFor(' + r.id + ',\'pdf\')">PDF</button></li>';
-    if (r.status === 'draft') menu += '<li><button class="dropdown-item" type="button" onclick="crmQuoListMarkSent(' + r.id + ')">Mark Sent (delivered outside WhatsApp)</button></li>'
-      + '<li><hr class="dropdown-divider"></li><li><button class="dropdown-item text-danger" type="button" onclick="crmQuoListDelete(' + r.id + ')">Delete</button></li>';
-    const actions = '<span class="dropdown" onclick="event.stopPropagation()"><button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown">⋯</button><ul class="dropdown-menu dropdown-menu-end">' + menu + '</ul></span>';
-    return '<tr role="button" onclick="crmOpenQuotationEditor(' + r.id + ')"><td class="mono fw-semibold">' + escapeHtml(r.number || ('#' + r.id)) + (Number(r.revision) > 1 ? ' <span class="badge bg-light text-dark border">Rev.' + r.revision + '</span>' : '') + (r.replied_at ? ' <span class="badge text-bg-success">💬 replied</span>' : '') + '</td>'
-    + '<td>' + escapeHtml(r.customer_name || '') + '<div class="small text-muted mono">' + escapeHtml(r.customer_phone || '') + '</div></td>'
-    + '<td class="fw-semibold">' + crmMoney(r.total) + '</td>'
-    + '<td>' + crmQuoStatusBadge(r.status) + '</td>'
-    + '<td>' + escapeHtml(r.valid_until ? String(r.valid_until).slice(0, 10) : '—') + '</td>'
-    + '<td class="small text-muted">' + escapeHtml(r.created_at ? String(r.created_at).slice(0, 16).replace('T', ' ') : '') + '</td>'
-    + '<td class="text-end">' + actions + '</td></tr>';
-  }).join('')
-    : '<tr><td colspan="7" class="text-center text-muted py-4">No quotations match.</td></tr>';
+  crmQuoRows = (d && d.quotations) || [];
+  if (el('crm-quo-count')) el('crm-quo-count').textContent = crmQuoRows.length + ' quotation(s)';
+  list.innerHTML = crmQuoRows.length ? crmQuoRows.map(r =>
+    '<div class="quo-row' + (r.id === crmQuoSelectedId ? ' selected' : '') + '" onclick="crmQuoPreview(' + r.id + ')">'
+    + '<div class="d-flex justify-content-between align-items-center"><span class="mono fw-semibold">' + escapeHtml(r.number || ('#' + r.id)) + (Number(r.revision) > 1 ? ' <span class="badge bg-light text-dark border">Rev.' + r.revision + '</span>' : '') + (r.replied_at ? ' <span class="badge text-bg-success">💬 replied</span>' : '') + '</span>' + crmQuoStatusBadge(r.status) + '</div>'
+    + '<div class="small text-muted">' + escapeHtml(r.customer_name || '') + ' · ' + crmMoney(r.total) + '</div>'
+    + '</div>').join('')
+    : '<div class="text-muted small p-2">No quotations match.</div>';
+  if (crmQuoRows.length && !crmQuoRows.some(r => r.id === crmQuoSelectedId)) crmQuoPreview(crmQuoRows[0].id);
+  else if (!crmQuoRows.length && el('crm-quo-preview')) el('crm-quo-preview').innerHTML = '<div class="text-muted small">No quotations match.</div>';
+}
+async function crmQuoPreview(id) {
+  crmQuoSelectedId = id;
+  document.querySelectorAll('.quo-row').forEach((n, i) => n.classList.toggle('selected', crmQuoRows[i] && crmQuoRows[i].id === id));
+  const wrap = el('crm-quo-preview');
+  if (!wrap) return;
+  const row = crmQuoRows.find(r => r.id === id) || {};
+  const d = await apiJson('/api/crm/quotations/' + id).catch(() => null);
+  const quo = (d && d.quotation) || row;
+  const items = (d && d.items) || [];
+  const subtotal = items.reduce((sum, it) => sum + (Number(it.qty) || 0) * (Number(it.unit_price) || 0), 0);
+  wrap.innerHTML =
+    '<div class="d-flex justify-content-between align-items-start"><div class="fs-3 fw-bold" style="color:#0b2a4a;letter-spacing:.04em">QUOTATION</div>'
+    + '<div class="text-end"><div class="mono fw-semibold fs-5">' + escapeHtml(quo.number || row.number || ('#' + id)) + '</div>' + crmQuoStatusBadge(quo.status || row.status) + '</div></div>'
+    + '<div class="d-flex align-items-center gap-2 mt-2">' + custAvatar(row.customer_name, 34)
+    + '<div><div class="fw-semibold">' + escapeHtml(row.customer_name || '') + '</div><div class="small text-muted mono">' + escapeHtml(row.customer_phone || '') + '</div></div></div>'
+    + '<hr>'
+    + (items.length ? items.map(it =>
+        '<div class="d-flex justify-content-between py-2 border-bottom"><span>' + escapeHtml(it.description || 'Item') + '</span>'
+        + '<span class="text-muted">' + (Number(it.qty) || 0) + ' × ' + crmMoney(it.unit_price) + '</span>'
+        + '<span class="fw-semibold">' + crmMoney((Number(it.qty) || 0) * (Number(it.unit_price) || 0)) + '</span></div>').join('')
+      : '<div class="text-muted small py-2">No items.</div>')
+    + '<div class="d-flex justify-content-between align-items-center mt-3"><span class="fs-5 fw-bold">Total</span><span class="fs-4 fw-bold text-success">' + crmMoney(quo.total != null ? quo.total : subtotal) + '</span></div>'
+    + '<div class="small text-muted mt-1">Valid until ' + escapeHtml(quo.valid_until ? String(quo.valid_until).slice(0, 10) : '—') + ' · Created ' + escapeHtml(quo.created_at ? String(quo.created_at).slice(0, 16).replace('T', ' ') : '') + '</div>'
+    + '<div class="d-flex flex-wrap gap-2 mt-4">'
+    + '<button class="btn btn-success" type="button" onclick="crmQuoPreviewSend(' + id + ')">📲 Send WhatsApp</button>'
+    + '<button class="btn btn-primary" type="button" onclick="crmQuoDocFor(' + id + ',\'pdf\')">Download PDF</button>'
+    + '<button class="btn btn-outline-secondary" type="button" onclick="crmQuoDocFor(' + id + ',\'print\')">🖨 Print</button>'
+    + '<button class="btn btn-outline-primary" type="button" onclick="crmOpenQuotationEditor(' + id + ')">Open editor</button>'
+    + ((quo.status || row.status) === 'draft' ? '<button class="btn btn-outline-secondary" type="button" onclick="crmQuoListMarkSent(' + id + ')">Mark Sent</button>'
+      + '<button class="btn btn-outline-danger" type="button" onclick="crmQuoListDelete(' + id + ')">Delete</button>' : '')
+    + '</div>';
+}
+async function crmQuoPreviewSend(id) {
+  const data = await apiJson('/api/crm/quotations/' + id + '/send-whatsapp', { method: 'POST', body: JSON.stringify({ mode: 'document' }) }).catch(e => ({ __err: e.message || 'Failed' }));
+  if (!data || data.__err || !data.ok || (data.outcome && data.outcome !== 'sent')) {
+    showCrmToast('WhatsApp send failed', (data && (data.message || data.__err)) || 'The message did not go out.');
+    return;
+  }
+  showCrmToast('Quotation sent on WhatsApp ✓', 'The provider confirmed the send.');
+  loadQuotationsPage();
 }
 async function crmQuoListMarkSent(id) {
   const r = await apiJson('/api/crm/quotations/' + id + '/status', { method: 'POST', body: JSON.stringify({ status: 'sent' }) }).catch(e => ({ __err: e.message || 'Failed' }));
@@ -6302,7 +6348,7 @@ let crmGlobalTimer = null;
 function crmWireGlobalSearch() {
   if (window.__crmGlobalSearchWired) return;
   window.__crmGlobalSearchWired = true;
-  [['crm-global-search', 'crm-global-results'], ['crm-global-search-t', 'crm-global-results-t'], ['crm-global-search-k', 'crm-global-results-k'], ['crm-global-search-s', 'crm-global-results-s']].forEach(([inputId, panelId]) => {
+  [['crm-global-search', 'crm-global-results'], ['crm-global-search-t', 'crm-global-results-t'], ['crm-global-search-k', 'crm-global-results-k'], ['crm-global-search-s', 'crm-global-results-s'], ['crm-global-search-q', 'crm-global-results-q']].forEach(([inputId, panelId]) => {
     const input = el(inputId);
     if (!input) return;
     input.addEventListener('input', () => {
@@ -6316,7 +6362,7 @@ function crmWireGlobalSearch() {
     });
   });
 }
-function crmHideGlobalResults() { ['crm-global-results', 'crm-global-results-t', 'crm-global-results-k', 'crm-global-results-s'].forEach(id => { const p = el(id); if (p) p.style.display = 'none'; }); }
+function crmHideGlobalResults() { ['crm-global-results', 'crm-global-results-t', 'crm-global-results-k', 'crm-global-results-s', 'crm-global-results-q'].forEach(id => { const p = el(id); if (p) p.style.display = 'none'; }); }
 async function crmRunGlobalSearch(q, panelId) {
   const panel = el(panelId || 'crm-global-results');
   if (!panel) return;
@@ -8105,7 +8151,7 @@ async function runFeSelftest() {
     });
     await feStep('quotations + catalog pages render, editor opens', async () => {
       showView('crm-quotations');
-      await feWaitFor('quotations table', () => !!el('crm-quo-rows'));
+      await feWaitFor('quotations list', () => !!el('crm-quo-list'));
       feCheck('quotations page renders', true);
       showView('crm-products');
       await feWaitFor('catalog table', () => !!el('crm-prod-rows'));
