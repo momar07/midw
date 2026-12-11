@@ -180,7 +180,7 @@
   .tq-layout { display:grid; grid-template-columns: 3fr 1fr; grid-template-rows: auto minmax(0, 1fr); grid-template-areas: "search quick" "tickets quick"; gap:12px 16px; flex:1 1 auto; min-height:0; }
   .tq-search { grid-area:search; }
   .tq-tickets { grid-area:tickets; display:flex; flex-direction:column; overflow:hidden; min-height:0; }
-  .tq-table-wrap { flex:1 1 auto; min-height:0; overflow:auto; }
+  .tq-table-wrap { flex:1 1 0; min-height:0; overflow:auto; }
   #crm-q-quick { grid-area:quick; overflow-y:auto; }
   @media (max-width: 1100px){ .tq-layout { grid-template-columns: 1fr; grid-template-areas: "search" "tickets" "quick"; height:auto; } }
   .tq-row { cursor:pointer; } .tq-row:hover td { background:#f8fafc; } .tq-row.active td { background:#eff6ff; }
