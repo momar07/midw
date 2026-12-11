@@ -196,6 +196,10 @@
   .sticky-pin.overdue { background:#dc2626; }
   .sticky-title { font-weight:700; font-size:1.02rem; line-height:1.35; color:#3c3214; }
   .sticky-foot { position:absolute; left:0; right:0; bottom:0; padding:8px 14px; display:flex; justify-content:space-between; align-items:center; font-size:.8rem; font-weight:700; color:#5a4e2d; background:rgba(0,0,0,.06); }
+  #view-crm-sales.active { display:flex; flex-direction:column; height:calc(100vh - 78px); min-height:560px; overflow:hidden; }
+  .deal-col { flex:1; min-width:230px; display:flex; flex-direction:column; min-height:0; background:#f1f5f9; border-radius:16px; overflow:hidden; }
+  .deal-card { background:#fff; border:1px solid #e2e8f0; border-radius:13px; padding:.7rem .8rem; margin-bottom:.6rem; cursor:grab; }
+  .deal-card:hover { box-shadow:0 6px 14px rgba(15,23,42,.10); }
   .crm-item { cursor:pointer; border-left: 3px solid transparent; }
   .crm-item.active { background:#eff6ff; border-left:3px solid #2563eb; }
   .crm-item .crm-name { color:#1f2937; font-weight:600; }
@@ -779,7 +783,11 @@
 
   <!-- CRM sales / orders placeholder -->
   <div class="view" id="view-crm-sales">
-    <div class="card mb-2">
+    <div class="position-relative mb-2" style="max-width:660px">
+      <input type="search" class="form-control" id="crm-global-search-s" placeholder="🔍 Search everything — customer, phone, ticket number, company…" autocomplete="off">
+      <div id="crm-global-results-s" class="card shadow position-absolute w-100" style="z-index:60;display:none;max-height:430px;overflow:auto"></div>
+    </div>
+    <div class="card mb-2" style="flex:0 0 auto">
       <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
         <strong>Sales Pipeline</strong>
         <div class="d-flex flex-wrap gap-2 align-items-center">
@@ -804,7 +812,7 @@
         </div>
       </div>
     </div>
-    <div id="crm-deals-board" style="overflow-x:auto"><div class="text-muted small p-2">Loading…</div></div>
+    <div id="crm-deals-board" style="overflow-x:auto;flex:1 1 0;min-height:0"><div class="text-muted small p-2">Loading…</div></div>
   </div>
 
   <!-- CRM reports (filtered) -->
@@ -1655,7 +1663,7 @@ function showView(name) {
     for (const view of document.querySelectorAll('.view')) {
       const on = view.id === 'view-' + name;
       view.classList.toggle('active', on);
-      view.style.display = on ? ((view.id === 'view-report-builder' || view.id === 'view-crm' || view.id === 'view-crm-tickets' || view.id === 'view-crm-my-tasks') ? 'flex' : 'block') : 'none';
+      view.style.display = on ? ((view.id === 'view-report-builder' || view.id === 'view-crm' || view.id === 'view-crm-tickets' || view.id === 'view-crm-my-tasks' || view.id === 'view-crm-sales') ? 'flex' : 'block') : 'none';
     }
     document.querySelectorAll('.crm-nav .nav-link').forEach(a => a.classList.toggle('active', a.getAttribute('data-view') === name || a.getAttribute('data-view') === raw));
     if (name === 'agents' && (authMode !== 'agent' || window.crmIsSupervisor)) { loadAgents(); try { loadProvPanel(); } catch (e) {} }
@@ -6294,7 +6302,7 @@ let crmGlobalTimer = null;
 function crmWireGlobalSearch() {
   if (window.__crmGlobalSearchWired) return;
   window.__crmGlobalSearchWired = true;
-  [['crm-global-search', 'crm-global-results'], ['crm-global-search-t', 'crm-global-results-t'], ['crm-global-search-k', 'crm-global-results-k']].forEach(([inputId, panelId]) => {
+  [['crm-global-search', 'crm-global-results'], ['crm-global-search-t', 'crm-global-results-t'], ['crm-global-search-k', 'crm-global-results-k'], ['crm-global-search-s', 'crm-global-results-s']].forEach(([inputId, panelId]) => {
     const input = el(inputId);
     if (!input) return;
     input.addEventListener('input', () => {
@@ -6308,7 +6316,7 @@ function crmWireGlobalSearch() {
     });
   });
 }
-function crmHideGlobalResults() { ['crm-global-results', 'crm-global-results-t', 'crm-global-results-k'].forEach(id => { const p = el(id); if (p) p.style.display = 'none'; }); }
+function crmHideGlobalResults() { ['crm-global-results', 'crm-global-results-t', 'crm-global-results-k', 'crm-global-results-s'].forEach(id => { const p = el(id); if (p) p.style.display = 'none'; }); }
 async function crmRunGlobalSearch(q, panelId) {
   const panel = el(panelId || 'crm-global-results');
   if (!panel) return;
@@ -6620,33 +6628,37 @@ async function loadDealsBoard() {
     const d = await apiJson('/api/crm/deals/board?owner=' + encodeURIComponent(owner) + (lost ? '&include_lost=1' : ''));
     if (!d || !d.ok) throw new Error('load failed');
     const s = d.summary || {};
-    const stat = (label, val) => '<div class="col"><div class="border rounded p-2 h-100"><div class="fs-6 fw-semibold">' + val + '</div><div class="small text-muted">' + label + '</div></div></div>';
+    const stat = (label, val, color) => '<div class="col"><div class="border rounded p-2 h-100"><div class="fs-5 fw-bold" style="color:' + color + '">' + val + '</div><div class="small text-muted">' + label + '</div></div></div>';
     const sumEl = el('crm-deals-summary');
-    if (sumEl) sumEl.innerHTML = stat('Open pipeline', crmMoney(s.open_value)) + stat('Weighted forecast', crmMoney(s.weighted_value)) + stat('Won', crmMoney(s.won_value)) + stat('Deals', s.count || 0) + stat('Lost', s.lost_count || 0);
+    if (sumEl) sumEl.innerHTML = stat('Open pipeline', crmMoney(s.open_value), '#2563eb') + stat('Weighted forecast', crmMoney(s.weighted_value), '#0f766e') + stat('Won', crmMoney(s.won_value), '#16a34a') + stat('Deals', s.count || 0, '#0f172a') + stat('Lost', s.lost_count || 0, '#e11d48');
+    crmWireGlobalSearch();
     const stages = (d.stages || []).filter(st => st.stage !== 'Lost' || lost);
-    board.innerHTML = '<div class="d-flex gap-2 pb-2" style="min-width:' + (stages.length * 240) + 'px;height:calc(100vh - 230px);min-height:320px">'
-      + stages.map(st =>
-        '<div class="card" style="flex:1;min-width:230px;display:flex;flex-direction:column;min-height:0" ondragover="event.preventDefault();this.classList.add(\'border-primary\')" ondragleave="this.classList.remove(\'border-primary\')" ondrop="crmDealDrop(event, \'' + st.stage + '\')">'
-        + '<div class="card-header py-2 d-flex justify-content-between align-items-center"><strong>' + escapeHtml(st.stage) + '</strong><span class="badge bg-light text-dark border">' + st.prob + '%</span></div>'
-        + '<div class="px-2 py-1 small text-muted border-bottom">' + crmMoney(st.total) + ' · weighted ' + crmMoney(Math.round(st.weighted)) + ' · ' + st.deals.length + ' deal(s)</div>'
-        + '<div class="card-body p-2" style="overflow-y:auto;min-height:0;flex:1">'
+    const STAGE_COLORS = { New: '#2563eb', Qualified: '#0f766e', Proposal: '#d97706', Negotiation: '#7c3aed', Won: '#16a34a', Lost: '#e11d48' };
+    board.innerHTML = '<div class="d-flex gap-2" style="min-width:' + (stages.length * 240) + 'px;height:100%;min-height:0">'
+      + stages.map(st => {
+        const sc = STAGE_COLORS[st.stage] || '#64748b';
+        return '<div class="deal-col" style="border-top:6px solid ' + sc + '" ondragover="event.preventDefault();this.classList.add(\'border-primary\')" ondragleave="this.classList.remove(\'border-primary\')" ondrop="crmDealDrop(event, \'' + st.stage + '\')">'
+        + '<div class="px-3 pt-2 d-flex justify-content-between align-items-center"><strong class="fs-6">' + escapeHtml(st.stage) + '</strong><span class="cust-chip" style="background:' + sc + ';color:#fff">' + st.prob + '%</span></div>'
+        + '<div class="px-3 pb-2 small text-muted">' + crmMoney(st.total) + ' · weighted ' + crmMoney(Math.round(st.weighted)) + ' · ' + st.deals.length + ' deal(s)</div>'
+        + '<div class="px-2 pb-2" style="overflow-y:auto;min-height:0;flex:1 1 0">'
         + (crmDealVisible(st).map(dl => {
             const late = dl.expected_close && dl.stage !== 'Won' && String(dl.expected_close) < new Date().toISOString().slice(0, 10);
-            return '<div class="card mb-2 shadow-sm" draggable="true" ondragstart="crmDealDrag(event, ' + dl.id + ')">'
-              + '<div class="card-body p-2">'
-              + '<div class="fw-semibold small">' + escapeHtml(dl.title || '') + '</div>'
-              + '<a href="#" class="small text-decoration-none" onclick="crmGoCustomer(' + dl.customer_id + ');return false;">' + escapeHtml(dl.customer_name || ('Customer #' + dl.customer_id)) + '</a>'
-              + '<div class="d-flex justify-content-between align-items-center mt-1"><span class="fw-semibold">' + crmMoney(dl.value) + '</span>'
+            const ageD = dl.created_at ? Math.max(0, Math.floor((Date.now() - new Date(String(dl.created_at).replace(' ', 'T')).getTime()) / 86400000)) : null;
+            return '<div class="deal-card" draggable="true" ondragstart="crmDealDrag(event, ' + dl.id + ')">'
+              + '<div class="fw-semibold">' + escapeHtml(dl.title || '') + '</div>'
+              + '<div class="d-flex align-items-center gap-2 mt-1">' + custAvatar(dl.customer_name, 28)
+              + '<a href="#" class="small text-decoration-none" onclick="crmGoCustomer(' + dl.customer_id + ');return false;">' + escapeHtml(dl.customer_name || ('Customer #' + dl.customer_id)) + '</a></div>'
+              + '<div class="d-flex justify-content-between align-items-center mt-2"><span class="fw-bold fs-6" style="color:' + (dl.stage === 'Won' ? '#16a34a' : '#0f172a') + '">' + crmMoney(dl.value) + '</span>'
               + (dl.expected_close ? '<span class="small ' + (late ? 'text-danger fw-bold' : 'text-muted') + '">' + escapeHtml(String(dl.expected_close).slice(0, 10)) + '</span>' : '')
               + '</div>'
-              + '<div class="d-flex justify-content-between align-items-center mt-1"><span class="small text-muted">' + escapeHtml(dl.owner_name || 'Unassigned') + '</span>'
+              + '<div class="d-flex justify-content-between align-items-center mt-1"><span class="small text-muted">' + escapeHtml(dl.owner_name || 'Unassigned') + (ageD != null ? ' · ' + ageD + 'd' : '') + '</span>'
               + '<span class="d-flex gap-1">'
               + (dl.stage !== 'Won' && dl.stage !== 'Lost' ? '<button class="btn btn-sm btn-outline-danger py-0" onclick="crmDealSetStage(' + dl.id + ', \'Lost\')">Lost</button>' : '')
               + '<button class="btn btn-sm btn-outline-secondary py-0" onclick="crmDealDelete(' + dl.id + ')">✕</button>'
               + '</span></div>'
               + '</div></div>';
           }).join('') || '<div class="text-muted small text-center py-3">Drop deals here</div>') + crmDealMoreHtml(st)
-        + '</div></div>').join('')
+        + '</div></div>'; }).join('')
       + '</div>';
   } catch (e) {
     board.innerHTML = '<div class="text-danger small p-2">' + escapeHtml(e.message || 'load failed') + '</div>';
