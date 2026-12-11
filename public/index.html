@@ -176,8 +176,12 @@
   .c360-stat.active { border-color:#2563eb; box-shadow:0 0 0 2px rgba(37,99,235,.15); }
   .c360-stat .v { font-size:1.45rem; font-weight:700; line-height:1.15; }
   .c360-stat .l { font-size:.78rem; color:#64748b; }
-  .tq-layout { display:grid; grid-template-columns: minmax(0,1fr) 400px; gap:16px; align-items:start; }
-  @media (max-width: 1100px){ .tq-layout { grid-template-columns: 1fr; } }
+  .tq-search { width:calc((100% - 16px) * 0.75); margin-bottom:12px; }
+  .tq-layout { display:grid; grid-template-columns: 3fr 1fr; gap:16px; align-items:stretch; height:calc(100vh - 215px); min-height:420px; }
+  .tq-layout > .card { height:100%; display:flex; flex-direction:column; overflow:hidden; }
+  .tq-table-wrap { flex:1; overflow:auto; }
+  #crm-q-quick { overflow-y:auto; }
+  @media (max-width: 1100px){ .tq-layout { grid-template-columns: 1fr; height:auto; } .tq-search { width:100%; } }
   .tq-row { cursor:pointer; } .tq-row:hover td { background:#f8fafc; } .tq-row.active td { background:#eff6ff; }
   .tw-head { background:linear-gradient(120deg,#0a2a43,#0f766e); color:#fff; border-radius:14px; padding:1.2rem 1.4rem; }
   .tw-entry { background:#f8fafc; border:1px solid #eef2f7; border-radius:12px; padding:.7rem .9rem; margin-bottom:.6rem; }
@@ -1332,10 +1336,9 @@
 
   <!-- CRM tickets queue -->
   <div class="view" id="view-crm-tickets">
-    <div class="tq-layout">
-    <div class="card">
-      <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+    <div class="card tq-search"><div class="card-body py-2 d-flex flex-wrap align-items-center gap-2">
         <strong>Tickets Queue</strong>
+        <span class="flex-grow-1"></span>
         <div class="d-flex flex-wrap gap-2 align-items-center">
           <select class="form-select form-select-sm" id="crm-q-owner" style="width:auto"><option value="mine">My tickets</option><option value="all">All tickets</option><option value="unassigned">Unassigned</option></select>
           <select class="form-select form-select-sm" id="crm-q-status" style="width:auto"><option value="openish">Open/Active</option><option value="all">All statuses</option><option>Open</option><option>In Progress</option><option>Waiting Customer</option><option>Escalated</option><option>Closed</option></select>
@@ -1346,7 +1349,9 @@
           <button class="btn btn-sm btn-outline-secondary" id="crm-q-refresh" type="button">Refresh</button>
           <button class="btn btn-sm btn-primary" type="button" onclick="crmOpenNewTicket()">＋ New Ticket</button>
         </div>
-      </div>
+    </div></div>
+    <div class="tq-layout">
+    <div class="card">
       <div class="card-body py-2 border-bottom d-flex flex-wrap align-items-center gap-2">
         <span id="crm-q-stats" class="d-flex flex-wrap gap-1"></span>
         <span class="flex-grow-1"></span>
@@ -1362,7 +1367,7 @@
         <div id="crm-q-sla-editor" class="d-flex flex-wrap gap-3 align-items-end py-2"></div>
       </details>
       <div class="card-body p-0">
-        <div class="table-responsive" style="max-height:calc(100vh - 215px);overflow:auto">
+        <div class="table-responsive tq-table-wrap">
           <table class="cust-table">
             <thead><tr><th style="width:30px"><input type="checkbox" id="crm-q-check-all"></th><th>Ticket</th><th>Customer</th><th>Subject</th><th>Assignee</th><th>SLA</th></tr></thead>
             <tbody id="crm-q-rows"><tr><td colspan="10" class="text-center text-muted py-4">No tickets</td></tr></tbody>
@@ -1370,7 +1375,7 @@
         </div>
       </div>
     </div>
-    <div id="crm-q-quick" class="card" style="overflow:hidden"></div>
+    <div id="crm-q-quick" class="card"></div>
     </div>
   </div>
 
