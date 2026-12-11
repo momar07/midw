@@ -135,7 +135,7 @@
   .crm-badge-vip { background:#fef3c7; color:#92400e; }
   .crm-badge-blacklist { background:#fee2e2; color:#991b1b; }
   .crm-badge-normal { background:#f1f5f9; color:#475569; }
-  #view-crm.active { display: flex; flex-direction: column; height: calc(100vh - 100px); min-height: 560px; }
+  #view-crm.active, #view-crm-tickets.active { display: flex; flex-direction: column; height: calc(100vh - 78px); min-height: 560px; }
   .crm-layout { display:grid; grid-template-columns: 32% 1fr; grid-template-rows: minmax(0, 1fr); gap:16px; align-items: stretch; flex: 1 1 auto; min-height: 0; }
   @media (max-width: 992px){ #view-crm.active { height: auto; } .crm-layout { grid-template-columns: 1fr; min-height: 0; height: auto; } }
   .crm-left-card { height: 100%; display:flex; flex-direction:column; min-height: 0; }
@@ -151,7 +151,7 @@
   .crm-list { flex: 1 1 0; min-height: 0; overflow:auto; }
   /* Customers redesign B + full 360 (2026-12-11): table directory,
      quick card, gradient 360 header. */
-  .crm-layout { grid-template-columns: minmax(0,1fr) 400px; }
+  .crm-layout { grid-template-columns: 3fr 1fr; }
   #view-crm.crm-mode-360 .crm-layout { grid-template-columns: minmax(0,1fr); }
   #view-crm.crm-mode-360 .crm-left-card { display:none; }
   #view-crm:not(.crm-mode-360) .crm-profile-card, #view-crm:not(.crm-mode-360) #crm-profile-bottom { display:none; }
@@ -176,7 +176,7 @@
   .c360-stat.active { border-color:#2563eb; box-shadow:0 0 0 2px rgba(37,99,235,.15); }
   .c360-stat .v { font-size:1.45rem; font-weight:700; line-height:1.15; }
   .c360-stat .l { font-size:.78rem; color:#64748b; }
-  .tq-layout { display:grid; grid-template-columns: 3fr 1fr; grid-template-rows: auto 1fr; grid-template-areas: "search quick" "tickets quick"; gap:12px 16px; height:calc(100vh - 78px); min-height:480px; }
+  .tq-layout { display:grid; grid-template-columns: 3fr 1fr; grid-template-rows: auto 1fr; grid-template-areas: "search quick" "tickets quick"; gap:12px 16px; flex:1 1 auto; min-height:0; }
   .tq-search { grid-area:search; }
   .tq-tickets { grid-area:tickets; display:flex; flex-direction:column; overflow:hidden; min-height:0; }
   .tq-table-wrap { flex:1; overflow:auto; }
@@ -1336,6 +1336,10 @@
 
   <!-- CRM tickets queue -->
   <div class="view" id="view-crm-tickets">
+    <div class="position-relative mb-2" style="max-width:660px">
+      <input type="search" class="form-control" id="crm-global-search-t" placeholder="🔍 Search everything — customer, phone, ticket number, company…" autocomplete="off">
+      <div id="crm-global-results-t" class="card shadow position-absolute w-100" style="z-index:60;display:none;max-height:430px;overflow:auto"></div>
+    </div>
     <div class="tq-layout">
     <div class="card tq-search"><div class="card-body py-2 d-flex flex-wrap align-items-center gap-2">
         <strong>Tickets Queue</strong>
@@ -1366,12 +1370,16 @@
         <summary class="small fw-semibold" style="cursor:pointer">SLA targets — first response / resolution, in minutes</summary>
         <div id="crm-q-sla-editor" class="d-flex flex-wrap gap-3 align-items-end py-2"></div>
       </details>
-      <div class="card-body p-0">
+      <div class="card-body p-0 d-flex flex-column" style="flex:1 1 auto;min-height:0">
         <div class="table-responsive tq-table-wrap">
           <table class="cust-table">
             <thead><tr><th style="width:30px"><input type="checkbox" id="crm-q-check-all"></th><th>Ticket</th><th>Customer</th><th>Subject</th><th>Assignee</th><th>SLA</th></tr></thead>
-            <tbody id="crm-q-rows"><tr><td colspan="10" class="text-center text-muted py-4">No tickets</td></tr></tbody>
+            <tbody id="crm-q-rows"><tr><td colspan="6" class="text-center text-muted py-4">No tickets</td></tr></tbody>
           </table>
+        </div>
+        <div class="card-footer d-flex justify-content-between align-items-center gap-2" style="flex:0 0 auto;">
+          <span class="small text-muted" id="crm-q-page-info">0 tickets</span>
+          <div class="btn-group"><button class="btn btn-sm btn-outline-secondary" id="crm-q-prev" type="button" onclick="tqPageMove(-1)">Previous</button><button class="btn btn-sm btn-outline-secondary" id="crm-q-next" type="button" onclick="tqPageMove(1)">Next</button></div>
         </div>
       </div>
     </div>
@@ -5733,6 +5741,8 @@ async function initCrmTicketsQueueView() {
 }
 
 async function loadTicketsQueue() {
+  crmQPage = 1;
+  crmWireGlobalSearch();
   const bulkOk = crmPerm('tickets.bulk') === 'any';
   ['crm-q-bulk-count', 'crm-q-bulk-agent', 'crm-q-bulk-status', 'crm-q-bulk-priority', 'crm-q-bulk-apply', 'crm-q-bulk-merge'].forEach(function (bid) { const n = el(bid); if (n) n.style.display = bulkOk ? '' : 'none'; });
   const owner = (el('crm-q-owner') && el('crm-q-owner').value) || (authMode === 'agent' ? 'mine' : 'all');
@@ -6269,22 +6279,25 @@ async function twMerge() {
 // ----- Global search -----
 let crmGlobalTimer = null;
 function crmWireGlobalSearch() {
-  const input = el('crm-global-search');
-  if (!input || window.__crmGlobalSearchWired) return;
+  if (window.__crmGlobalSearchWired) return;
   window.__crmGlobalSearchWired = true;
-  input.addEventListener('input', () => {
-    clearTimeout(crmGlobalTimer);
-    crmGlobalTimer = setTimeout(() => crmRunGlobalSearch(input.value), 250);
-  });
-  input.addEventListener('keydown', (e) => { if (e.key === 'Escape') crmHideGlobalResults(); });
-  document.addEventListener('click', (e) => {
-    const panel = el('crm-global-results');
-    if (panel && !panel.contains(e.target) && e.target !== input) crmHideGlobalResults();
+  [['crm-global-search', 'crm-global-results'], ['crm-global-search-t', 'crm-global-results-t']].forEach(([inputId, panelId]) => {
+    const input = el(inputId);
+    if (!input) return;
+    input.addEventListener('input', () => {
+      clearTimeout(crmGlobalTimer);
+      crmGlobalTimer = setTimeout(() => crmRunGlobalSearch(input.value, panelId), 250);
+    });
+    input.addEventListener('keydown', (e) => { if (e.key === 'Escape') crmHideGlobalResults(); });
+    document.addEventListener('click', (e) => {
+      const panel = el(panelId);
+      if (panel && !panel.contains(e.target) && e.target !== input) crmHideGlobalResults();
+    });
   });
 }
-function crmHideGlobalResults() { const p = el('crm-global-results'); if (p) p.style.display = 'none'; }
-async function crmRunGlobalSearch(q) {
-  const panel = el('crm-global-results');
+function crmHideGlobalResults() { ['crm-global-results', 'crm-global-results-t'].forEach(id => { const p = el(id); if (p) p.style.display = 'none'; }); }
+async function crmRunGlobalSearch(q, panelId) {
+  const panel = el(panelId || 'crm-global-results');
   if (!panel) return;
   q = String(q || '').trim();
   if (q.length < 2) { crmHideGlobalResults(); return; }
@@ -6747,6 +6760,9 @@ function renderTicketReport(d) {
 // language as the Customers page. Row click previews; Open goes to
 // the workspace. Bulk selection and row actions are untouched.
 let crmQSelectedId = null;
+let crmQPage = 1;
+const TQ_PAGE_SIZE = 20;
+function tqPageMove(d) { crmQPage = Math.max(1, crmQPage + d); renderTicketsQueue(crmQueueTickets || []); }
 function tqPrioChip(p) {
   const cls = p === 'Urgent' ? 'cust-chip-prospect' : p === 'High' ? 'cust-chip-lead' : 'cust-chip-other';
   return '<span class="cust-chip ' + cls + '">' + escapeHtml(p || 'Medium') + '</span>';
@@ -6766,8 +6782,15 @@ function renderTicketsQueue(rows) {
     if (q) q.innerHTML = '<div class="p-4 text-muted">No tickets match — adjust the filters above.</div>';
     return;
   }
+  const totalPages = Math.max(1, Math.ceil(rows.length / TQ_PAGE_SIZE));
+  if (crmQPage > totalPages) crmQPage = totalPages;
+  const pageRows = rows.slice((crmQPage - 1) * TQ_PAGE_SIZE, crmQPage * TQ_PAGE_SIZE);
+  const info = el('crm-q-page-info');
+  if (info) info.textContent = 'Showing ' + ((crmQPage - 1) * TQ_PAGE_SIZE + 1) + '-' + ((crmQPage - 1) * TQ_PAGE_SIZE + pageRows.length) + ' of ' + rows.length;
+  if (el('crm-q-prev')) el('crm-q-prev').disabled = crmQPage <= 1;
+  if (el('crm-q-next')) el('crm-q-next').disabled = crmQPage >= totalPages;
   const myId = (authMode === 'agent' && currentAgent && currentAgent.id) ? String(currentAgent.id) : '';
-  tbody.innerHTML = rows.map(t => {
+  tbody.innerHTML = pageRows.map(t => {
     const due = t.due_at ? crmFmtDate(t.due_at) : '—';
     const sla = t.sla ? (crmSlaBadge(t.sla.response, 'Resp') + ' ' + crmSlaBadge(t.sla.resolve, 'Resolve')) : '<span class="text-muted small">—</span>';
     const claim = (myId && String(t.assigned_agent_id || '') !== myId)
@@ -6784,7 +6807,7 @@ function renderTicketsQueue(rows) {
       + '<td class="text-nowrap">' + sla + '</td>'
       + '</tr>';
   }).join('');
-  const sel = rows.find(r => String(r.id) === String(crmQSelectedId)) || rows[0];
+  const sel = rows.find(r => String(r.id) === String(crmQSelectedId)) || pageRows[0];
   if (sel) tqRenderQuick(sel, false);
 }
 function tqSelect(ev, id) {
