@@ -6634,10 +6634,10 @@ async function loadDealsBoard() {
     crmWireGlobalSearch();
     const stages = (d.stages || []).filter(st => st.stage !== 'Lost' || lost);
     const STAGE_COLORS = { New: '#2563eb', Qualified: '#0f766e', Proposal: '#d97706', Negotiation: '#7c3aed', Won: '#16a34a', Lost: '#e11d48' };
-    board.innerHTML = '<div class="d-flex gap-2" style="min-width:' + (stages.length * 240) + 'px;height:100%;min-height:0">'
+    board.innerHTML = '<div style="display:flex;flex-direction:row;gap:.5rem;min-width:' + (stages.length * 240) + 'px;height:100%;min-height:0">'
       + stages.map(st => {
         const sc = STAGE_COLORS[st.stage] || '#64748b';
-        return '<div class="deal-col" style="border-top:6px solid ' + sc + '" ondragover="event.preventDefault();this.classList.add(\'border-primary\')" ondragleave="this.classList.remove(\'border-primary\')" ondrop="crmDealDrop(event, \'' + st.stage + '\')">'
+        return '<div class="deal-col" style="flex:1 1 0;border-top:6px solid ' + sc + '" ondragover="event.preventDefault();this.classList.add(\'border-primary\')" ondragleave="this.classList.remove(\'border-primary\')" ondrop="crmDealDrop(event, \'' + st.stage + '\')">'
         + '<div class="px-3 pt-2 d-flex justify-content-between align-items-center"><strong class="fs-6">' + escapeHtml(st.stage) + '</strong><span class="cust-chip" style="background:' + sc + ';color:#fff">' + st.prob + '%</span></div>'
         + '<div class="px-3 pb-2 small text-muted">' + crmMoney(st.total) + ' · weighted ' + crmMoney(Math.round(st.weighted)) + ' · ' + st.deals.length + ' deal(s)</div>'
         + '<div class="px-2 pb-2" style="overflow-y:auto;min-height:0;flex:1 1 0">'
