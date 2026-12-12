@@ -757,6 +757,7 @@ app.post('/api/login', async (req, res) => {
     res.json({
         whatsapp_enabled: loginSettings && !Number(loginSettings.phonebar_whatsapp_enabled) ? 0 : 1,
         team_enabled: loginSettings && loginSettings.team_chat_enabled != null && !Number(loginSettings.team_chat_enabled) ? 0 : 1,
+        agent_name: agent.agent_name || agent.username,
         sip_extension: agent.sip_extension,
         sip_password: secret,
         sip_server_ip: config.sip.serverIp,
