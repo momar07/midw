@@ -205,6 +205,7 @@
   .quo-row:hover { background:#f8fafc; }
   .quo-row.selected { background:#eff6ff; }
   #view-crm-companies.active { display:flex; flex-direction:column; height:calc(100vh - 78px); min-height:560px; overflow:hidden; }
+  #view-crm-products.active { display:flex; flex-direction:column; height:calc(100vh - 78px); min-height:560px; overflow:hidden; }
   .crm-item { cursor:pointer; border-left: 3px solid transparent; }
   .crm-item.active { background:#eff6ff; border-left:3px solid #2563eb; }
   .crm-item .crm-name { color:#1f2937; font-weight:600; }
@@ -903,35 +904,47 @@
   </div>
 
   <div class="view" id="view-crm-products">
-    <div class="card">
-      <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
-        <strong>Product Catalog</strong>
-        <div class="d-flex flex-wrap gap-2 align-items-center">
-          <input type="search" class="form-control form-control-sm" id="crm-prod-search" placeholder="Search items…" style="width:220px" oninput="renderCrmProducts()">
+    <div class="position-relative mb-2" style="max-width:660px">
+      <input type="search" class="form-control" id="crm-global-search-p" placeholder="🔍 Search everything — customer, phone, ticket number, company…" autocomplete="off">
+      <div id="crm-global-results-p" class="card shadow position-absolute w-100" style="z-index:60;display:none;max-height:430px;overflow:auto"></div>
+    </div>
+    <div style="display:grid;grid-template-columns:3fr 1fr;gap:1rem;flex:1 1 0;min-height:0">
+      <div class="card" style="min-height:0;overflow:hidden;display:flex;flex-direction:column">
+        <div class="card-body py-2 border-bottom d-flex flex-wrap align-items-center gap-2" style="flex:0 0 auto">
+          <strong class="fs-5">Product Catalog</strong>
+          <span class="flex-grow-1"></span>
+          <input type="search" class="form-control form-control-sm" id="crm-prod-search" placeholder="Search items…" style="width:220px" oninput="crmProdPage=1;renderCrmProducts()">
           <button class="btn btn-sm btn-outline-secondary" type="button" onclick="loadCrmProductsPage()">Refresh</button>
+          <button class="btn btn-sm btn-success" type="button" onclick="crmProductReset()">＋ New item</button>
+        </div>
+        <div style="overflow-y:auto;min-height:0;flex:1 1 0">
+          <table class="table table-hover align-middle mb-0">
+            <thead class="table-light" style="position:sticky;top:0"><tr><th>Item</th><th>SKU</th><th>Unit</th><th>Price</th><th>Active</th></tr></thead>
+            <tbody id="crm-prod-rows"><tr><td colspan="5" class="text-center text-muted py-4">Loading…</td></tr></tbody>
+          </table>
+        </div>
+        <div class="card-footer d-flex justify-content-between align-items-center gap-2" style="flex:0 0 auto">
+          <span class="small text-muted" id="crm-prod-page-info">0 items</span>
+          <div class="btn-group"><button class="btn btn-sm btn-outline-secondary" id="crm-prod-prev" type="button" onclick="crmProdPageMove(-1)">Previous</button><button class="btn btn-sm btn-outline-secondary" id="crm-prod-next" type="button" onclick="crmProdPageMove(1)">Next</button></div>
         </div>
       </div>
-      <div class="card-body py-2 border-bottom">
-        <div class="row g-2 align-items-end">
+      <div class="card" style="min-height:0;overflow:hidden;display:flex;flex-direction:column">
+        <div style="background:linear-gradient(135deg,#0b2a4a,#0f766e);color:#fff;padding:1.1rem 1.3rem;flex:0 0 auto">
+          <div class="fs-5 fw-bold" id="crm-prod-card-title">New item</div>
+          <div class="small" style="color:#bfe3db">Items appear in the quotation editor with their price prefilled.</div>
+        </div>
+        <div style="overflow-y:auto;min-height:0;flex:1 1 0;padding:1.1rem 1.3rem">
           <input type="hidden" id="crm-prod-id">
-          <div class="col-md-4"><label class="form-label small mb-1">Item name</label><input class="form-control form-control-sm" id="crm-prod-name" placeholder="e.g. IP Phone"></div>
-          <div class="col-md-2"><label class="form-label small mb-1">SKU</label><input class="form-control form-control-sm" id="crm-prod-sku"></div>
-          <div class="col-md-2"><label class="form-label small mb-1">Unit</label><input class="form-control form-control-sm" id="crm-prod-unit" placeholder="piece / month…"></div>
-          <div class="col-md-2"><label class="form-label small mb-1">Price (EGP)</label><input type="number" min="0" step="any" class="form-control form-control-sm" id="crm-prod-price"></div>
-          <div class="col-md-2 d-flex gap-1">
+          <label class="form-label small mb-1">Item name</label><input class="form-control form-control-sm mb-2" id="crm-prod-name" placeholder="e.g. IP Phone">
+          <label class="form-label small mb-1">SKU</label><input class="form-control form-control-sm mb-2" id="crm-prod-sku">
+          <label class="form-label small mb-1">Unit</label><input class="form-control form-control-sm mb-2" id="crm-prod-unit" placeholder="piece / month…">
+          <label class="form-label small mb-1">Price (EGP)</label><input type="number" min="0" step="any" class="form-control form-control-sm mb-3" id="crm-prod-price">
+          <div class="d-flex gap-1">
             <button class="btn btn-sm btn-primary flex-grow-1" type="button" onclick="crmProductSave()">Save item</button>
             <button class="btn btn-sm btn-outline-secondary" type="button" onclick="crmProductReset()">New</button>
           </div>
-        </div>
-        <div class="small text-muted mt-1">Items here appear in the quotation editor with their price prefilled — the agent can still change the price per quotation. Deactivating keeps old quotations intact.</div>
-        <div class="small" id="crm-prod-msg"></div>
-      </div>
-      <div class="card-body p-0">
-        <div class="table-responsive" style="max-height:calc(100vh - 230px);overflow:auto">
-          <table class="table table-hover align-middle mb-0">
-            <thead class="table-light"><tr><th>Item</th><th>SKU</th><th>Unit</th><th>Price</th><th>Active</th><th></th></tr></thead>
-            <tbody id="crm-prod-rows"><tr><td colspan="6" class="text-center text-muted py-4">Loading…</td></tr></tbody>
-          </table>
+          <div class="small text-muted mt-3">The agent can still change the price per quotation. Deactivating keeps old quotations intact.</div>
+          <div class="small mt-1" id="crm-prod-msg"></div>
         </div>
       </div>
     </div>
@@ -1678,7 +1691,7 @@ function showView(name) {
     for (const view of document.querySelectorAll('.view')) {
       const on = view.id === 'view-' + name;
       view.classList.toggle('active', on);
-      view.style.display = on ? ((view.id === 'view-report-builder' || view.id === 'view-crm' || view.id === 'view-crm-tickets' || view.id === 'view-crm-my-tasks' || view.id === 'view-crm-sales' || view.id === 'view-crm-quotations' || view.id === 'view-crm-companies') ? 'flex' : 'block') : 'none';
+      view.style.display = on ? ((view.id === 'view-report-builder' || view.id === 'view-crm' || view.id === 'view-crm-tickets' || view.id === 'view-crm-my-tasks' || view.id === 'view-crm-sales' || view.id === 'view-crm-quotations' || view.id === 'view-crm-companies' || view.id === 'view-crm-products') ? 'flex' : 'block') : 'none';
     }
     document.querySelectorAll('.crm-nav .nav-link').forEach(a => a.classList.toggle('active', a.getAttribute('data-view') === name || a.getAttribute('data-view') === raw));
     if (name === 'agents' && (authMode !== 'agent' || window.crmIsSupervisor)) { loadAgents(); try { loadProvPanel(); } catch (e) {} }
@@ -4759,22 +4772,35 @@ async function loadCrmProductsPage() {
   crmProductsAll = (d && d.products) || [];
   renderCrmProducts();
 }
+let crmProdPage = 1;
+function crmProdPageMove(d) { crmProdPage = Math.max(1, crmProdPage + d); renderCrmProducts(); }
 function renderCrmProducts() {
+  crmWireGlobalSearch();
   const tbody = el('crm-prod-rows');
   if (!tbody) return;
   const q = ((el('crm-prod-search') && el('crm-prod-search').value) || '').toLowerCase();
   const rows = crmProductsAll.filter(p => !q || (p.name || '').toLowerCase().includes(q) || (p.sku || '').toLowerCase().includes(q));
-  tbody.innerHTML = rows.length ? rows.map(p =>
-    '<tr' + (Number(p.is_active) ? '' : ' class="text-muted"') + '><td class="fw-semibold">' + escapeHtml(p.name || '') + '</td>'
+  const PAGE = 20;
+  const totalPages = Math.max(1, Math.ceil(rows.length / PAGE));
+  if (crmProdPage > totalPages) crmProdPage = totalPages;
+  const pageRows = rows.slice((crmProdPage - 1) * PAGE, crmProdPage * PAGE);
+  if (el('crm-prod-page-info')) el('crm-prod-page-info').textContent = rows.length ? ('Showing ' + ((crmProdPage - 1) * PAGE + 1) + '-' + ((crmProdPage - 1) * PAGE + pageRows.length) + ' of ' + rows.length) : '0 items';
+  if (el('crm-prod-prev')) el('crm-prod-prev').disabled = crmProdPage <= 1;
+  if (el('crm-prod-next')) el('crm-prod-next').disabled = crmProdPage >= totalPages;
+  const selId = parseInt(el('crm-prod-id') && el('crm-prod-id').value, 10);
+  tbody.innerHTML = pageRows.length ? pageRows.map(p =>
+    '<tr role="button" onclick="crmProductEdit(' + p.id + ')"' + (Number(p.id) === selId ? ' class="table-primary"' : (Number(p.is_active) ? '' : ' class="text-muted"')) + '>'
+    + '<td><div class="d-flex align-items-center gap-2">' + custAvatar(p.name, 32) + '<span class="fw-semibold">' + escapeHtml(p.name || '') + '</span></div></td>'
     + '<td class="mono small">' + escapeHtml(p.sku || '') + '</td><td>' + escapeHtml(p.unit || '') + '</td>'
-    + '<td>' + crmMoney(p.price) + '</td>'
-    + '<td><div class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox"' + (Number(p.is_active) ? ' checked' : '') + ' onchange="crmProductToggle(' + p.id + ', this.checked)"></div></td>'
-    + '<td class="text-end"><button class="btn btn-sm btn-outline-secondary" type="button" onclick="crmProductEdit(' + p.id + ')">Edit</button></td></tr>').join('')
-    : '<tr><td colspan="6" class="text-center text-muted py-4">No items yet — add the first one above.</td></tr>';
+    + '<td class="fw-semibold">' + crmMoney(p.price) + '</td>'
+    + '<td onclick="event.stopPropagation()"><div class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox"' + (Number(p.is_active) ? ' checked' : '') + ' onchange="crmProductToggle(' + p.id + ', this.checked)"></div></td></tr>').join('')
+    : '<tr><td colspan="5" class="text-center text-muted py-4">No items yet — add the first one in the side card.</td></tr>';
 }
 function crmProductReset() {
   ['crm-prod-id', 'crm-prod-name', 'crm-prod-sku', 'crm-prod-unit', 'crm-prod-price'].forEach(id => { if (el(id)) el(id).value = ''; });
   if (el('crm-prod-msg')) el('crm-prod-msg').textContent = '';
+  if (el('crm-prod-card-title')) el('crm-prod-card-title').textContent = 'New item';
+  renderCrmProducts();
 }
 function crmProductEdit(id) {
   const p = crmProductsAll.find(x => Number(x.id) === Number(id));
@@ -4784,7 +4810,8 @@ function crmProductEdit(id) {
   if (el('crm-prod-sku')) el('crm-prod-sku').value = p.sku || '';
   if (el('crm-prod-unit')) el('crm-prod-unit').value = p.unit || '';
   if (el('crm-prod-price')) el('crm-prod-price').value = p.price != null ? p.price : '';
-  if (el('crm-prod-name')) el('crm-prod-name').focus();
+  if (el('crm-prod-card-title')) el('crm-prod-card-title').textContent = p.name || 'Edit item';
+  renderCrmProducts();
 }
 async function crmProductSave() {
   const id = parseInt(el('crm-prod-id') && el('crm-prod-id').value, 10);
@@ -6366,7 +6393,7 @@ let crmGlobalTimer = null;
 function crmWireGlobalSearch() {
   if (window.__crmGlobalSearchWired) return;
   window.__crmGlobalSearchWired = true;
-  [['crm-global-search', 'crm-global-results'], ['crm-global-search-t', 'crm-global-results-t'], ['crm-global-search-k', 'crm-global-results-k'], ['crm-global-search-s', 'crm-global-results-s'], ['crm-global-search-q', 'crm-global-results-q'], ['crm-global-search-c', 'crm-global-results-c']].forEach(([inputId, panelId]) => {
+  [['crm-global-search', 'crm-global-results'], ['crm-global-search-t', 'crm-global-results-t'], ['crm-global-search-k', 'crm-global-results-k'], ['crm-global-search-s', 'crm-global-results-s'], ['crm-global-search-q', 'crm-global-results-q'], ['crm-global-search-c', 'crm-global-results-c'], ['crm-global-search-p', 'crm-global-results-p']].forEach(([inputId, panelId]) => {
     const input = el(inputId);
     if (!input) return;
     input.addEventListener('input', () => {
@@ -6380,7 +6407,7 @@ function crmWireGlobalSearch() {
     });
   });
 }
-function crmHideGlobalResults() { ['crm-global-results', 'crm-global-results-t', 'crm-global-results-k', 'crm-global-results-s', 'crm-global-results-q', 'crm-global-results-c'].forEach(id => { const p = el(id); if (p) p.style.display = 'none'; }); }
+function crmHideGlobalResults() { ['crm-global-results', 'crm-global-results-t', 'crm-global-results-k', 'crm-global-results-s', 'crm-global-results-q', 'crm-global-results-c', 'crm-global-results-p'].forEach(id => { const p = el(id); if (p) p.style.display = 'none'; }); }
 async function crmRunGlobalSearch(q, panelId) {
   const panel = el(panelId || 'crm-global-results');
   if (!panel) return;
