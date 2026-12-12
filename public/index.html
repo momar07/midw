@@ -206,6 +206,7 @@
   .quo-row.selected { background:#eff6ff; }
   #view-crm-companies.active { display:flex; flex-direction:column; height:calc(100vh - 78px); min-height:560px; overflow:hidden; }
   #view-crm-products.active { display:flex; flex-direction:column; height:calc(100vh - 78px); min-height:560px; overflow:hidden; }
+  #view-crm-scorecard.active { display:flex; flex-direction:column; height:calc(100vh - 78px); min-height:560px; overflow:hidden; }
   .crm-item { cursor:pointer; border-left: 3px solid transparent; }
   .crm-item.active { background:#eff6ff; border-left:3px solid #2563eb; }
   .crm-item .crm-name { color:#1f2937; font-weight:600; }
@@ -881,25 +882,24 @@
   </div>
 
   <div class="view" id="view-crm-scorecard">
-    <div class="card mb-2">
-      <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
-        <strong>Agent Scorecard</strong>
-        <div class="d-flex gap-2 align-items-center">
-          <input type="month" class="form-control form-control-sm" id="crm-sc-month" style="width:auto">
-          <button type="button" class="btn btn-sm btn-primary" onclick="loadScorecard()">Load</button>
-        </div>
-      </div>
-      <div class="card-body py-2">
-        <div class="small text-muted mb-2" id="crm-sc-weights"></div>
-        <div class="table-responsive"><table class="table table-sm align-middle">
-          <thead><tr><th>Agent</th><th>Results</th><th>Activity</th><th>Pipeline</th><th>Speed</th><th>Quality</th><th style="min-width:160px">Score</th></tr></thead>
-          <tbody id="crm-sc-body"><tr><td colspan="7" class="text-muted">Loading…</td></tr></tbody>
-        </table></div>
-      </div>
+    <div class="position-relative mb-2" style="max-width:660px">
+      <input type="search" class="form-control" id="crm-global-search-kpi" placeholder="🔍 Search everything — customer, phone, ticket number, company…" autocomplete="off">
+      <div id="crm-global-results-kpi" class="card shadow position-absolute w-100" style="z-index:60;display:none;max-height:430px;overflow:auto"></div>
     </div>
-    <div class="card mb-2">
-      <div class="card-header"><strong>Monthly targets</strong> <span class="small text-muted">(supervisors — a metric with target 0 scores against the best agent instead)</span></div>
-      <div class="card-body py-2"><div id="crm-sc-targets"></div></div>
+    <div class="card" style="flex:1 1 0;min-height:0;overflow:hidden;display:flex;flex-direction:column">
+      <div class="card-body py-2 border-bottom d-flex flex-wrap align-items-center gap-2" style="flex:0 0 auto">
+        <strong class="fs-5">Agent Scorecard</strong>
+        <span class="small text-muted" id="crm-sc-weights"></span>
+        <span class="flex-grow-1"></span>
+        <input type="month" class="form-control form-control-sm" id="crm-sc-month" style="width:auto">
+        <button type="button" class="btn btn-sm btn-primary" onclick="loadScorecard()">Load</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" onclick="document.getElementById('crm-sc-targets-wrap').style.display=document.getElementById('crm-sc-targets-wrap').style.display==='none'?'':'none'">Edit targets</button>
+      </div>
+      <div id="crm-sc-targets-wrap" class="card-body py-2 border-bottom" style="flex:0 0 auto;display:none;max-height:40%;overflow-y:auto">
+        <div class="fw-semibold mb-1">Monthly targets <span class="small text-muted fw-normal">(supervisors — a metric with target 0 scores against the best agent instead)</span></div>
+        <div id="crm-sc-targets"></div>
+      </div>
+      <div id="crm-sc-cards" style="overflow-y:auto;min-height:0;flex:1 1 0;padding:1rem;background:#f8fafc"><div class="text-muted small">Loading…</div></div>
     </div>
   </div>
 
@@ -1691,7 +1691,7 @@ function showView(name) {
     for (const view of document.querySelectorAll('.view')) {
       const on = view.id === 'view-' + name;
       view.classList.toggle('active', on);
-      view.style.display = on ? ((view.id === 'view-report-builder' || view.id === 'view-crm' || view.id === 'view-crm-tickets' || view.id === 'view-crm-my-tasks' || view.id === 'view-crm-sales' || view.id === 'view-crm-quotations' || view.id === 'view-crm-companies' || view.id === 'view-crm-products') ? 'flex' : 'block') : 'none';
+      view.style.display = on ? ((view.id === 'view-report-builder' || view.id === 'view-crm' || view.id === 'view-crm-tickets' || view.id === 'view-crm-my-tasks' || view.id === 'view-crm-sales' || view.id === 'view-crm-quotations' || view.id === 'view-crm-companies' || view.id === 'view-crm-products' || view.id === 'view-crm-scorecard') ? 'flex' : 'block') : 'none';
     }
     document.querySelectorAll('.crm-nav .nav-link').forEach(a => a.classList.toggle('active', a.getAttribute('data-view') === name || a.getAttribute('data-view') === raw));
     if (name === 'agents' && (authMode !== 'agent' || window.crmIsSupervisor)) { loadAgents(); try { loadProvPanel(); } catch (e) {} }
@@ -6393,7 +6393,7 @@ let crmGlobalTimer = null;
 function crmWireGlobalSearch() {
   if (window.__crmGlobalSearchWired) return;
   window.__crmGlobalSearchWired = true;
-  [['crm-global-search', 'crm-global-results'], ['crm-global-search-t', 'crm-global-results-t'], ['crm-global-search-k', 'crm-global-results-k'], ['crm-global-search-s', 'crm-global-results-s'], ['crm-global-search-q', 'crm-global-results-q'], ['crm-global-search-c', 'crm-global-results-c'], ['crm-global-search-p', 'crm-global-results-p']].forEach(([inputId, panelId]) => {
+  [['crm-global-search', 'crm-global-results'], ['crm-global-search-t', 'crm-global-results-t'], ['crm-global-search-k', 'crm-global-results-k'], ['crm-global-search-s', 'crm-global-results-s'], ['crm-global-search-q', 'crm-global-results-q'], ['crm-global-search-c', 'crm-global-results-c'], ['crm-global-search-p', 'crm-global-results-p'], ['crm-global-search-kpi', 'crm-global-results-kpi']].forEach(([inputId, panelId]) => {
     const input = el(inputId);
     if (!input) return;
     input.addEventListener('input', () => {
@@ -6407,7 +6407,7 @@ function crmWireGlobalSearch() {
     });
   });
 }
-function crmHideGlobalResults() { ['crm-global-results', 'crm-global-results-t', 'crm-global-results-k', 'crm-global-results-s', 'crm-global-results-q', 'crm-global-results-c', 'crm-global-results-p'].forEach(id => { const p = el(id); if (p) p.style.display = 'none'; }); }
+function crmHideGlobalResults() { ['crm-global-results', 'crm-global-results-t', 'crm-global-results-k', 'crm-global-results-s', 'crm-global-results-q', 'crm-global-results-c', 'crm-global-results-p', 'crm-global-results-kpi'].forEach(id => { const p = el(id); if (p) p.style.display = 'none'; }); }
 async function crmRunGlobalSearch(q, panelId) {
   const panel = el(panelId || 'crm-global-results');
   if (!panel) return;
@@ -7780,21 +7780,40 @@ async function loadScorecard() {
 }
 function crmScFam(v) { return v == null ? '<span class="text-muted">—</span>' : ('<span class="fw-semibold">' + v + '</span>'); }
 function renderScorecard() {
+  crmWireGlobalSearch();
   const data = crmScData; if (!data) return;
   const w = data.weights || {};
-  if (el('crm-sc-weights')) el('crm-sc-weights').textContent = 'Weights — Results ' + w.results + '% · Activity ' + w.activity + '% · Pipeline ' + w.pipeline + '% · Speed ' + w.speed + '% · Quality ' + w.quality + '% (change them in CRM Settings)';
-  const body = el('crm-sc-body'); if (!body) return;
-  body.innerHTML = (data.agents || []).map(a => {
+  if (el('crm-sc-weights')) el('crm-sc-weights').textContent = 'Results ' + w.results + '% · Activity ' + w.activity + '% · Pipeline ' + w.pipeline + '% · Speed ' + w.speed + '% · Quality ' + w.quality + '%';
+  const wrap = el('crm-sc-cards'); if (!wrap) return;
+  const FAMS = [['results', 'Results', '#16a34a'], ['activity', 'Activity', '#2563eb'], ['pipeline', 'Pipeline', '#7c3aed'], ['speed', 'Speed', '#d97706'], ['quality', 'Quality', '#db2777']];
+  const agents = (data.agents || []).slice().sort((x, y) => (y.score || 0) - (x.score || 0));
+  wrap.innerHTML = agents.length ? '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:1rem">' + agents.map((a, rank) => {
     const f = a.families || {};
     const conv = a.conversion == null ? '—' : (a.conversion + '%');
-    return '<tr><td><div class="fw-semibold">' + escapeHtml(a.name || '') + '</div><div class="small text-muted">ext ' + escapeHtml(a.ext || '—') + '</div></td>'
-      + '<td>' + crmScFam(f.results) + '<div class="small text-muted">' + crmMoney(a.won_value) + ' won · conv ' + conv + '</div></td>'
-      + '<td>' + crmScFam(f.activity) + '<div class="small text-muted">' + (a.calls_made + a.calls_logged) + ' calls · ' + a.tasks_done + ' tasks</div></td>'
-      + '<td>' + crmScFam(f.pipeline) + '<div class="small text-muted">' + a.deals_created + ' created · ' + a.deal_moves + ' moves</div></td>'
-      + '<td>' + crmScFam(f.speed) + '<div class="small text-muted">' + (a.leads_assigned ? (a.leads_in_sla + '/' + a.leads_assigned + ' leads' + (a.lead_avg_min != null ? ' · avg ' + a.lead_avg_min + 'm' : '')) : 'no leads') + '</div></td>'
-      + '<td>' + crmScFam(f.quality) + '<div class="small text-muted">' + (a.stars_count ? ('★ ' + a.stars_avg + ' (' + a.stars_count + ')') : 'no ratings') + (a.tickets_resolved ? (' · SLA ' + Math.round((1 - a.tickets_breached / a.tickets_resolved) * 100) + '%') : '') + '</div></td>'
-      + '<td><div class="d-flex align-items-center gap-2"><div class="progress flex-grow-1" style="height:10px"><div class="progress-bar bg-success" style="width:' + Math.min(100, a.score) + '%"></div></div><span class="fw-bold">' + a.score + '</span></div></td></tr>';
-  }).join('') || '<tr><td colspan="7" class="text-muted">No agents.</td></tr>';
+    const detail = {
+      results: crmMoney(a.won_value) + ' won · conv ' + conv,
+      activity: (a.calls_made + a.calls_logged) + ' calls · ' + a.tasks_done + ' tasks',
+      pipeline: a.deals_created + ' created · ' + a.deal_moves + ' moves',
+      speed: a.leads_assigned ? (a.leads_in_sla + '/' + a.leads_assigned + ' leads' + (a.lead_avg_min != null ? ' · avg ' + a.lead_avg_min + 'm' : '')) : 'no leads',
+      quality: (a.stars_count ? ('★ ' + a.stars_avg + ' (' + a.stars_count + ')') : 'no ratings') + (a.tickets_resolved ? (' · SLA ' + Math.round((1 - a.tickets_breached / a.tickets_resolved) * 100) + '%') : ''),
+    };
+    const score = Math.max(0, Math.min(100, Number(a.score) || 0));
+    const ringColor = score >= 70 ? '#16a34a' : score >= 40 ? '#d97706' : '#e11d48';
+    return '<div class="card" style="border-radius:16px;overflow:hidden">'
+      + '<div class="card-body">'
+      + '<div class="d-flex align-items-center gap-3 mb-3">' + custAvatar(a.name, 44)
+      + '<div class="flex-grow-1 min-w-0"><div class="fw-bold text-truncate">' + escapeHtml(a.name || '') + '</div>'
+      + '<div class="small text-muted">ext ' + escapeHtml(a.ext || '—') + ' · #' + (rank + 1) + '</div></div>'
+      + '<div style="width:72px;height:72px;border-radius:50%;background:conic-gradient(' + ringColor + ' 0 ' + score + '%,#e6eaee ' + score + '% 100%);display:flex;align-items:center;justify-content:center;flex:none">'
+      + '<div style="width:56px;height:56px;border-radius:50%;background:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:18px;color:' + ringColor + '">' + a.score + '</div></div></div>'
+      + FAMS.map(([key, label, color]) => {
+          const v = f[key];
+          return '<div class="mb-2"><div class="d-flex justify-content-between small"><span class="fw-semibold">' + label + '</span><span>' + (v == null ? '—' : v) + '</span></div>'
+            + '<div class="progress" style="height:8px"><div class="progress-bar" style="width:' + (v == null ? 0 : Math.min(100, v)) + '%;background:' + color + '"></div></div>'
+            + '<div class="small text-muted">' + escapeHtml(detail[key]) + '</div></div>';
+        }).join('')
+      + '</div></div>';
+  }).join('') + '</div>' : '<div class="text-muted small">No agents.</div>';
   renderScorecardTargets(data);
 }
 function renderScorecardTargets(data) {
@@ -8182,7 +8201,7 @@ async function runFeSelftest() {
     });
     await feStep('scorecard renders agent rows', async () => {
       showView('crm-scorecard');
-      await feWaitFor('scorecard rows', () => feText('crm-sc-body').trim().length > 0);
+      await feWaitFor('scorecard rows', () => feText('crm-sc-cards').trim().length > 0);
       feCheck('scorecard body rendered', true);
     });
     await feStep('automation page lists the fixture rule + builder opens', async () => {
